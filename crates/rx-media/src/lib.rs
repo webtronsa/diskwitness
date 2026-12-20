@@ -1,0 +1,210 @@
+//! Media layer. Everything above this layer reads through [`BlockSource`],
+//! so engines behave identically on a live disk, an image file, a rebuilt
+//! RAID or a decrypted volume.
+//!
+//! **Principle 1 — recovery is read-only.** Nothing in this crate can open a
+//! source for writing. The only write path in RecoverX is the journaled repair
+//! engine (Phase 2), which lives elsewhere.
+
+pub mod imaging;
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub const SECTOR: u64 = 512;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MediaError {
+    #[error("I/O error at offset {offset}: {source}")]
+    Io { offset: u64, source: std::io::Error },
+    #[error("read past end of media (offset {offset}, len {len}, size {size})")]
+    OutOfRange { offset: u64, len: usize, size: u64 },
+}
+
+pub type Result<T> = std::result::Result<T, MediaError>;
+
+/// A random-access, read-only byte source.
+pub trait BlockSource: Send + Sync {
+    /// Total size in bytes.
+    fn size(&self) -> u64;
+    /// Read exactly `buf.len()` bytes at `offset`.
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()>;
+    /// Human-readable description (path, device name…).
+    fn describe(&self) -> String;
+
+    /// Read up to `len` bytes, truncated at end of media.
+    fn read_vec(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        let size = self.size();
+        if offset >= size {
+            return Ok(Vec::new());
+        }
+        let n = len.min((size - offset) as usize);
+        let mut v = vec![0u8; n];
+        self.read_at(offset, &mut v)?;
+        Ok(v)
+    }
+}
+
+/// A file or raw device opened strictly read-only.
+///
+/// On Windows, raw devices are addressed as `\\.\PhysicalDrive0` or `\\.\C:`
+/// (requires an elevated process). On Linux, `/dev/sdX`, `/dev/nvme0n1`.
+pub struct FileSource {
+    path: PathBuf,
+    file: Mutex<File>,
+    size: u64,
+}
+
+impl FileSource {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        // read(true) only: no write, append, truncate or create flags.
+        let mut file = OpenOptions::new()
+            .read(true)
+            .open(&path)
+            .map_err(|e| MediaError::Io {
+                offset: 0,
+                source: e,
+            })?;
+        let size = Self::detect_size(&mut file)?;
+        Ok(Self {
+            path,
+            file: Mutex::new(file),
+            size,
+        })
+    }
+
+    fn detect_size(file: &mut File) -> Result<u64> {
+        if let Ok(meta) = file.metadata() {
+            if meta.is_file() {
+                return Ok(meta.len());
+            }
+        }
+        // Block devices report 0 length in metadata; seek to end instead.
+        let end = file.seek(SeekFrom::End(0)).map_err(|e| MediaError::Io {
+            offset: 0,
+            source: e,
+        })?;
+        file.seek(SeekFrom::Start(0)).map_err(|e| MediaError::Io {
+            offset: 0,
+            source: e,
+        })?;
+        Ok(end)
+    }
+}
+
+impl BlockSource for FileSource {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        if offset
+            .checked_add(buf.len() as u64)
+            .is_none_or(|e| e > self.size)
+        {
+            return Err(MediaError::OutOfRange {
+                offset,
+                len: buf.len(),
+                size: self.size,
+            });
+        }
+        let mut f = self.file.lock().expect("media lock poisoned");
+        f.seek(SeekFrom::Start(offset))
+            .and_then(|_| f.read_exact(buf))
+            .map_err(|e| MediaError::Io { offset, source: e })
+    }
+
+    fn describe(&self) -> String {
+        self.path.display().to_string()
+    }
+}
+
+/// An in-memory source, used by tests and by decoded/decrypted layers.
+pub struct MemSource {
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
+impl BlockSource for MemSource {
+    fn size(&self) -> u64 {
+        self.data.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let end = offset as usize + buf.len();
+        if end > self.data.len() {
+            return Err(MediaError::OutOfRange {
+                offset,
+                len: buf.len(),
+                size: self.size(),
+            });
+        }
+        buf.copy_from_slice(&self.data[offset as usize..end]);
+        Ok(())
+    }
+    fn describe(&self) -> String {
+        self.name.clone()
+    }
+}
+
+/// A window onto part of another source (a partition, a tape file…).
+pub struct SliceSource<'a> {
+    pub inner: &'a dyn BlockSource,
+    pub start: u64,
+    pub len: u64,
+}
+
+impl BlockSource for SliceSource<'_> {
+    fn size(&self) -> u64 {
+        self.len
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        if offset + buf.len() as u64 > self.len {
+            return Err(MediaError::OutOfRange {
+                offset,
+                len: buf.len(),
+                size: self.len,
+            });
+        }
+        self.inner.read_at(self.start + offset, buf)
+    }
+    fn describe(&self) -> String {
+        format!("{}[{}+{}]", self.inner.describe(), self.start, self.len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn file_source_reads_and_bounds_checks() {
+        let mut t = tempfile::NamedTempFile::new().unwrap();
+        t.write_all(b"hello recoverx").unwrap();
+        let s = FileSource::open(t.path()).unwrap();
+        assert_eq!(s.size(), 14);
+        let mut b = [0u8; 5];
+        s.read_at(6, &mut b).unwrap();
+        assert_eq!(&b, b"recov");
+        assert!(s.read_at(12, &mut b).is_err());
+        assert_eq!(s.read_vec(10, 100).unwrap(), b"verx");
+    }
+
+    #[test]
+    fn slice_source_is_offset() {
+        let m = MemSource {
+            name: "m".into(),
+            data: (0u8..100).collect(),
+        };
+        let s = SliceSource {
+            inner: &m,
+            start: 10,
+            len: 20,
+        };
+        assert_eq!(s.read_vec(0, 3).unwrap(), vec![10, 11, 12]);
+        assert!(s.read_vec(18, 5).unwrap().len() == 2);
+    }
+}

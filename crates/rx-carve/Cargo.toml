@@ -1,0 +1,13 @@
+[package]
+name = "rx-carve"
+description = "RecoverX signature carving with structural length detection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+memchr.workspace = true
+crc32fast.workspace = true
+rx-media.workspace = true

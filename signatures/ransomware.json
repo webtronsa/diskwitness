@@ -1,0 +1,138 @@
+{
+  "_comment": "Community-maintained ransomware identification hints. Extensions and note names are matched case-insensitively. 'decryptor' is a pointer, not a promise: availability depends on the exact variant. Always verify at https://www.nomoreransom.org/en/decryption-tools.html and https://id-ransomware.malwarehunterteam.com before acting. Add entries by pull request with a public source in 'refs'.",
+  "families": [
+    {
+      "name": "WannaCry",
+      "extensions": ["wncry", "wnry", "wcry", "wncryt"],
+      "notes": ["@Please_Read_Me@.txt", "@WanaDecryptor@.exe"],
+      "decryptor": "Partial: WanaKiwi could recover keys from memory on XP/7 only if the machine had not been rebooted. Do not reboot or power off before capturing memory.",
+      "refs": ["https://www.cisa.gov/news-events/alerts/2017/05/12/indicators-associated-wannacry-ransomware"]
+    },
+    {
+      "name": "STOP/Djvu",
+      "extensions": ["djvu", "djvuu", "stop", "puma", "promos", "kiop", "gero", "hese", "wiot", "neon"],
+      "notes": ["_readme.txt"],
+      "decryptor": "Emsisoft STOP/Djvu decryptor works for many older variants when an 'offline key' was used. Newer variants with online keys are generally not decryptable.",
+      "refs": ["https://www.emsisoft.com/ransomware-decryption/stop-djvu/"]
+    },
+    {
+      "name": "GandCrab",
+      "extensions": ["gdcb", "crab", "krab"],
+      "notes": ["GDCB-DECRYPT.txt", "KRAB-DECRYPT.txt", "CRAB-DECRYPT.txt"],
+      "decryptor": "Bitdefender GandCrab decryptor (v1, v4, v5.x) is listed on No More Ransom.",
+      "refs": ["https://www.nomoreransom.org/en/decryption-tools.html"]
+    },
+    {
+      "name": "LockBit",
+      "extensions": ["lockbit", "abcd"],
+      "notes": ["Restore-My-Files.txt", "README.txt"],
+      "decryptor": "After the 2024 law-enforcement takedown, recovery help for some LockBit 3.0 victims was offered via No More Ransom. LockBit encrypts only the start of large files in its fast mode, so partial salvage often works.",
+      "refs": ["https://www.nomoreransom.org/en/index.html"]
+    },
+    {
+      "name": "Phobos / 8Base",
+      "extensions": ["phobos", "eking", "eight", "8base", "devos", "elbie", "faust", "acuna"],
+      "notes": ["info.hta", "info.txt"],
+      "decryptor": "A Phobos/8Base decryptor was published by Japanese police in 2025 and is listed on No More Ransom; check variant support.",
+      "refs": ["https://www.nomoreransom.org/en/decryption-tools.html"]
+    },
+    {
+      "name": "Akira",
+      "extensions": ["akira"],
+      "notes": ["akira_readme.txt"],
+      "decryptor": "Avast published a decryptor for early (2023) Windows variants. Later variants are not covered.",
+      "refs": ["https://www.nomoreransom.org/en/decryption-tools.html"]
+    },
+    {
+      "name": "Rhysida",
+      "extensions": ["rhysida"],
+      "notes": ["CriticalBreachDetected.pdf"],
+      "decryptor": "KISA published a decryptor for some 2023 variants after researchers found an implementation flaw.",
+      "refs": ["https://www.kisa.or.kr/"]
+    },
+    {
+      "name": "Hive",
+      "extensions": ["hive", "key.hive"],
+      "notes": ["HOW_TO_DECRYPT.txt"],
+      "decryptor": "KISA decryptor for Hive v1–v4; the FBI also obtained keys during the 2023 takedown.",
+      "refs": ["https://www.nomoreransom.org/en/decryption-tools.html"]
+    },
+    {
+      "name": "Black Basta",
+      "extensions": ["basta"],
+      "notes": ["readme.txt", "instructions_read_me.txt"],
+      "decryptor": "SRLabs 'Black Basta Buster' recovers some files from late-2022/2023 variants with a keystream flaw. Try `recoverx ransom keystream` with an original/encrypted pair.",
+      "refs": ["https://github.com/srlabs/black-basta-buster"]
+    },
+    {
+      "name": "Mallox / TargetCompany",
+      "extensions": ["mallox", "malox", "xollam", "bitenc", "mallab"],
+      "notes": ["HOW TO RECOVER !!.TXT", "FILE RECOVERY.txt"],
+      "decryptor": "Avast decryptor covers some 2023–2024 variants.",
+      "refs": ["https://www.nomoreransom.org/en/decryption-tools.html"]
+    },
+    {
+      "name": "Maze / Egregor / Sekhmet",
+      "extensions": ["maze", "egregor", "sekhmet"],
+      "notes": ["DECRYPT-FILES.txt", "RECOVER-FILES.txt"],
+      "decryptor": "Master keys were leaked in 2022; Emsisoft released a decryptor.",
+      "refs": ["https://www.emsisoft.com/ransomware-decryption/"]
+    },
+    {
+      "name": "Babuk",
+      "extensions": ["babyk", "babuk", "doydo"],
+      "notes": ["How To Restore Your Files.txt"],
+      "decryptor": "Avast/Cisco Talos decryptors cover leaked-key and some later variants.",
+      "refs": ["https://www.nomoreransom.org/en/decryption-tools.html"]
+    },
+    {
+      "name": "REvil / Sodinokibi",
+      "extensions": [],
+      "notes": ["-readme.txt"],
+      "decryptor": "Bitdefender universal decryptor for infections before 13 July 2021. Uses random per-victim extensions, so identify by note.",
+      "refs": ["https://www.nomoreransom.org/en/decryption-tools.html"]
+    },
+    {
+      "name": "Conti",
+      "extensions": ["conti"],
+      "notes": ["readme.txt", "CONTI_README.txt"],
+      "decryptor": "Kaspersky released keys for a Conti-based variant in 2023; original Conti generally not decryptable.",
+      "refs": ["https://www.nomoreransom.org/en/decryption-tools.html"]
+    },
+    {
+      "name": "Ryuk",
+      "extensions": ["ryk", "ryuk"],
+      "notes": ["RyukReadMe.txt", "RyukReadMe.html"],
+      "decryptor": "No public decryptor. Try shadow copies, deleted-original carving and partial salvage.",
+      "refs": []
+    },
+    {
+      "name": "Locky",
+      "extensions": ["locky", "zepto", "odin", "thor", "aesir", "zzzzz", "osiris"],
+      "notes": ["_Locky_recover_instructions.txt", "_HELP_instructions.html"],
+      "decryptor": "No public decryptor.",
+      "refs": []
+    },
+    {
+      "name": "Medusa",
+      "extensions": ["medusa"],
+      "notes": ["!!!READ_ME_MEDUSA!!!.txt"],
+      "decryptor": "No public decryptor.",
+      "refs": []
+    },
+    {
+      "name": "Play",
+      "extensions": ["play"],
+      "notes": ["ReadMe.txt"],
+      "decryptor": "No public decryptor. Play uses intermittent encryption; partial salvage often recovers large files.",
+      "refs": []
+    },
+    {
+      "name": "BlackCat / ALPHV",
+      "extensions": [],
+      "notes": ["RECOVER-", "-FILES.txt"],
+      "decryptor": "The FBI provided a decryption tool to some victims in 2023. Random extensions; identify by note. Uses intermittent encryption.",
+      "refs": ["https://www.justice.gov/opa/pr/justice-department-disrupts-prolific-alphvblackcat-ransomware-variant"]
+    }
+  ]
+}

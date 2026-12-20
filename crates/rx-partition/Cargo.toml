@@ -1,0 +1,12 @@
+[package]
+name = "rx-partition"
+description = "RecoverX partition layer: MBR, EBR chain, GPT (primary and backup)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+crc32fast.workspace = true
+rx-media.workspace = true

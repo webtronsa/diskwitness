@@ -1,0 +1,169 @@
+//! Signature carving. Each format is a [`Carver`] plugin: a header pattern
+//! plus a parser that walks the format's own structure to find its exact
+//! length. A hit is only reported when that structural walk succeeds, so
+//! carved files are not padded with trailing garbage.
+
+pub mod formats;
+
+use rx_media::BlockSource;
+use serde::Serialize;
+
+/// Result of parsing a buffer that starts at a candidate header.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Parse {
+    /// Structure validated; file is this many bytes.
+    Len(u64),
+    /// Need a larger window to decide.
+    NeedMore,
+    /// Not a valid instance of this format.
+    Invalid,
+}
+
+pub trait Carver: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn ext(&self) -> &'static str;
+    /// Header patterns that must appear at the start of the file.
+    fn headers(&self) -> &'static [&'static [u8]];
+    /// Largest file this carver will accept.
+    fn max_len(&self) -> u64;
+    /// Find the file's length. The default grows an in-memory window and
+    /// calls [`Carver::parse`]; formats with headers that state their size
+    /// override this to read only what they need.
+    fn length(&self, src: &dyn BlockSource, off: u64) -> Option<u64> {
+        let avail = src.size().saturating_sub(off).min(self.max_len());
+        let mut win = (64 * 1024).min(avail);
+        loop {
+            let buf = src.read_vec(off, win as usize).ok()?;
+            match self.parse(&buf, win >= avail) {
+                Parse::Len(n) if n <= buf.len() as u64 => return Some(n),
+                Parse::Len(_) | Parse::Invalid => return None,
+                Parse::NeedMore if win >= avail => return None,
+                Parse::NeedMore => win = (win * 4).min(avail),
+            }
+        }
+    }
+    /// Parse `buf` (starting at the header). `eof` is true when `buf` is the
+    /// largest window available.
+    fn parse(&self, _buf: &[u8], _eof: bool) -> Parse {
+        Parse::Invalid
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Hit {
+    pub offset: u64,
+    pub len: u64,
+    pub format: &'static str,
+    pub ext: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScanOptions {
+    /// Only test offsets that are multiples of this (512 for disks; 1 to
+    /// search inside files, e.g. a partly encrypted container).
+    pub align: u64,
+    /// After a hit, continue scanning after its end instead of inside it.
+    pub skip_hits: bool,
+    pub start: u64,
+    pub end: Option<u64>,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            align: 512,
+            skip_hits: true,
+            start: 0,
+            end: None,
+        }
+    }
+}
+
+pub fn default_carvers() -> Vec<Box<dyn Carver>> {
+    formats::all()
+}
+
+/// Scan a source for files. `on_hit` is called for each validated hit;
+/// `progress` receives the current offset roughly every chunk.
+pub fn scan(
+    src: &dyn BlockSource,
+    carvers: &[Box<dyn Carver>],
+    opts: &ScanOptions,
+    mut on_hit: impl FnMut(&Hit),
+    mut progress: impl FnMut(u64),
+) -> Vec<Hit> {
+    const CHUNK: u64 = 4 << 20;
+    let max_hdr = carvers
+        .iter()
+        .flat_map(|c| c.headers())
+        .map(|h| h.len())
+        .max()
+        .unwrap_or(1) as u64;
+    let end = opts.end.unwrap_or(src.size()).min(src.size());
+    let align = opts.align.max(1);
+    let mut hits = Vec::new();
+    let mut pos = opts.start.div_ceil(align) * align;
+
+    while pos < end {
+        let chunk_end = (pos + CHUNK).min(end);
+        let Ok(buf) = src.read_vec(pos, (chunk_end - pos + max_hdr) as usize) else {
+            pos = chunk_end;
+            continue;
+        };
+        let mut next = chunk_end;
+        let mut i = 0u64;
+        while pos + i < chunk_end {
+            let at = &buf[i as usize..];
+            let mut advanced = None;
+            for c in carvers {
+                if !c.headers().iter().any(|h| at.starts_with(h)) {
+                    continue;
+                }
+                if let Some(len) = c.length(src, pos + i) {
+                    let h = Hit {
+                        offset: pos + i,
+                        len,
+                        format: c.name(),
+                        ext: c.ext(),
+                    };
+                    on_hit(&h);
+                    hits.push(h);
+                    if opts.skip_hits {
+                        advanced = Some((pos + i + len).div_ceil(align) * align);
+                    }
+                    break;
+                }
+            }
+            if let Some(a) = advanced {
+                if a >= chunk_end {
+                    next = a;
+                    break;
+                }
+                i = a - pos;
+            } else {
+                i += align;
+            }
+        }
+        progress(next.min(end));
+        pos = next;
+    }
+    hits
+}
+
+/// Convenience: carve an in-memory buffer.
+pub fn scan_bytes(data: &[u8], align: u64) -> Vec<Hit> {
+    let m = rx_media::MemSource {
+        name: "buffer".into(),
+        data: data.to_vec(),
+    };
+    scan(
+        &m,
+        &default_carvers(),
+        &ScanOptions {
+            align,
+            ..Default::default()
+        },
+        |_| {},
+        |_| {},
+    )
+}

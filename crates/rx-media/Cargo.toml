@@ -1,0 +1,15 @@
+[package]
+name = "rx-media"
+description = "RecoverX media layer: read-only access to disks, images and devices, plus bad-sector-aware imaging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

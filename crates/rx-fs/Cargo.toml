@@ -1,0 +1,15 @@
+[package]
+name = "rx-fs"
+description = "RecoverX filesystem engines: Recycle Bin, NTFS/FAT/exFAT boot sectors (Phase 1 scaffold)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+walkdir.workspace = true
+rx-media.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      - name: Build release CLI
+        run: cargo build --release -p recoverx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recoverx-${{ matrix.os }}
+          path: |
+            target/release/recoverx
+            target/release/recoverx.exe
+          if-no-files-found: ignore
+
+  read-only-guard:
+    # Principle 1: recovery commands must never write to the source.
+    name: write-protection test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p recoverx
+      - name: Run read commands against a read-only loop device
+        run: |
+          set -euo pipefail
+          truncate -s 64M disk.img
+          printf 'o\nn\np\n1\n2048\n\nt\n7\nw\n' | sudo fdisk disk.img
+          LOOP=$(sudo losetup --find --show --read-only disk.img)
+          sudo ./target/debug/recoverx info "$LOOP"
+          sudo ./target/debug/recoverx find-partitions "$LOOP"
+          sudo ./target/debug/recoverx carve "$LOOP" out --dry-run
+          sha256sum disk.img > before.sha
+          sudo ./target/debug/recoverx carve "$LOOP" out
+          sudo losetup -d "$LOOP"
+          sha256sum -c before.sha
