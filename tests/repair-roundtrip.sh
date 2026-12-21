@@ -11,38 +11,35 @@ BIN=$(readlink -f "${BIN:-./target/debug/diskwitness}")
 W=$(mktemp -d)
 trap 'sudo umount "$W/mnt" 2>/dev/null || true; [ -n "${LOOP:-}" ] && sudo losetup -d "$LOOP" 2>/dev/null || true; rm -rf "$W"' EXIT
 cd "$W"
-# Attach an image with partition scanning and wait for the pN nodes.
-attach() {
-  local l; l=$(sudo losetup -P "$@" --find --show disk.img)
-  sudo partprobe "$l" 2>/dev/null || true
-  sudo udevadm settle 2>/dev/null || true
-  for _ in $(seq 50); do [ -b "${l}p3" ] && break; sleep 0.2; done
-  [ -b "${l}p3" ] || { echo "partition nodes for $l did not appear" >&2; exit 1; }
-  echo "$l"
-}
 mkdir mnt journals
 truncate -s 300M disk.img
 sgdisk -q -n 1:2048:+80M -t 1:0700 -c 1:Win -n 2:0:+80M -t 2:0700 -c 2:Card -n 3:0:0 -t 3:0700 -c 3:Camera disk.img
-LOOP=$(attach)
-sudo mkntfs -Q -L WIN "${LOOP}p1" >/dev/null
-sudo mkfs.vfat -F 32 -n CARD "${LOOP}p2" >/dev/null
-sudo mkfs.exfat -L CAMERA "${LOOP}p3" >/dev/null
+start() { sgdisk -i "$1" disk.img | awk '/First sector/ {print $3}'; }
+count() { sgdisk -i "$1" disk.img | awk '/Partition size/ {print $3}'; }
+# Attach partition $1 as its own loop device (no partition nodes needed).
+for i in 1 2 3; do OFF[$i]=$(( $(start $i) * 512 )); LEN[$i]=$(( $(count $i) * 512 )); done
+part() { sudo losetup --find --show ${2:-} --offset "${OFF[$1]}" --sizelimit "${LEN[$1]}" disk.img; }
 fstype=(ntfs-3g vfat exfat)
+LOOP=$(part 1); sudo mkntfs -Q -F -L WIN -p "$(start 1)" -H 255 -S 63 "$LOOP" >/dev/null; sudo losetup -d "$LOOP"
+LOOP=$(part 2); sudo mkfs.vfat -F 32 -n CARD "$LOOP" >/dev/null; sudo losetup -d "$LOOP"
+LOOP=$(part 3); sudo mkfs.exfat -L CAMERA "$LOOP" >/dev/null; sudo losetup -d "$LOOP"
 for i in 1 2 3; do
-  sudo mount -t "${fstype[$((i-1))]}" -o uid=$(id -u) "${LOOP}p$i" mnt
+  LOOP=$(part $i)
+  sudo mount -t "${fstype[$((i-1))]}" -o uid=$(id -u) "$LOOP" mnt
   mkdir -p mnt/folder
   head -c 3000000 /dev/urandom > "mnt/folder/file$i.bin"
   (cd mnt && sha256sum "folder/file$i.bin") > "sums$i"
   sudo umount mnt
+  sudo losetup -d "$LOOP"
 done
-sudo losetup -d "$LOOP"; LOOP=
+LOOP=
 
-start() { sgdisk -i "$1" disk.img | awk '/First sector/ {print $3}'; }
 zero() { dd if=/dev/zero of=disk.img bs=512 seek="$1" count=1 conv=notrunc status=none; }
-zero 1                    # primary GPT header
-zero "$(start 1)"         # NTFS boot sector
-zero "$(start 2)"         # FAT32 boot sector
-zero "$(start 3)"         # exFAT boot sector
+S1=$(start 1); S2=$(start 2); S3=$(start 3)
+zero 1      # primary GPT header
+zero "$S1"  # NTFS boot sector
+zero "$S2"  # FAT32 boot sector
+zero "$S3"  # exFAT boot sector
 sha256sum disk.img > damaged.sha
 
 echo "== check"
@@ -62,13 +59,14 @@ cp disk.img repaired.img
 "$BIN" repair check disk.img | grep -q "No repairable damage" || { echo "FAIL: damage remains"; exit 1; }
 sgdisk -v disk.img | grep -q "No problems found" || { echo "FAIL: sgdisk -v"; sgdisk -v disk.img; exit 1; }
 
-LOOP=$(attach -r)
 for i in 1 2 3; do
-  sudo mount -t "${fstype[$((i-1))]}" -o ro "${LOOP}p$i" mnt
+  LOOP=$(part $i -r)
+  sudo mount -t "${fstype[$((i-1))]}" -o ro "$LOOP" mnt
   (cd mnt && sha256sum -c --quiet "$W/sums$i") && echo "PASS: ${fstype[$((i-1))]} partition mounts and its file is intact"
   sudo umount mnt
+  sudo losetup -d "$LOOP"
 done
-sudo losetup -d "$LOOP"; LOOP=
+LOOP=
 
 echo "== undo"
 for j in journals/*.json; do "$BIN" repair undo "$j" --target repaired.img --yes; done
