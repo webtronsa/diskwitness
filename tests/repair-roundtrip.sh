@@ -11,10 +11,19 @@ BIN=$(readlink -f "${BIN:-./target/debug/diskwitness}")
 W=$(mktemp -d)
 trap 'sudo umount "$W/mnt" 2>/dev/null || true; [ -n "${LOOP:-}" ] && sudo losetup -d "$LOOP" 2>/dev/null || true; rm -rf "$W"' EXIT
 cd "$W"
+# Attach an image with partition scanning and wait for the pN nodes.
+attach() {
+  local l; l=$(sudo losetup -P "$@" --find --show disk.img)
+  sudo partprobe "$l" 2>/dev/null || true
+  sudo udevadm settle 2>/dev/null || true
+  for _ in $(seq 50); do [ -b "${l}p3" ] && break; sleep 0.2; done
+  [ -b "${l}p3" ] || { echo "partition nodes for $l did not appear" >&2; exit 1; }
+  echo "$l"
+}
 mkdir mnt journals
 truncate -s 300M disk.img
 sgdisk -q -n 1:2048:+80M -t 1:0700 -c 1:Win -n 2:0:+80M -t 2:0700 -c 2:Card -n 3:0:0 -t 3:0700 -c 3:Camera disk.img
-LOOP=$(sudo losetup -P --find --show disk.img)
+LOOP=$(attach)
 sudo mkntfs -Q -L WIN "${LOOP}p1" >/dev/null
 sudo mkfs.vfat -F 32 -n CARD "${LOOP}p2" >/dev/null
 sudo mkfs.exfat -L CAMERA "${LOOP}p3" >/dev/null
@@ -53,7 +62,7 @@ cp disk.img repaired.img
 "$BIN" repair check disk.img | grep -q "No repairable damage" || { echo "FAIL: damage remains"; exit 1; }
 sgdisk -v disk.img | grep -q "No problems found" || { echo "FAIL: sgdisk -v"; sgdisk -v disk.img; exit 1; }
 
-LOOP=$(sudo losetup -P -r --find --show disk.img)
+LOOP=$(attach -r)
 for i in 1 2 3; do
   sudo mount -t "${fstype[$((i-1))]}" -o ro "${LOOP}p$i" mnt
   (cd mnt && sha256sum -c --quiet "$W/sums$i") && echo "PASS: ${fstype[$((i-1))]} partition mounts and its file is intact"
