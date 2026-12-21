@@ -34,10 +34,19 @@ for fs in ntfs fat32 exfat; do
   out="$WORK/out-$fs"
   echo "== $fs"
   "$BIN" undelete "$img" --out "$out" | tail -n 12
-  if (cd "$out" && sha256sum -c --quiet "$WORK/$fs.sums"); then
+  # NTFS and exFAT keep full names. FAT erases the first letter of a deleted
+  # short (8.3) name, so there the check is on contents, not paths.
+  if [ "$fs" = fat32 ]; then
+    want=$(cut -d' ' -f1 "$WORK/$fs.sums" | sort)
+    got=$(cd "$out" && find . -type f ! -name diskwitness-report.json -print0 | xargs -0 sha256sum | cut -d' ' -f1 | sort)
+    ok=$([ "$want" = "$got" ] && echo y || echo n)
+  else
+    ok=$( (cd "$out" && sha256sum -c --quiet "$WORK/$fs.sums") >/dev/null && echo y || echo n)
+  fi
+  if [ "$ok" = y ]; then
     echo "PASS $fs: all deleted files recovered intact"
   else
-    echo "FAIL $fs"; fail=1
+    echo "FAIL $fs"; (cd "$out" && find . -type f | sort); fail=1
   fi
   if [ -e "$out/Docs/keep-me.bin" ]; then echo "FAIL $fs: live file listed as deleted"; fail=1; fi
 done

@@ -103,6 +103,9 @@ struct Dir {
     depth: usize,
 }
 
+/// FAT overwrites the first byte of a deleted entry's short name.
+const LOST_FIRST: &str = "FAT erased the first letter of this name; it is shown as _";
+
 fn short_name(e: &[u8]) -> String {
     let mut base: Vec<u8> = e[0..8].to_vec();
     match base[0] {
@@ -251,6 +254,7 @@ pub fn scan(
                 continue;
             }
             let name = if long_ok { utf16(&long) } else { short_name(e) };
+            let lost_first = deleted && !long_ok;
             let is_dir = attr & 0x10 != 0;
             let hi = if kind == Kind::F32 {
                 le16(e, 20) as u32
@@ -289,6 +293,9 @@ pub fn scan(
                     x.created = dos_datetime(le16(e, 16), le16(e, 14));
                     x.intact_percent = 100;
                     x.chance = Chance::Excellent;
+                    if lost_first {
+                        x.note = Some(LOST_FIRST.into());
+                    }
                     out.push(x);
                 }
                 continue;
@@ -334,6 +341,9 @@ pub fn scan(
                             .into(),
                     );
                 }
+            }
+            if lost_first && x.note.is_none() {
+                x.note = Some(LOST_FIRST.into());
             }
             out.push(x);
         }

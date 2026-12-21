@@ -2603,6 +2603,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "rx-media",
+ "rx-partition",
  "serde",
  "tempfile",
  "walkdir",
