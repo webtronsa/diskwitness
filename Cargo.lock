@@ -718,6 +718,7 @@ dependencies = [
  "rx-media",
  "rx-partition",
  "rx-ransom",
+ "rx-repair",
  "serde",
  "serde_json",
  "walkdir",
@@ -734,6 +735,7 @@ dependencies = [
  "rx-media",
  "rx-partition",
  "rx-ransom",
+ "rx-repair",
  "serde",
  "serde_json",
  "tauri",
@@ -2641,6 +2643,23 @@ dependencies = [
  "serde_json",
  "tempfile",
  "walkdir",
+]
+
+[[package]]
+name = "rx-repair"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crc32fast",
+ "hex",
+ "rx-fs",
+ "rx-media",
+ "rx-partition",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

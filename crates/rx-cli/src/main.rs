@@ -89,6 +89,37 @@ enum Cmd {
     /// Ransomware triage and recovery
     #[command(subcommand)]
     Ransom(RansomCmd),
+    /// Safe repair: preview, journal, verify and undo (the only command that writes to a disk)
+    #[command(subcommand)]
+    Repair(RepairCmd),
+}
+
+#[derive(Subcommand)]
+enum RepairCmd {
+    /// Look for damage that can be repaired. Read-only.
+    Check { source: PathBuf },
+    /// Apply repairs found by `check`. Saves a journal first so it can be undone.
+    Apply {
+        source: PathBuf,
+        /// Repair id from `check`, or `all`
+        #[arg(long)]
+        id: String,
+        /// Folder for the undo journal, on a different drive
+        #[arg(long)]
+        journal: PathBuf,
+        /// Confirm that you want to write to this disk
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Put back the original sectors recorded in a journal
+    Undo {
+        journal: PathBuf,
+        /// Disk or image to undo on, if its path changed since the repair
+        #[arg(long)]
+        target: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -461,6 +492,7 @@ fn run(cli: Cli) -> Result<()> {
             println!("size    {n}\nsha256  {}\nblake3  {}", h.sha256, h.blake3);
         }
         Cmd::Ransom(rc) => ransom(rc)?,
+        Cmd::Repair(rc) => repair(rc)?,
     }
     Ok(())
 }
@@ -851,5 +883,91 @@ fn undelete(
     }
     report.write_json(&out.join("diskwitness-report.json"))?;
     println!("recovered {ok} file(s) to {}", out.display());
+    Ok(())
+}
+
+fn print_plan(p: &rx_repair::Plan) {
+    println!(
+        "[{}] {}  ({})",
+        p.id,
+        p.title,
+        if p.severity == rx_repair::Severity::Critical {
+            "critical"
+        } else {
+            "advisory"
+        }
+    );
+    println!("    problem: {}", p.problem);
+    println!("    fix:     {}", p.fix);
+    for w in &p.writes {
+        println!(
+            "    write {} bytes at offset {} (LBA {}), {} byte(s) change: {}",
+            w.len,
+            w.offset,
+            w.offset / 512,
+            w.bytes_changed,
+            w.what
+        );
+    }
+}
+
+fn repair(rc: RepairCmd) -> Result<()> {
+    match rc {
+        RepairCmd::Check { source } => {
+            let src = FileSource::open(&source)?;
+            let plans = rx_repair::diagnose(&src);
+            if plans.is_empty() {
+                println!("No repairable damage found in partition tables or boot sectors.");
+            }
+            for p in &plans {
+                print_plan(p);
+                println!();
+            }
+            if !plans.is_empty() {
+                println!("Nothing has been written. To repair: diskwitness repair apply {} --id <id|all> --journal <folder on another drive> --yes", source.display());
+            }
+        }
+        RepairCmd::Apply {
+            source,
+            id,
+            journal,
+            yes,
+        } => {
+            let path = source.to_string_lossy().to_string();
+            let plans = rx_repair::diagnose(&FileSource::open(&source)?);
+            let picked: Vec<_> = plans.iter().filter(|p| id == "all" || p.id == id).collect();
+            if picked.is_empty() {
+                bail!("no repair with id '{id}' (run `diskwitness repair check` first)");
+            }
+            for p in &picked {
+                print_plan(p);
+            }
+            if !yes {
+                bail!("nothing written. Add --yes to apply the repair(s) above.");
+            }
+            guard_output(&source, &journal)?;
+            for p in picked {
+                let j = rx_repair::apply(&path, p, &journal)?;
+                println!("repaired: {}  (undo journal: {})", p.title, j.display());
+            }
+        }
+        RepairCmd::Undo {
+            journal,
+            target,
+            yes,
+        } => {
+            let j = rx_repair::load_journal(&journal)?;
+            println!("journal: {} on {} (state: {})", j.title, j.target, j.state);
+            if !yes {
+                bail!("nothing written. Add --yes to restore the original sectors.");
+            }
+            let t = target.map(|t| t.to_string_lossy().to_string());
+            let r = rx_repair::undo(&journal, t.as_deref())?;
+            println!(
+                "undone: {} range(s) restored, {} already original",
+                r.restored, r.already_original
+            );
+        }
+    }
     Ok(())
 }

@@ -1036,6 +1036,90 @@ async fn disk_health() -> CmdResult<Vec<rx_media::health::DiskHealth>> {
     blocking(|| Ok(rx_media::health::query())).await
 }
 
+// ------------------------------------------------------------ safe repair
+
+#[tauri::command]
+async fn repair_check(source: String) -> CmdResult<Vec<rx_repair::Plan>> {
+    blocking(move || {
+        let src = FileSource::open(&source).map_err(err)?;
+        Ok(rx_repair::diagnose(&src))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct RepairDone {
+    id: String,
+    title: String,
+    journal: Option<String>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn repair_apply(
+    source: String,
+    ids: Vec<String>,
+    journal_dir: String,
+) -> CmdResult<Vec<RepairDone>> {
+    blocking(move || {
+        let dir = PathBuf::from(&journal_dir);
+        guard_output(&source, &dir)?;
+        let plans = rx_repair::diagnose(&FileSource::open(&source).map_err(err)?);
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(p) = plans.iter().find(|p| p.id == id) else {
+                out.push(RepairDone {
+                    id: id.clone(),
+                    title: id,
+                    journal: None,
+                    error: Some(
+                        "No longer needed or no longer possible; check the drive again.".into(),
+                    ),
+                });
+                continue;
+            };
+            let r = rx_repair::apply(&source, p, &dir);
+            out.push(RepairDone {
+                id: p.id.clone(),
+                title: p.title.clone(),
+                journal: r.as_ref().ok().map(|j| j.display().to_string()),
+                error: r.err().map(err),
+            });
+        }
+        Ok(out)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct JournalInfo {
+    title: String,
+    target: String,
+    state: String,
+    created_unix: u64,
+    ranges: usize,
+}
+
+#[tauri::command]
+async fn repair_journal(path: String) -> CmdResult<JournalInfo> {
+    blocking(move || {
+        let j = rx_repair::load_journal(Path::new(&path)).map_err(err)?;
+        Ok(JournalInfo {
+            title: j.title,
+            target: j.target,
+            state: j.state,
+            created_unix: j.created_unix,
+            ranges: j.writes.len(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn repair_undo(path: String) -> CmdResult<rx_repair::UndoReport> {
+    blocking(move || rx_repair::undo(Path::new(&path), None).map_err(err)).await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1064,6 +1148,10 @@ fn main() {
             fs_scan,
             fs_recover,
             disk_health,
+            repair_check,
+            repair_apply,
+            repair_journal,
+            repair_undo,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DiskWitness");

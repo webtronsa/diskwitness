@@ -24,4 +24,5 @@ rx-evidence.workspace = true
 rx-partition.workspace = true
 rx-carve.workspace = true
 rx-fs.workspace = true
+rx-repair.workspace = true
 rx-ransom.workspace = true

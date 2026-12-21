@@ -188,6 +188,7 @@ const NAV = [
   { id: "lost", label: "Lost partitions", icon: "radar" },
   { id: "image", label: "Disk imaging", icon: "copy" },
   { id: "health", label: "Drive health", icon: "bolt" },
+  { id: "repair", label: "Repair", icon: "check" },
 ];
 let current = null;
 function go(id, opts) {
@@ -241,6 +242,7 @@ PAGES.home = {
       ["lost", "radar", "amber", "Missing partition", "Scan a drive for NTFS, FAT and exFAT volumes that no longer show up."],
       ["health", "bolt", "violet", "Is my drive failing?", "Read SMART and reliability counters and get a plain answer before you start."],
       ["image", "copy", "violet", "Failing drive", "Clone a dying disk once, skipping bad sectors, then recover from the copy."],
+      ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
       ["drives", "layers", "slate", "Inspect a drive", "Partition map, filesystem details and a sector-level hex view."],
     ];
     root.innerHTML = `
@@ -375,6 +377,95 @@ PAGES.health = {
     };
     $("[data-r]", root).onclick = load;
     load();
+  },
+};
+
+// ============================================================ SAFE REPAIR
+/** A button that needs a second click within 5 s. */
+function twoStep(btn, label, confirmLabel, action) {
+  let armed = false, t;
+  btn.onclick = () => {
+    if (!armed) { armed = true; btn.innerHTML = `${ico("alert")} ${esc(confirmLabel)}`; btn.classList.add("danger"); t = setTimeout(() => { armed = false; btn.innerHTML = label; btn.classList.remove("danger"); }, 5000); return; }
+    clearTimeout(t); armed = false; btn.innerHTML = label; btn.classList.remove("danger"); action();
+  };
+}
+PAGES.repair = {
+  title: "Safe repair",
+  sub: "Fixes damaged partition tables and boot sectors from the backups the disk keeps. You see every change first, the original sectors are saved, and any repair can be undone.",
+  render(root) {
+    const jf = folderField("Save the undo journal to", "A folder on a different drive");
+    root.innerHTML = `
+      <div class="callout info">${ico("info")}<div><b>This is the only part of DiskWitness that writes to a drive.</b> If the drive holds irreplaceable data and may be failing, <a href="#" data-img>image it first</a> and repair the image, or recover files first.</div></div>
+      <div class="card card-pad mt"><div class="card-title"><span class="step-num">1</span>Choose the drive</div><p class="card-sub">Pick the whole disk to check its partition table and every partition, or one volume.</p><div data-src></div>
+        <div class="row mt"><div class="grow"></div><button class="btn primary" data-check disabled>${ico("radar")} Check for damage</button></div></div>
+      <div data-out></div>
+      <div class="section-title"><h2>Undo a repair</h2></div>
+      <div class="card card-pad"><p class="card-sub" style="margin-top:0">Every repair saves a journal with the original sectors. Undo puts them back, but only if nothing else has changed those sectors since.</p>
+        <div class="row"><button class="btn" data-pickj>${ico("file")} Open a journal…</button><div class="grow small" data-jinfo></div><button class="btn hidden" data-undo>${ico("history")} Undo this repair</button></div></div>`;
+    $("[data-img]", root).onclick = (e) => { e.preventDefault(); go("image"); };
+    let src = null;
+    const check = $("[data-check]", root);
+    drivePicker($("[data-src]", root), { onPick: (s) => { src = s; check.disabled = false; $("[data-out]", root).innerHTML = ""; } });
+    check.onclick = () => runTask(async () => {
+      const out = $("[data-out]", root);
+      out.innerHTML = `<div class="card card-pad mt row"><div class="spinner"></div> Checking ${esc(src.title)}… (read-only)</div>`;
+      let plans;
+      try { plans = await call("repair_check", { source: src.path }); } catch { out.innerHTML = ""; return; }
+      if (!plans.length) { out.innerHTML = `<div class="callout good mt">${ico("check")}<div><b>No repairable damage found.</b> The partition table and boot sectors of ${esc(src.title)} are intact. If files are missing, try <a href="#" data-go="undelete">Deleted files</a>.</div></div>`; $$("[data-go]", out).forEach((a) => (a.onclick = (e) => { e.preventDefault(); go(a.dataset.go); })); return; }
+      out.innerHTML = `
+        <div class="section-title"><h2>Found ${plans.length} problem(s)</h2><span class="muted small">Nothing has been written yet.</span></div>
+        ${plans.map((p, i) => `<div class="card card-pad mt"><label class="row" style="align-items:flex-start;gap:12px;cursor:pointer"><input type="checkbox" data-pl="${i}" ${p.severity === "critical" ? "checked" : ""} style="margin-top:5px">
+          <div class="grow"><div class="row"><div class="card-title grow" style="margin:0">${esc(p.title)}</div><span class="pill ${p.severity === "critical" ? "red" : "amber"}">${p.severity === "critical" ? "Data unreachable" : "Advisory"}</span></div>
+          <p class="small" style="margin:8px 0 4px"><b>Problem.</b> ${esc(p.problem)}</p><p class="small" style="margin:0"><b>Fix.</b> ${esc(p.fix)}</p>
+          <div class="table-wrap mt"><table><thead><tr><th>Sectors to write</th><th class="num">Location</th><th class="num">Size</th><th class="num">Bytes changing</th></tr></thead><tbody>${p.writes.map((w) => `<tr><td>${esc(w.what)}</td><td class="num mono">LBA ${num(Math.floor(w.offset / 512))}</td><td class="num">${bytes(w.len)}</td><td class="num">${num(w.bytes_changed)}</td></tr>`).join("")}</tbody></table></div></div></label></div>`).join("")}
+        <div class="card card-pad mt"><div class="card-title"><span class="step-num">2</span>Apply</div>
+          <div class="grid-2">${jf.html}<div class="field"><label class="label">&nbsp;</label><label class="row small" style="gap:8px"><input type="checkbox" data-ack> I understand DiskWitness will write to ${esc(src.title)}.</label></div></div>
+          <div class="row mt"><div class="muted small grow" data-hint></div><button class="btn primary lg" data-apply disabled>${ico("check")} Repair selected</button></div></div>
+        <div data-res></div>`;
+      const getJ = jf.bind(out);
+      const applyBtn = $("[data-apply]", out), hint = $("[data-hint]", out);
+      const chosen = () => $$("[data-pl]", out).filter((c) => c.checked).map((c) => plans[+c.dataset.pl].id);
+      const validate = () => {
+        const n = chosen().length, j = getJ(), ack = $("[data-ack]", out).checked;
+        applyBtn.disabled = !n || !j || !ack;
+        hint.textContent = !n ? "Select at least one repair." : !j ? "Choose where to save the undo journal." : !ack ? "Tick the confirmation box." : `${n} repair(s) ready. You will be asked to click twice.`;
+      };
+      out.addEventListener("input", validate); out.addEventListener("change", validate);
+      const label = applyBtn.innerHTML;
+      twoStep(applyBtn, label, `Click again to write to ${src.title}`, () => runTask(async () => {
+        applyBtn.disabled = true;
+        const res = $("[data-res]", out);
+        res.innerHTML = `<div class="card card-pad mt row"><div class="spinner"></div> Saving journal, writing and verifying…</div>`;
+        let r;
+        try { r = await call("repair_apply", { source: src.path, ids: chosen(), journalDir: getJ() }); } catch { res.innerHTML = ""; applyBtn.disabled = false; return; }
+        res.innerHTML = r.map((x) => x.error
+          ? `<div class="callout bad mt">${ico("alert")}<div><b>${esc(x.title)}: not repaired.</b> ${esc(x.error)}</div></div>`
+          : `<div class="callout good mt">${ico("check")}<div><b>${esc(x.title)}: done and verified.</b><div class="small">Undo journal: <span class="mono">${esc(x.journal)}</span></div></div></div>`).join("")
+          + `<div class="callout info mt">${ico("info")}<div>Unplug and reconnect the drive (or restart) so the system reads the repaired structures.</div></div>`;
+      }));
+      validate();
+    });
+    // ---- undo
+    let jpath = null;
+    const undoBtn = $("[data-undo]", root);
+    $("[data-pickj]", root).onclick = async () => {
+      const p = await pickFile("Open a repair journal", [{ name: "DiskWitness repair journal", extensions: ["json"] }]);
+      if (!p) return;
+      try {
+        const j = await call("repair_journal", { path: p });
+        jpath = p;
+        $("[data-jinfo]", root).innerHTML = `<b>${esc(j.title)}</b> on <span class="mono">${esc(j.target)}</span> · ${new Date(j.created_unix * 1000).toLocaleString()} · <span class="pill ${j.state === "applied" ? "green" : ""}">${esc(j.state)}</span>`;
+        undoBtn.classList.toggle("hidden", j.state === "undone");
+      } catch { jpath = null; undoBtn.classList.add("hidden"); }
+    };
+    const ul = undoBtn.innerHTML;
+    twoStep(undoBtn, ul, "Click again to restore the original sectors", () => runTask(async () => {
+      try {
+        const r = await call("repair_undo", { path: jpath });
+        toast(`Undone: ${r.restored} range(s) restored${r.already_original ? `, ${r.already_original} already original` : ""}.`, "info");
+        undoBtn.classList.add("hidden");
+      } catch {}
+    }));
   },
 };
 
@@ -839,6 +930,11 @@ async function mockInvoke(cmd) {
   const M = {
     system_info: { is_admin: false, os: "windows", version: "0.2.0" },
     list_carvers: new Array(11).fill(0),
+    repair_check: [
+      { id: "gpt-primary", title: "Restore the primary GPT from its backup", problem: "The primary GPT partition table at the start of the disk is missing or damaged, so Windows and macOS may show the disk as empty or uninitialised.", fix: "Rebuild it from the intact backup copy at the end of the disk (128 partition slot(s)). Partitions and files are not touched.", severity: "critical", writes: [{ offset: 512, what: "primary GPT header (LBA 1)", len: 512, bytes_changed: 92 }] },
+      { id: "boot-ntfs@1048576", title: "Restore the NTFS boot sector of partition 2 “Data”", problem: "The NTFS boot sector of partition 2 “Data” (999.0 GB) is damaged, so Windows shows it as RAW and offers to format it. Do not format it.", fix: "Copy NTFS's own backup boot sector (the last sector of the volume) over the damaged one. The MFT and files are not touched.", severity: "critical", writes: [{ offset: 1048576, what: "NTFS boot sector of partition 2 “Data”", len: 512, bytes_changed: 498 }] },
+      { id: "gpt-backup", title: "Rebuild the backup GPT", problem: "The backup GPT at the end of the disk is missing or damaged.", fix: "Write a fresh backup copy from the intact primary table.", severity: "advisory", writes: [{ offset: 1000204885504, what: "backup GPT header (LBA 1953525167)", len: 512, bytes_changed: 92 }] },
+    ],
     disk_health: [
       { device: "\\\\.\\PhysicalDrive0", model: "Samsung SSD 990 PRO 1TB", serial: "S6Z1NJ0W", media: "SSD", bus: "NVMe", size: 1000204886016, reported: "Healthy", temperature_c: 41, power_on_hours: 2210, wear_percent: 2, reallocated_sectors: null, pending_sectors: null, uncorrectable_errors: 0, verdict: "good", reasons: [], source: "Windows storage reliability counters" },
       { device: "\\\\.\\PhysicalDrive1", model: "WDC WD10EZEX", serial: "WCC6Y0", media: "HDD", bus: "SATA", size: 1000204886016, reported: "Warning", temperature_c: 47, power_on_hours: 38120, wear_percent: null, reallocated_sectors: 14, pending_sectors: 3, uncorrectable_errors: 2, verdict: "failing", reasons: ["The drive reports \"Warning\".", "3 sector(s) are waiting to be remapped (unstable).", "Image this disk to another drive now and recover from the image. Every extra read can make it worse."], source: "Windows storage reliability counters" },

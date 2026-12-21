@@ -7,6 +7,7 @@ members = [
     "crates/rx-carve",
     "crates/rx-fs",
     "crates/rx-ransom",
+    "crates/rx-repair",
     "crates/rx-cli",
     "crates/rx-gui",
 ]
@@ -36,6 +37,7 @@ rx-partition = { path = "crates/rx-partition" }
 rx-carve = { path = "crates/rx-carve" }
 rx-fs = { path = "crates/rx-fs" }
 rx-ransom = { path = "crates/rx-ransom" }
+rx-repair = { path = "crates/rx-repair" }
 
 [profile.release]
 lto = "thin"

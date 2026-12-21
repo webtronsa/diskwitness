@@ -1,0 +1,23 @@
+[package]
+name = "rx-repair"
+description = "DiskWitness repair engine: previewed, journaled, verified and undoable sector writes (the only write path)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+crc32fast.workspace = true
+rx-media.workspace = true
+rx-partition.workspace = true
+rx-fs.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl"] }
+
+[dev-dependencies]
+tempfile.workspace = true

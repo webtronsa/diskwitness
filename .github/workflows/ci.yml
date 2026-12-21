@@ -56,6 +56,18 @@ jobs:
       - run: cargo build -p diskwitness
       - run: tests/fs-roundtrip.sh
 
+  repair:
+    # Phase 2: safe repair on a damaged GPT disk with NTFS, FAT32 and exFAT.
+    name: repair round-trip (GPT, NTFS, FAT32, exFAT, undo)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y gdisk ntfs-3g dosfstools exfatprogs
+      - run: cargo build -p diskwitness
+      - run: tests/repair-roundtrip.sh
+
   read-only-guard:
     # Principle 1: recovery commands must never write to the source.
     name: write-protection test

@@ -1,0 +1,251 @@
+//! A disk, device or image opened for writing. Only [`crate::apply`] and
+//! [`crate::undo`] open one.
+//!
+//! On Windows, sectors inside a mounted volume cannot be written while the
+//! volume is mounted. Before writing to a physical drive, every volume whose
+//! extents overlap a write is locked and dismounted; when the target is a
+//! volume itself (`\\.\E:`), that volume is locked through the same handle.
+//! Windows remounts the volumes after the handles close.
+
+use anyhow::{bail, Context, Result};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::sync::Mutex;
+
+pub struct Target {
+    file: Mutex<File>,
+    size: u64,
+    #[cfg(windows)]
+    _locks: Vec<win::Locked>,
+}
+
+impl Target {
+    /// Open for writing. `ranges` are the (offset, len) pairs that will be
+    /// written, used to lock exactly the volumes involved.
+    pub fn open(path: &str, ranges: &[(u64, u64)]) -> Result<Self> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .with_context(|| {
+                format!(
+                    "opening {path} for writing (administrator/root rights are needed for drives)"
+                )
+            })?;
+        let size = match file.metadata() {
+            Ok(m) if m.is_file() => m.len(),
+            _ => {
+                let end = file.seek(SeekFrom::End(0))?;
+                file.seek(SeekFrom::Start(0))?;
+                end
+            }
+        };
+        #[cfg(windows)]
+        let locks = win::prepare(path, &file, ranges)?;
+        #[cfg(not(windows))]
+        let _ = ranges;
+        let size = if size == 0 {
+            win_size(&file).unwrap_or(0)
+        } else {
+            size
+        };
+        if size == 0 {
+            bail!("could not determine the size of {path}");
+        }
+        Ok(Self {
+            file: Mutex::new(file),
+            size,
+            #[cfg(windows)]
+            _locks: locks,
+        })
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn read(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        if offset + len as u64 > self.size {
+            bail!("read past the end of the disk");
+        }
+        let mut f = self.file.lock().unwrap();
+        f.seek(SeekFrom::Start(offset))?;
+        let mut b = vec![0u8; len];
+        f.read_exact(&mut b)
+            .with_context(|| format!("reading {len} bytes at {offset}"))?;
+        Ok(b)
+    }
+
+    pub fn write(&self, offset: u64, data: &[u8]) -> Result<()> {
+        if offset + data.len() as u64 > self.size {
+            bail!("write past the end of the disk");
+        }
+        if !offset.is_multiple_of(512) || !data.len().is_multiple_of(512) {
+            bail!("unaligned write refused");
+        }
+        let mut f = self.file.lock().unwrap();
+        f.seek(SeekFrom::Start(offset))?;
+        f.write_all(data)
+            .with_context(|| format!("writing {} bytes at {offset}", data.len()))?;
+        Ok(())
+    }
+
+    pub fn flush(&self) -> Result<()> {
+        let mut f = self.file.lock().unwrap();
+        f.flush()?;
+        // Images: make sure data is on disk. Devices may not support fsync.
+        let _ = f.sync_all();
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn win_size(f: &File) -> Option<u64> {
+    win::length(f)
+}
+#[cfg(not(windows))]
+fn win_size(_: &File) -> Option<u64> {
+    None
+}
+
+#[cfg(windows)]
+mod win {
+    use anyhow::{bail, Result};
+    use std::fs::File;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Ioctl::{
+        FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, GET_LENGTH_INFORMATION,
+        IOCTL_DISK_GET_LENGTH_INFO, VOLUME_DISK_EXTENTS,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    /// CTL_CODE(IOCTL_VOLUME_BASE, 0, METHOD_BUFFERED, FILE_ANY_ACCESS)
+    const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+
+    /// A locked, dismounted volume; unlocked when dropped.
+    pub struct Locked(HANDLE);
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+    unsafe impl Send for Locked {}
+    unsafe impl Sync for Locked {}
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    fn ioctl(h: HANDLE, code: u32, out: &mut [u8]) -> Option<u32> {
+        let mut n = 0u32;
+        let ok = unsafe {
+            DeviceIoControl(
+                h,
+                code,
+                std::ptr::null(),
+                0,
+                out.as_mut_ptr().cast(),
+                out.len() as u32,
+                &mut n,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(n)
+    }
+
+    fn lock_dismount(h: HANDLE) -> bool {
+        ioctl(h, FSCTL_LOCK_VOLUME, &mut []).is_some()
+            && ioctl(h, FSCTL_DISMOUNT_VOLUME, &mut []).is_some()
+    }
+
+    pub fn length(f: &File) -> Option<u64> {
+        let mut b = [0u8; std::mem::size_of::<GET_LENGTH_INFORMATION>()];
+        ioctl(
+            f.as_raw_handle() as HANDLE,
+            IOCTL_DISK_GET_LENGTH_INFO,
+            &mut b,
+        )?;
+        Some(i64::from_le_bytes(b[0..8].try_into().ok()?) as u64)
+    }
+
+    pub fn prepare(path: &str, f: &File, ranges: &[(u64, u64)]) -> Result<Vec<Locked>> {
+        let up = path.to_ascii_uppercase();
+        // A volume target: lock it through our own handle.
+        if up.starts_with(r"\\.\") && up.ends_with(':') && up.len() == 6 {
+            if !lock_dismount(f.as_raw_handle() as HANDLE) {
+                bail!("could not lock {path}; close programs and windows using that drive and try again");
+            }
+            return Ok(vec![]);
+        }
+        let Some(disk) = up
+            .strip_prefix(r"\\.\PHYSICALDRIVE")
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            return Ok(vec![]); // an image file
+        };
+        let mut locks = Vec::new();
+        let mut name = [0u16; 260];
+        let find = unsafe { FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32) };
+        if find == INVALID_HANDLE_VALUE {
+            return Ok(locks);
+        }
+        loop {
+            let len = name.iter().position(|&c| c == 0).unwrap_or(0);
+            let mut vol = String::from_utf16_lossy(&name[..len]);
+            if vol.ends_with('\\') {
+                vol.pop();
+            }
+            let h = unsafe {
+                CreateFileW(
+                    wide(&vol).as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if h != INVALID_HANDLE_VALUE {
+                let mut buf = vec![0u8; 4096];
+                let mut keep = false;
+                if ioctl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &mut buf).is_some() {
+                    let ext = unsafe { &*(buf.as_ptr() as *const VOLUME_DISK_EXTENTS) };
+                    let n = ext.NumberOfDiskExtents as usize;
+                    let base = ext.Extents.as_ptr();
+                    for i in 0..n.min(64) {
+                        let e = unsafe { &*base.add(i) };
+                        let (s, l) = (e.StartingOffset as u64, e.ExtentLength as u64);
+                        if e.DiskNumber == disk
+                            && ranges.iter().any(|&(o, n)| o < s + l && s < o + n)
+                        {
+                            keep = true;
+                        }
+                    }
+                }
+                if keep {
+                    if !lock_dismount(h) {
+                        unsafe { CloseHandle(h) };
+                        unsafe { FindVolumeClose(find) };
+                        bail!("could not lock volume {vol}; close programs using that drive and try again");
+                    }
+                    locks.push(Locked(h));
+                } else {
+                    unsafe { CloseHandle(h) };
+                }
+            }
+            if unsafe { FindNextVolumeW(find, name.as_mut_ptr(), name.len() as u32) } == 0 {
+                break;
+            }
+        }
+        unsafe { FindVolumeClose(find) };
+        Ok(locks)
+    }
+}
