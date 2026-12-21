@@ -1,0 +1,728 @@
+"use strict";
+/* OPENDATA UI. Vanilla JS over Tauri commands; every engine runs in Rust. */
+
+// ------------------------------------------------------------ platform
+const T = window.__TAURI__;
+const invoke = T ? T.core.invoke : mockInvoke;
+const listen = T ? T.event.listen : async () => () => {};
+const dialog = T ? T.dialog : { open: async () => null, save: async () => null };
+
+// ------------------------------------------------------------ helpers
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+function bytes(n) {
+  if (!n && n !== 0) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, f = n;
+  while (f >= 1000 && i < u.length - 1) { f /= 1000; i++; }
+  return i === 0 ? `${n} B` : `${f.toFixed(f >= 100 ? 0 : 1)} ${u[i]}`;
+}
+const num = (n) => Number(n || 0).toLocaleString();
+const hex = (n) => "0x" + Number(n).toString(16).toUpperCase();
+function dur(s) {
+  if (!isFinite(s) || s < 0) return "—";
+  if (s < 60) return `${Math.round(s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+const basename = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || p;
+
+const ICONS = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M10 20v-6h4v6"/>',
+  files: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><circle cx="11.5" cy="14" r="2.5"/><path d="m13.4 15.9 2.1 2.1"/>',
+  shield: '<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="M12 8.5v4"/><path d="M12 15.5h.01"/>',
+  trash: '<path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="m10 11 1.2 1.2L14 9.5" />',
+  disk: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 14h18"/><circle cx="17" cy="16.5" r=".8"/><path d="M6.5 16.5h5"/>',
+  radar: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.9-3.9"/><path d="M11 7.5v7"/><path d="M7.5 11h7"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+  play: '<path d="M7 4.5v15l12-7.5z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  alert: '<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5"/><path d="M12 17.5h.01"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.5h.01"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
+  ext: '<path d="M14 4h6v6"/><path d="m20 4-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  chev: '<path d="m9 5 7 7-7 7"/>',
+  usb: '<path d="M8 3h8v6H8z"/><path d="M6 9h12v9a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3z"/><path d="M10 5.5h.01M14 5.5h.01"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9"/><path d="m16 7 3 3"/><path d="m14 9 2 2"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7.5V12l3 2"/>',
+  bolt: '<path d="M13 2.5 4.5 13.5H12l-1 8 8.5-11H12z"/>',
+};
+const ico = (n, cls = "ico") => `<span class="${cls}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ""}</svg></span>`;
+function hydrateIcons(root = document) { $$("[data-ico]", root).forEach((e) => { e.outerHTML = ico(e.dataset.ico, e.className); }); }
+
+function toast(msg, kind = "error") {
+  const t = document.createElement("div");
+  t.className = `toast ${kind}`;
+  t.innerHTML = ico(kind === "ok" ? "check" : kind === "info" ? "info" : "alert") + `<div>${esc(msg)}</div>`;
+  $("#toasts").appendChild(t);
+  setTimeout(() => { t.style.opacity = "0"; t.style.transition = "opacity .3s"; setTimeout(() => t.remove(), 300); }, kind === "error" ? 7000 : 4000);
+}
+async function call(cmd, args) {
+  try { return await invoke(cmd, args); }
+  catch (e) { toast(typeof e === "string" ? e : e?.message || String(e)); throw e; }
+}
+async function pickFolder(title) { return dialog.open({ directory: true, title }); }
+async function pickFile(title, filters) { return dialog.open({ title, filters, multiple: false }); }
+
+// ------------------------------------------------------------ state
+const S = {
+  sys: { is_admin: false, version: "0.1.0" },
+  sources: null,
+  extraSources: [],
+  selected: null,
+  busy: false,
+  carvers: [],
+};
+
+// ------------------------------------------------------------ progress
+let progressSink = null;
+listen("rx://progress", (e) => progressSink && progressSink(e.payload));
+let carvedSink = null;
+listen("rx://carved", (e) => carvedSink && carvedSink(e.payload));
+
+function progressCard({ title, determinate = true, labels }) {
+  const el = document.createElement("div");
+  el.className = "card progress-card fade-in";
+  el.innerHTML = `
+    <div class="prog-top">
+      <div class="spinner"></div>
+      <div class="grow"><div class="card-title" style="margin:0">${esc(title)}</div>
+      <div class="muted small ellipsis" data-msg>Starting…</div></div>
+      <div class="prog-pct" data-pct>${determinate ? "0%" : ""}</div>
+      <button class="btn danger" data-stop>${ico("stop")} Stop</button>
+    </div>
+    <div class="bar ${determinate ? "" : "indeterminate"}"><i data-bar></i></div>
+    <div class="prog-stats">${labels.map((l, i) => `<div><span>${esc(l)}</span><b data-s${i}>—</b></div>`).join("")}</div>`;
+  $("[data-stop]", el).onclick = () => { invoke("cancel"); $("[data-stop]", el).disabled = true; $("[data-msg]", el).textContent = "Stopping…"; };
+  return {
+    el,
+    set(pct, msg, stats) {
+      if (pct != null) { $("[data-bar]", el).style.width = `${Math.min(100, pct).toFixed(1)}%`; $("[data-pct]", el).textContent = `${Math.floor(pct)}%`; }
+      if (msg != null) $("[data-msg]", el).textContent = msg;
+      (stats || []).forEach((s, i) => { const b = $(`[data-s${i}]`, el); if (b) b.textContent = s; });
+    },
+    done() { $(".spinner", el)?.remove(); $("[data-stop]", el)?.remove(); },
+  };
+}
+
+// ------------------------------------------------------------ sources
+async function loadSources(force) {
+  if (S.sources && !force) return S.sources;
+  S.sources = await call("list_sources").catch(() => []);
+  return S.sources;
+}
+function sourceIcon(s) {
+  if (s.kind === "image") return "image";
+  if (s.kind === "folder") return "folder";
+  if (/\busb\b/i.test(s.detail) || /\busb\b|flash|\bsd card\b/i.test(s.title)) return "usb";
+  return "disk";
+}
+/** Renders a selectable grid of drives + "open image". Calls onPick(source). */
+function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], allowImage = true, elevateNotice = true }) {
+  container.innerHTML = `<div class="drives">${'<div class="skeleton"></div>'.repeat(4)}</div>`;
+  const render = (list) => {
+    const items = [...list.filter((s) => kinds.includes(s.kind)), ...S.extraSources.filter((s) => kinds.includes(s.kind))];
+    const needAdmin = elevateNotice && !S.sys.is_admin && S.sys.os === "windows";
+    container.innerHTML = `
+      ${needAdmin ? `<div class="callout warn" style="margin-bottom:12px">${ico("lock")}<div><b>Run as administrator to read drives directly.</b> Windows only allows raw disk access to elevated programs. Disk images work without it. <a data-elev>Restart as administrator</a></div></div>` : ""}
+      <div class="drives">
+        ${items.map((s, i) => `
+          <button class="drive ${S.selected?.path === s.path ? "on" : ""}" data-i="${i}" title="${esc(s.path)}">
+            <div class="dicon">${ico(sourceIcon(s))}</div>
+            <div class="grow"><div class="t ellipsis">${esc(s.title)}</div><div class="d ellipsis">${esc(s.detail)}</div></div>
+            <div class="size">${s.size ? bytes(s.size) : ""}</div>
+          </button>`).join("")}
+        ${allowImage ? `<button class="drive add" data-add>${ico("image")} Open a disk image…</button>` : ""}
+      </div>`;
+    $$("[data-i]", container).forEach((b) => (b.onclick = () => { S.selected = items[+b.dataset.i]; render(list); onPick(S.selected); }));
+    const add = $("[data-add]", container);
+    if (add) add.onclick = async () => {
+      const f = await pickFile("Open disk image", [{ name: "Disk images", extensions: ["img", "dd", "raw", "bin", "iso", "001", "vhd"] }, { name: "All files", extensions: ["*"] }]);
+      if (!f) return;
+      const src = { path: f, kind: "image", title: basename(f), detail: "Disk image file", size: 0 };
+      S.extraSources = [src, ...S.extraSources.filter((x) => x.path !== f)];
+      S.selected = src; render(list); onPick(src);
+    };
+    const el = $("[data-elev]", container);
+    if (el) el.onclick = () => call("relaunch_admin");
+  };
+  loadSources().then(render);
+  return { refresh: () => loadSources(true).then(render) };
+}
+
+function folderField(label, placeholder, value = "") {
+  const id = "f" + Math.random().toString(36).slice(2, 8);
+  return {
+    html: `<div class="field"><label class="label" for="${id}">${esc(label)}</label>
+      <div class="input-group"><input class="input" id="${id}" placeholder="${esc(placeholder)}" value="${esc(value)}"/>
+      <button class="btn" data-browse="${id}">${ico("folder")} Browse</button></div></div>`,
+    bind(root, { file = false, save = false, filters } = {}) {
+      $(`[data-browse="${id}"]`, root).onclick = async () => {
+        const v = save ? await dialog.save({ title: label, defaultPath: $(`#${id}`, root).value || "disk.img" })
+          : file ? await pickFile(label, filters) : await pickFolder(label);
+        if (v) { $(`#${id}`, root).value = v; $(`#${id}`, root).dispatchEvent(new Event("input")); }
+      };
+      return () => $(`#${id}`, root).value.trim();
+    },
+  };
+}
+
+// ------------------------------------------------------------ router
+const PAGES = {};
+const NAV = [
+  { group: "Recover" },
+  { id: "home", label: "Home", icon: "home" },
+  { id: "carve", label: "Deleted files", icon: "files" },
+  { id: "ransom", label: "Ransomware", icon: "shield" },
+  { id: "recycle", label: "Recycle Bin", icon: "trash" },
+  { group: "Disk tools" },
+  { id: "drives", label: "Drives & partitions", icon: "layers" },
+  { id: "lost", label: "Lost partitions", icon: "radar" },
+  { id: "image", label: "Disk imaging", icon: "copy" },
+];
+let current = null;
+function go(id, opts) {
+  if (S.busy && id !== current) { toast("A scan is running. Stop it before leaving this page.", "info"); return; }
+  current = id;
+  $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.id === id));
+  const p = PAGES[id];
+  $("#page-title").textContent = p.title;
+  $("#page-sub").textContent = p.sub;
+  $("#page-actions").innerHTML = "";
+  const v = $("#view");
+  v.innerHTML = "";
+  v.scrollTop = 0;
+  progressSink = null; carvedSink = null;
+  const wrap = document.createElement("div");
+  wrap.className = "fade-in";
+  v.appendChild(wrap);
+  p.render(wrap, opts || {});
+}
+function renderNav() {
+  $("#nav").innerHTML = NAV.map((n) => n.group
+    ? `<div class="nav-group">${esc(n.group)}</div>`
+    : `<button class="nav-item" data-id="${n.id}">${ico(n.icon)}<span>${esc(n.label)}</span></button>`).join("");
+  $$(".nav-item").forEach((b) => (b.onclick = () => go(b.dataset.id)));
+}
+function renderAdmin() {
+  const a = S.sys.is_admin;
+  $("#admin-box").innerHTML = `<div class="admin ${a ? "ok" : ""}">
+    <b><span class="dot"></span>${a ? "Administrator" : "Standard user"}</b>
+    ${a ? "Physical drives and volumes are available." : "Drive access needs elevation. Images and folders work now."}
+    ${a || S.sys.os !== "windows" ? "" : `<button class="btn sm" id="elev">${ico("bolt")} Restart as administrator</button>`}
+  </div>`;
+  const e = $("#elev");
+  if (e) e.onclick = () => call("relaunch_admin");
+}
+async function runTask(fn) {
+  S.busy = true;
+  try { return await fn(); } finally { S.busy = false; }
+}
+
+// ============================================================ HOME
+PAGES.home = {
+  title: "Welcome to OPENDATA",
+  sub: "Pick what happened and OPENDATA guides you through it. Your source drive is only ever read, never written.",
+  render(root) {
+    const sc = [
+      ["carve", "files", "blue", "Deleted or formatted", "Find photos, documents, videos and archives by their content, even after a format."],
+      ["ransom", "shield", "red", "Ransomware attack", "Identify the strain, find untouched shadow copies, salvage partly encrypted files."],
+      ["recycle", "trash", "green", "Emptied Recycle Bin", "See what was deleted, from where and when, and restore with original names."],
+      ["lost", "radar", "amber", "Missing partition", "Scan a drive for NTFS, FAT and exFAT volumes that no longer show up."],
+      ["image", "copy", "violet", "Failing drive", "Clone a dying disk once, skipping bad sectors, then recover from the copy."],
+      ["drives", "layers", "slate", "Inspect a drive", "Partition map, filesystem details and a sector-level hex view."],
+    ];
+    root.innerHTML = `
+      <div class="hero">
+        <div><h2>What happened to your data?</h2><p>Stop using the affected drive now: every new file can overwrite what you want back. Save recovered files to a different drive.</p></div>
+        <div class="hero-stats"><div class="hero-stat"><b>${S.carvers.length || 11}</b><span>file families</span></div><div class="hero-stat"><b>100%</b><span>read-only</span></div><div class="hero-stat"><b>Local</b><span>nothing uploaded</span></div></div>
+      </div>
+      <div class="grid-3" style="margin-top:20px">
+        ${sc.map(([id, i, c, t, d]) => `<button class="scenario" data-go="${id}"><div class="tile ${c}">${ico(i)}</div><h3>${t}</h3><p>${d}</p>${ico("chev", "ico go")}</button>`).join("")}
+      </div>
+      <div class="section-title"><h2>Drives on this computer</h2><button class="btn ghost sm" data-refresh>${ico("refresh")} Refresh</button></div>
+      <div data-drives></div>`;
+    $$("[data-go]", root).forEach((b) => (b.onclick = () => go(b.dataset.go)));
+    const dp = drivePicker($("[data-drives]", root), { onPick: () => go("drives"), allowImage: false, elevateNotice: false });
+    $("[data-refresh]", root).onclick = () => dp.refresh();
+  },
+};
+
+// ============================================================ CARVE
+PAGES.carve = {
+  title: "Recover deleted files",
+  sub: "Scans every sector for known file structures. Works after deletion, formatting or a destroyed filesystem.",
+  render(root) {
+    const out = folderField("Save recovered files to", "Choose a folder on a different drive");
+    const groups = [
+      ["Photos", ["jpg", "png", "gif", "bmp"]],
+      ["Documents", ["zip", "pdf", "sqlite"]],
+      ["Video & audio", ["mp4", "riff"]],
+      ["Other", ["7z", "exe"]],
+    ];
+    const label = { jpg: "JPEG", png: "PNG", gif: "GIF", bmp: "BMP", zip: "Office / ZIP", pdf: "PDF", sqlite: "SQLite", mp4: "MP4 / MOV / HEIC", riff: "WAV / AVI / WEBP", "7z": "7-Zip", exe: "EXE / DLL" };
+    const on = new Set(Object.keys(label));
+    root.innerHTML = `
+      <div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Where were the files?</div><p class="card-sub">Choose the drive, partition or disk image to scan.</p><div data-src></div></div>
+      <div class="card card-pad"><div class="card-title"><span class="step-num">2</span>What to look for</div><p class="card-sub">Fewer types scan faster and produce less noise.</p>
+        <div class="grid-4">${groups.map(([g, exts]) => `<div><div class="label" style="margin-bottom:8px">${g}</div><div class="chips">${exts.map((e) => `<button class="chip on" data-ext="${e}"><span class="check"></span>${label[e]}</button>`).join("")}</div></div>`).join("")}</div>
+        <div class="grid-2 mt">${out.html}
+          <div class="field"><label class="label">Scan depth</label><div class="segmented" data-align><button class="on" data-v="512">Fast · sector aligned</button><button data-v="1">Thorough · every byte</button></div></div></div>
+      </div>
+      <div class="row mt"><div class="muted small grow" data-hint>Select a source to begin.</div><button class="btn primary lg" data-start disabled>${ico("play")} Start scan</button></div>
+      <div data-run class="mt"></div>`;
+    let src = null, align = 512;
+    const getOut = out.bind(root);
+    const hint = $("[data-hint]", root), start = $("[data-start]", root);
+    const validate = () => {
+      const o = getOut();
+      start.disabled = !src || !o || on.size === 0;
+      hint.textContent = !src ? "Select a source to begin." : !o ? "Choose where to save recovered files." : on.size === 0 ? "Select at least one file type." : `Ready to scan ${src.title}${src.size ? " (" + bytes(src.size) + ")" : ""}.`;
+    };
+    drivePicker($("[data-src]", root), { onPick: (s) => { src = s; validate(); } });
+    $$("[data-ext]", root).forEach((c) => (c.onclick = () => { c.classList.toggle("on"); c.classList.contains("on") ? on.add(c.dataset.ext) : on.delete(c.dataset.ext); validate(); }));
+    $$("[data-align] button", root).forEach((b) => (b.onclick = () => { $$("[data-align] button", root).forEach((x) => x.classList.remove("on")); b.classList.add("on"); align = +b.dataset.v; }));
+    root.addEventListener("input", validate);
+    start.onclick = () => runTask(async () => {
+      const run = $("[data-run]", root);
+      run.innerHTML = "";
+      start.disabled = true;
+      const pc = progressCard({ title: `Scanning ${src.title}`, labels: ["Scanned", "Files found", "Speed", "Time left"] });
+      run.appendChild(pc.el);
+      const res = resultsTable(run, getOut());
+      const t0 = performance.now();
+      progressSink = (p) => {
+        if (p.task !== "carve") return;
+        const el = (performance.now() - t0) / 1000, rate = p.pos / Math.max(el, 0.001);
+        pc.set(p.total ? (p.pos / p.total) * 100 : 0, `${bytes(p.pos)} of ${bytes(p.total)}`, [bytes(p.pos), num(p.found), `${bytes(rate)}/s`, dur((p.total - p.pos) / rate)]);
+      };
+      carvedSink = (f) => res.add(f);
+      try {
+        const r = await call("start_carve", { source: src.path, outDir: getOut(), types: [...on], align });
+        pc.set(r.cancelled ? null : 100, r.cancelled ? `Stopped after ${bytes(r.bytes_scanned)}. Files found so far are saved.` : `Finished. ${num(r.files.length)} file(s) saved to ${r.out_dir}`, [bytes(r.bytes_scanned), num(r.files.length)]);
+        res.finish(r.files.length);
+      } catch { pc.set(null, "The scan could not run."); }
+      pc.done(); start.disabled = false;
+    });
+    validate();
+  },
+};
+
+function resultsTable(container, outDir) {
+  const el = document.createElement("div");
+  el.className = "mt";
+  el.innerHTML = `<div class="section-title" style="margin-top:22px"><h2>Recovered files <span class="pill blue" data-count>0</span></h2>
+      <div class="row"><div class="segmented" data-filter></div><button class="btn sm" data-open>${ico("folder")} Open folder</button></div></div>
+    <div class="table-wrap"><table><thead><tr><th>Type</th><th>File</th><th class="num">Size</th><th class="num">Offset</th><th>SHA-256</th></tr></thead><tbody data-body></tbody></table>
+    <div class="empty" data-empty>${ico("files")}<h3>No files yet</h3><div>Recovered files appear here as they are found.</div></div></div>`;
+  container.appendChild(el);
+  $("[data-open]", el).onclick = () => call("open_path", { path: outDir });
+  const rows = [], counts = {};
+  let filter = "all";
+  const color = { jpg: "blue", png: "blue", gif: "blue", bmp: "blue", zip: "violet", pdf: "red", sqlite: "amber", mp4: "green", riff: "green", "7z": "violet", exe: "" };
+  const rowHtml = (f) => `<tr><td><span class="pill ${color[f.ext] || ""}">${esc(f.ext.toUpperCase())}</span></td><td><span class="primary-cell">${esc(f.name)}</span><div class="muted small">${esc(f.format)}</div></td><td class="num">${bytes(f.len)}</td><td class="num mono">${hex(f.offset)}</td><td class="mono muted ellipsis" style="max-width:220px" title="${f.sha256}">${f.sha256.slice(0, 16)}…</td></tr>`;
+  const body = $("[data-body]", el);
+  const renderFilter = () => {
+    const keys = Object.keys(counts);
+    $("[data-filter]", el).innerHTML = [`<button class="${filter === "all" ? "on" : ""}" data-f="all">All ${rows.length}</button>`, ...keys.map((k) => `<button class="${filter === k ? "on" : ""}" data-f="${k}">${k.toUpperCase()} ${counts[k]}</button>`)].join("");
+    $$("[data-f]", el).forEach((b) => (b.onclick = () => { filter = b.dataset.f; renderFilter(); body.innerHTML = rows.filter((r) => filter === "all" || r.ext === filter).slice(-2000).map(rowHtml).join(""); }));
+  };
+  let pending = false;
+  return {
+    add(f) {
+      rows.push(f); counts[f.ext] = (counts[f.ext] || 0) + 1;
+      $("[data-empty]", el).classList.add("hidden");
+      $("[data-count]", el).textContent = num(rows.length);
+      if (filter === "all" || filter === f.ext) { if (body.children.length < 2000) body.insertAdjacentHTML("beforeend", rowHtml(f)); }
+      if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; renderFilter(); }); }
+    },
+    finish(n) { if (!n) $("[data-empty]", el).innerHTML = `${ico("info")}<h3>No files found</h3><div>Try “Thorough” depth or more file types. Overwritten data cannot be recovered.</div>`; },
+  };
+}
+
+// ============================================================ RANSOMWARE
+PAGES.ransom = {
+  title: "Ransomware recovery",
+  sub: "Assess the damage, identify the strain and recover everything that can honestly be recovered.",
+  render(root, opts) {
+    root.innerHTML = `
+      <div class="row" style="margin-bottom:18px"><div class="segmented" data-tabs>
+        <button class="on" data-t="scan">${ico("radar")} Scan & plan</button>
+        <button data-t="shadows">${ico("history")} Shadow copies</button>
+        <button data-t="salvage">${ico("layers")} Salvage</button>
+        <button data-t="keystream">${ico("key")} Known-plaintext</button></div></div>
+      <div data-tab></div>`;
+    const tabs = { scan: ransomScan, shadows: ransomShadows, salvage: ransomSalvage, keystream: ransomKeystream };
+    const show = (t, o) => { $$("[data-tabs] button", root).forEach((b) => b.classList.toggle("on", b.dataset.t === t)); const c = $("[data-tab]", root); c.innerHTML = ""; tabs[t](c, o || {}, show); };
+    $$("[data-tabs] button", root).forEach((b) => (b.onclick = () => !S.busy && show(b.dataset.t)));
+    show(opts.tab || "scan", opts);
+  },
+};
+
+let lastRansom = null;
+function ransomScan(root, _o, show) {
+  const dir = folderField("Folder or drive to check", "e.g. C:\\Users or D:\\");
+  root.innerHTML = `
+    <div class="callout info">${ico("info")}<div><b>What to expect.</b> Modern ransomware with properly implemented encryption cannot be decrypted without the attacker's key. No honest tool says otherwise. OPENDATA finds what is recoverable: surviving shadow copies, deleted originals, unencrypted parts of files, weak crypto and families with free decryptors.</div></div>
+    <div class="card card-pad mt"><div class="card-title"><span class="step-num">1</span>Scan affected files</div><p class="card-sub">Reads each file's header and samples its contents. Nothing is changed.</p>
+      <div class="row" style="align-items:flex-end"><div class="grow">${dir.html}</div><button class="btn primary lg" data-start disabled>${ico("play")} Scan</button></div>
+      <div class="chips mt" data-quick></div></div>
+    <div data-run class="mt"></div>`;
+  const get = dir.bind(root);
+  const start = $("[data-start]", root);
+  root.addEventListener("input", () => (start.disabled = !get()));
+  loadSources().then((l) => {
+    $("[data-quick]", root).innerHTML = l.filter((s) => s.mount).map((s) => `<button class="chip" data-q="${esc(s.mount)}">${ico("disk")} ${esc(s.title)}</button>`).join("");
+    $$("[data-q]", root).forEach((c) => (c.onclick = () => { $("input", root).value = c.dataset.q; start.disabled = false; }));
+  });
+  const render = (r) => renderRansom($("[data-run]", root), r, show);
+  if (lastRansom) render(lastRansom);
+  start.onclick = () => runTask(async () => {
+    const run = $("[data-run]", root);
+    run.innerHTML = "";
+    start.disabled = true;
+    const pc = progressCard({ title: "Checking files", determinate: false, labels: ["Files checked", "Rate"] });
+    run.appendChild(pc.el);
+    const t0 = performance.now();
+    progressSink = (p) => { if (p.task === "ransom") pc.set(null, p.message, [num(p.pos), `${num(Math.round(p.pos / ((performance.now() - t0) / 1000)))}/s`]); };
+    try { lastRansom = await call("ransom_scan", { dir: get() }); render(lastRansom); }
+    catch { pc.set(null, "Scan failed."); pc.done(); }
+    start.disabled = false;
+  });
+}
+
+function renderRansom(run, r, show) {
+  const rep = r.report, c = rep.status_counts || {};
+  const enc = c.encrypted || 0, part = c.partially_encrypted || 0, ok = c.intact || 0, unk = c.unknown || 0;
+  const fam = rep.candidates?.[0];
+  const actions = { "Restore from Volume Shadow Copies": "shadows", "Check Volume Shadow Copies": "shadows", "Salvage partially encrypted files": "salvage", "Try known-plaintext recovery": "keystream", "Carve deleted originals from the disk image": "carve", "Image the disk before any recovery attempt": "image" };
+  run.innerHTML = `
+    ${r.cancelled ? `<div class="callout warn">${ico("alert")}<div>Scan stopped early: results cover the files checked so far.</div></div>` : ""}
+    <div class="grid-4 mt">
+      <div class="stat"><span>Files checked</span><b>${num(rep.files_scanned)}</b></div>
+      <div class="stat"><span><i style="background:var(--bad)"></i>Encrypted</span><b>${num(enc)}</b></div>
+      <div class="stat"><span><i style="background:var(--warn)"></i>Partly encrypted</span><b>${num(part)}</b></div>
+      <div class="stat"><span><i style="background:var(--ok)"></i>Intact</span><b>${num(ok)}</b>${unk ? `<div class="muted small">${num(unk)} undetermined</div>` : ""}</div>
+    </div>
+    ${enc + part === 0 ? `<div class="callout good mt">${ico("check")}<div><b>No encrypted files found here.</b> ${rep.ransom_notes.length ? "Ransom notes were found, so check other folders and drives." : "If you expected damage, scan the parent folder or the whole drive."}</div></div>` : ""}
+    ${fam ? `<div class="family mt"><div class="tile red">${ico("shield")}</div><div class="grow">
+        <div class="row"><h3>${esc(fam.family.name)}</h3><span class="pill red">Likely strain</span>${rep.candidates.length > 1 ? `<span class="muted small">also possible: ${rep.candidates.slice(1, 3).map((x) => esc(x.family.name)).join(", ")}</span>` : ""}</div>
+        <ul class="evidence">${fam.evidence.map((e) => `<li class="pill">${esc(e)}</li>`).join("")}</ul>
+        <p style="margin:12px 0 0;color:var(--text-2)">${esc(fam.family.decryptor)}</p>
+        <div class="row mt"><button class="btn sm" data-url="https://www.nomoreransom.org/en/decryption-tools.html">${ico("ext")} No More Ransom decryptors</button><button class="btn ghost sm" data-url="https://id-ransomware.malwarehunterteam.com">${ico("ext")} Confirm with ID Ransomware</button></div>
+      </div></div>` : ""}
+    <div class="section-title"><h2>Recovery plan</h2></div>
+    <div class="card card-pad"><div class="steps">${r.plan.map((s, i) => `<div class="stepper"><div class="n ${i < 2 ? "hot" : ""}">${i + 1}</div><div class="grow"><h4>${esc(s.title)}</h4><p>${esc(s.why)}</p>${s.command ? `<code>${esc(s.command)}</code>` : ""}</div>${actions[s.title] ? `<div><button class="btn sm" data-act="${actions[s.title]}">Open ${ico("chev")}</button></div>` : ""}</div>`).join("")}</div></div>
+    ${rep.affected.length ? `<div class="section-title"><h2>Affected files <span class="pill red">${num(rep.affected.length)}</span></h2><button class="btn sm" data-salv>${ico("layers")} Salvage selected</button></div>
+    <div class="table-wrap"><table><thead><tr><th><input type="checkbox" class="cb" data-all></th><th>Status</th><th>File</th><th>Real type</th><th>Added extension</th><th class="num">Size</th></tr></thead>
+      <tbody>${rep.affected.slice(0, 3000).map((f, i) => `<tr><td><input type="checkbox" class="cb" data-f="${i}" ${f.status === "partially_encrypted" ? "checked" : ""}></td><td>${f.status === "encrypted" ? '<span class="pill red">Encrypted</span>' : '<span class="pill amber">Partly encrypted</span>'}</td><td class="ellipsis" style="max-width:420px" title="${esc(f.path)}"><span class="primary-cell">${esc(basename(f.path))}</span><div class="muted small ellipsis">${esc(f.path)}</div></td><td>${esc(f.original_ext || "—")}</td><td>${f.appended_ext ? `<span class="pill">.${esc(f.appended_ext)}</span>` : "—"}</td><td class="num">${bytes(f.size)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+    ${rep.ransom_notes.length ? `<div class="muted small mt">Ransom notes found: ${rep.ransom_notes.slice(0, 5).map((n) => `<span class="mono">${esc(n)}</span>`).join(", ")}</div>` : ""}`;
+  $$("[data-url]", run).forEach((b) => (b.onclick = () => call("open_url", { url: b.dataset.url })));
+  $$("[data-act]", run).forEach((b) => (b.onclick = () => { const a = b.dataset.act; if (a === "carve" || a === "image") go(a); else show(a); }));
+  const all = $("[data-all]", run);
+  if (all) all.onchange = () => $$("[data-f]", run).forEach((x) => (x.checked = all.checked));
+  const sb = $("[data-salv]", run);
+  if (sb) sb.onclick = () => {
+    const paths = $$("[data-f]:checked", run).map((x) => rep.affected[+x.dataset.f].path);
+    if (!paths.length) return toast("Select files to salvage first.", "info");
+    show("salvage", { paths });
+  };
+}
+
+function ransomShadows(root) {
+  const dest = folderField("Copy to", "Folder on another drive");
+  root.innerHTML = `
+    <div class="card card-pad"><div class="row"><div class="grow"><div class="card-title">${ico("history")} Volume Shadow Copies</div><p class="card-sub" style="margin:0">Windows snapshots taken before the attack. Ransomware tries to delete them but often fails. A surviving snapshot restores files completely.</p></div><button class="btn primary" data-list>${ico("refresh")} Find snapshots</button></div></div>
+    <div data-out class="mt"></div>`;
+  $("[data-list]", root).onclick = async () => {
+    const out = $("[data-out]", root);
+    out.innerHTML = `<div class="card card-pad row"><div class="spinner"></div> Looking for snapshots…</div>`;
+    let list;
+    try { list = await invoke("shadows_list"); }
+    catch (e) { out.innerHTML = `<div class="callout warn">${ico("lock")}<div><b>Couldn't list snapshots.</b> ${esc(e)}<br>Listing snapshots needs administrator rights.</div></div>`; return; }
+    if (!list.length) { out.innerHTML = `<div class="card"><div class="empty">${ico("history")}<h3>No shadow copies on this computer</h3><div>The ransomware probably deleted them. Try carving deleted originals and salvage instead.</div></div></div>`; return; }
+    out.innerHTML = `<div class="table-wrap"><table><thead><tr><th></th><th>Created</th><th>Volume</th><th>Snapshot</th></tr></thead><tbody>${list.map((s, i) => `<tr><td><input type="radio" name="sc" class="cb" value="${i}" ${i === list.length - 1 ? "checked" : ""}></td><td class="primary-cell">${esc(s.created)}</td><td>${esc(s.original_volume)}</td><td class="mono muted">${esc(s.device.split("\\").pop())}</td></tr>`).join("")}</tbody></table></div>
+      <div class="card card-pad mt"><div class="card-title">Restore files from the selected snapshot</div><p class="card-sub">Enter a file or folder as it appears on the drive, e.g. <span class="mono">Users\\Ann\\Documents</span>.</p>
+        <div class="grid-2"><div class="field"><label class="label">File or folder in the snapshot</label><input class="input" data-rel placeholder="Users\\Name\\Documents"></div>${dest.html}</div>
+        <div class="row mt"><div class="spacer"></div><button class="btn primary" data-copy>${ico("copy")} Restore</button></div></div>`;
+    const getDest = dest.bind(out);
+    $("[data-copy]", out).onclick = async () => {
+      const s = list[+$("input[name=sc]:checked", out).value];
+      const rel = $("[data-rel]", out).value.trim();
+      if (!rel || !getDest()) return toast("Enter the path to restore and a destination.", "info");
+      const n = await call("shadows_copy", { device: s.device, rel, dest: getDest() });
+      toast(`Restored ${num(n)} file(s).`, "ok");
+      call("open_path", { path: getDest() });
+    };
+  };
+}
+
+function ransomSalvage(root, opts) {
+  const out = folderField("Save salvaged data to", "Folder on another drive");
+  let paths = opts.paths || [];
+  root.innerHTML = `
+    <div class="card card-pad"><div class="card-title">${ico("layers")} Salvage partly encrypted files</div><p class="card-sub">Fast ransomware often encrypts only the start of a file, or every few megabytes. OPENDATA maps each 4 KB block, saves the untouched regions and pulls complete files out of VM disks, archives and databases.</p>
+      <div class="row"><button class="btn" data-add>${ico("file")} Add files</button><button class="btn" data-addf>${ico("folder")} Add a folder</button><span class="muted small" data-n></span></div>
+      <div class="mt">${out.html}</div>
+      <div class="row mt"><div class="spacer"></div><button class="btn primary lg" data-start>${ico("play")} Salvage</button></div></div>
+    <div data-run class="mt"></div>`;
+  const getOut = out.bind(root);
+  const n = () => ($("[data-n]", root).textContent = paths.length ? `${num(paths.length)} item(s) selected` : "Nothing selected yet");
+  n();
+  $("[data-add]", root).onclick = async () => { const f = await dialog.open({ multiple: true, title: "Encrypted files" }); if (f) { paths = [...paths, ...[].concat(f)]; n(); } };
+  $("[data-addf]", root).onclick = async () => { const f = await pickFolder("Folder of encrypted files"); if (f) { paths = [...paths, f]; n(); } };
+  $("[data-start]", root).onclick = () => runTask(async () => {
+    if (!paths.length || !getOut()) return toast("Add files and choose an output folder.", "info");
+    const run = $("[data-run]", root);
+    run.innerHTML = "";
+    const pc = progressCard({ title: "Salvaging", labels: ["File", "Of"] });
+    run.appendChild(pc.el);
+    progressSink = (p) => p.task === "salvage" && pc.set((p.pos / Math.max(p.total, 1)) * 100, p.message, [num(p.pos + 1), num(p.total)]);
+    const expanded = paths; // folders are expanded on the Rust side per file
+    try {
+      const res = await call("ransom_salvage", { paths: expanded, outDir: getOut() });
+      pc.set(100, `Done. Output in ${getOut()}`); pc.done();
+      run.insertAdjacentHTML("beforeend", `<div class="table-wrap mt"><table><thead><tr><th>File</th><th>Intact</th><th class="num">Embedded files</th><th class="num">Regions</th></tr></thead><tbody>${res.map((r) => { const pct = r.size ? (r.intact_bytes / r.size) * 100 : 0; return `<tr><td class="primary-cell ellipsis" style="max-width:420px">${esc(basename(r.source))}</td><td><div class="intact"><div class="mini"><i style="width:${pct}%"></i></div><b>${pct.toFixed(0)}%</b></div></td><td class="num">${num(r.carved.length)}</td><td class="num">${num(r.regions.length)}</td></tr>`; }).join("")}</tbody></table></div><div class="row mt"><button class="btn" data-open>${ico("folder")} Open output folder</button></div>`);
+      $("[data-open]", run).onclick = () => call("open_path", { path: getOut() });
+    } catch { pc.done(); }
+  });
+}
+
+function ransomKeystream(root) {
+  const orig = folderField("Original (unencrypted) file", "From a backup, e-mail or download");
+  const encr = folderField("The same file, encrypted", "e.g. invoice.pdf.locked");
+  const dir = folderField("Folder of encrypted files to decrypt", "Optional");
+  const out = folderField("Save decrypted files to", "Optional");
+  root.innerHTML = `
+    <div class="card card-pad"><div class="card-title">${ico("key")} Recover a weak key from one known file</div><p class="card-sub">Some ransomware uses a fixed XOR key or reuses the same keystream for every file. With one file you have both before and after, OPENDATA recovers the key and checks every decrypted file is valid. If the strain uses proper per-file keys, this will say so.</p>
+      <div class="grid-2">${orig.html}${encr.html}${dir.html}${out.html}</div>
+      <div class="row mt"><div class="spacer"></div><button class="btn primary lg" data-go>${ico("bolt")} Analyse</button></div></div>
+    <div data-run class="mt"></div>`;
+  const go_ = [orig.bind(root, { file: true }), encr.bind(root, { file: true }), dir.bind(root), out.bind(root)];
+  $("[data-go]", root).onclick = async () => {
+    const [o, e, d, ot] = go_.map((g) => g());
+    if (!o || !e) return toast("Choose the original and the encrypted file.", "info");
+    const run = $("[data-run]", root);
+    run.innerHTML = `<div class="card card-pad row"><div class="spinner"></div> Analysing…</div>`;
+    try {
+      const r = await call("ransom_keystream", { original: o, encrypted: e, applyDir: d || null, outDir: ot || null });
+      const k = r.keystream.kind;
+      const msg = k === "not_encrypted" ? ["warn", "These two files are identical", "Pick a different pair: the 'encrypted' file must be the ransomware's copy of the original."]
+        : k === "repeating_key" ? ["good", `Weak crypto: a repeating ${r.key_len}-byte key was found`, "This key decrypts every file this ransomware touched."]
+        : ["info", "Non-repeating keystream recovered", `It decrypts other files only if the ransomware reused it. ${r.keystream.encrypted_prefix.toLocaleString()} bytes covered.`];
+      run.innerHTML = `<div class="callout ${msg[0]}">${ico(msg[0] === "good" ? "check" : msg[0] === "warn" ? "alert" : "info")}<div><b>${msg[1]}.</b> ${msg[2]}</div></div>` +
+        (d ? `<div class="grid-4 mt"><div class="stat"><span><i style="background:var(--ok)"></i>Decrypted & verified</span><b>${num(r.verified)}</b></div><div class="stat"><span><i style="background:var(--bad)"></i>Failed verification</span><b>${num(r.failed)}</b></div></div>
+          ${r.verified === 0 && r.failed > 0 ? `<div class="callout warn mt">${ico("alert")}<div>No file verified, so this strain most likely uses per-file keys. Use Salvage and deleted-file recovery instead.</div></div>` : ""}` : "");
+    } catch { run.innerHTML = ""; }
+  };
+}
+
+// ============================================================ RECYCLE BIN
+PAGES.recycle = {
+  title: "Recycle Bin",
+  sub: "Lists everything Windows recorded in the Recycle Bin, with original names, folders and deletion times.",
+  render(root) {
+    const dir = folderField("Recycle Bin folder", "C:\\$Recycle.Bin", "C:\\$Recycle.Bin");
+    const dest = folderField("Restore to", "Folder on another drive");
+    root.innerHTML = `
+      <div class="card card-pad"><div class="row" style="align-items:flex-end"><div class="grow">${dir.html}</div><button class="btn primary lg" data-scan>${ico("radar")} Scan</button></div>
+      <div class="chips mt" data-quick></div></div>
+      <div data-out class="mt"></div>`;
+    const getDir = dir.bind(root);
+    loadSources().then((l) => {
+      $("[data-quick]", root).innerHTML = l.filter((s) => s.mount).map((s) => `<button class="chip" data-q="${esc(s.mount)}$Recycle.Bin">${ico("trash")} ${esc(s.title)}</button>`).join("");
+      $$("[data-q]", root).forEach((c) => (c.onclick = () => ($("input", root).value = c.dataset.q)));
+    });
+    $("[data-scan]", root).onclick = async () => {
+      const out = $("[data-out]", root);
+      out.innerHTML = `<div class="card card-pad row"><div class="spinner"></div> Reading Recycle Bin records…</div>`;
+      let items;
+      try { items = await call("recycle_scan", { dir: getDir() }); } catch { out.innerHTML = ""; return; }
+      if (!items.length) { out.innerHTML = `<div class="card"><div class="empty">${ico("trash")}<h3>No deleted items recorded here</h3><div>If the bin was emptied, the files may still be on the disk. Use Deleted files to scan for them.</div><div class="mt"><button class="btn" data-carve>Scan for deleted files ${ico("chev")}</button></div></div></div>`; $("[data-carve]", out).onclick = () => go("carve"); return; }
+      const rec = items.filter((i) => i.r_file).length;
+      out.innerHTML = `
+        <div class="grid-4"><div class="stat"><span>Items recorded</span><b>${num(items.length)}</b></div><div class="stat"><span><i style="background:var(--ok)"></i>Data present</span><b>${num(rec)}</b></div><div class="stat"><span><i style="background:var(--warn)"></i>Name only</span><b>${num(items.length - rec)}</b></div></div>
+        <div class="table-wrap mt"><table><thead><tr><th><input type="checkbox" class="cb" data-all checked></th><th>Status</th><th>Original location</th><th class="num">Size</th><th>Deleted</th></tr></thead><tbody>${items.map((it, i) => `<tr><td><input type="checkbox" class="cb" data-i="${i}" ${it.r_file ? "checked" : "disabled"}></td><td>${it.r_file ? '<span class="pill green">Recoverable</span>' : '<span class="pill amber">Name only</span>'}</td><td class="ellipsis" style="max-width:520px" title="${esc(it.original_path)}"><span class="primary-cell">${esc(basename(it.original_path))}</span><div class="muted small ellipsis">${esc(it.original_path)}</div></td><td class="num">${bytes(it.size)}</td><td>${new Date(it.deleted_unix * 1000).toLocaleString()}</td></tr>`).join("")}</tbody></table></div>
+        <div class="card card-pad mt"><div class="row" style="align-items:flex-end"><div class="grow">${dest.html}</div><button class="btn primary lg" data-restore>${ico("copy")} Restore selected</button></div>
+        <p class="muted small" style="margin:10px 0 0">“Name only” items were emptied from the bin. Their data may still be found with Deleted files.</p></div>`;
+      const getDest = dest.bind(out);
+      $("[data-all]", out).onchange = (e) => $$("[data-i]:not(:disabled)", out).forEach((x) => (x.checked = e.target.checked));
+      $("[data-restore]", out).onclick = async () => {
+        const sel = $$("[data-i]:checked", out).map((x) => items[+x.dataset.i].i_file);
+        if (!sel.length || !getDest()) return toast("Select items and a destination folder.", "info");
+        const n = await call("recycle_restore", { dir: getDir(), dest: getDest(), iFiles: sel });
+        toast(`Restored ${num(n)} file(s).`, "ok");
+        call("open_path", { path: getDest() });
+      };
+    };
+  },
+};
+
+// ============================================================ DRIVES
+const FS_COLOR = { Ntfs: "#4d8dff", Fat32: "#34c08a", Fat16: "#2aa57a", Fat12: "#21876a", ExFat: "#f0a83a" };
+const TYPE_COLOR = { "EFI System": "#7a5cff", "Microsoft Reserved": "#64748b", "Windows Recovery": "#ef5a54", Extended: "#64748b" };
+PAGES.drives = {
+  title: "Drives & partitions",
+  sub: "Partition layout, filesystems and raw sectors of any drive or image. Read-only.",
+  render(root) {
+    root.innerHTML = `<div class="card card-pad"><div class="card-title">Select a drive</div><p class="card-sub">Physical disks show the full partition table; volumes show one filesystem.</p><div data-src></div></div><div data-out></div>`;
+    drivePicker($("[data-src]", root), { onPick: (s) => showDisk($("[data-out]", root), s) });
+    if (S.selected) showDisk($("[data-out]", root), S.selected);
+  },
+};
+async function showDisk(out, src) {
+  out.innerHTML = `<div class="card card-pad mt row"><div class="spinner"></div> Reading ${esc(src.title)}…</div>`;
+  let d;
+  try { d = await invoke("disk_info", { path: src.path }); }
+  catch (e) { out.innerHTML = `<div class="callout bad mt">${ico("alert")}<div><b>Couldn't open ${esc(src.title)}.</b> ${esc(e)}${S.sys.is_admin ? "" : " Raw drive access needs administrator rights."}</div></div>`; return; }
+  const parts = d.partitions;
+  let segs = "", cursor = 0;
+  const minW = 3;
+  parts.slice().sort((a, b) => a.offset - b.offset).forEach((p) => {
+    if (p.offset > cursor + d.size * 0.01) segs += `<div class="pseg" style="flex:${Math.max((p.offset - cursor) / d.size * 100, minW)};background:transparent;color:var(--muted)" title="Unallocated ${bytes(p.offset - cursor)}"><b>Free</b><span>${bytes(p.offset - cursor)}</span></div>`;
+    const fs = p.filesystem?.kind;
+    const col = FS_COLOR[fs] || TYPE_COLOR[p.type_name] || "#3b4a63";
+    segs += `<div class="pseg" style="flex:${Math.max(p.length / d.size * 100, minW)};background:${col}" title="${esc(p.type_name)} · ${bytes(p.length)}"><b>${esc(p.name || fs || p.type_name)}</b><span>${bytes(p.length)}</span></div>`;
+    cursor = p.offset + p.length;
+  });
+  if (d.size - cursor > d.size * 0.01) segs += `<div class="pseg" style="flex:${Math.max((d.size - cursor) / d.size * 100, minW)};background:transparent;color:var(--muted)"><b>Free</b><span>${bytes(d.size - cursor)}</span></div>`;
+  const gpt = d.gpt_primary_ok != null ? `<span class="pill ${d.gpt_primary_ok ? "green" : "red"}">Primary GPT ${d.gpt_primary_ok ? "OK" : "damaged"}</span><span class="pill ${d.gpt_backup_ok ? "green" : "red"}">Backup GPT ${d.gpt_backup_ok ? "OK" : "damaged"}</span>` : "";
+  out.innerHTML = `
+    <div class="grid-4 mt"><div class="stat"><span>Capacity</span><b>${bytes(d.size)}</b></div><div class="stat"><span>Partition table</span><b>${d.scheme || (d.bare_filesystem ? "None" : "—")}</b></div><div class="stat"><span>Partitions</span><b>${parts.length}</b></div><div class="stat"><span>Sectors</span><b>${num(Math.floor(d.size / 512))}</b></div></div>
+    ${d.warnings.map((w) => `<div class="callout warn mt">${ico("alert")}<div>${esc(w)}</div></div>`).join("")}
+    ${d.bare_filesystem ? `<div class="callout info mt">${ico("info")}<div>This is a single <b>${esc(d.bare_filesystem.kind)}</b> volume (label/OEM “${esc(d.bare_filesystem.label_or_oem)}”), ${num(d.bare_filesystem.sectors_per_cluster * d.bare_filesystem.bytes_per_sector)}-byte clusters.</div></div>` : ""}
+    ${parts.length ? `<div class="card card-pad mt"><div class="row" style="margin-bottom:12px"><div class="card-title grow" style="margin:0">Partition map</div>${gpt}</div><div class="pmap">${segs}</div>
+      <div class="legend"><span><i style="background:#4d8dff"></i>NTFS</span><span><i style="background:#34c08a"></i>FAT</span><span><i style="background:#f0a83a"></i>exFAT</span><span><i style="background:#7a5cff"></i>EFI</span><span><i style="background:#3b4a63"></i>Other / unknown</span></div></div>
+    <div class="table-wrap mt"><table><thead><tr><th>#</th><th>Name / type</th><th>Filesystem</th><th class="num">Start (LBA)</th><th class="num">Size</th><th>Flags</th></tr></thead><tbody>${parts.map((p) => `<tr><td>${p.index}</td><td><span class="primary-cell">${esc(p.name || p.type_name)}</span><div class="muted small">${esc(p.type_name)} · <span class="mono">${esc(p.type_id)}</span></div></td><td>${p.filesystem ? `<span class="pill blue">${esc(p.filesystem.kind)}</span>` : '<span class="muted">—</span>'}</td><td class="num mono">${num(p.start_lba)}</td><td class="num">${bytes(p.length)}</td><td>${p.bootable ? '<span class="pill violet">Boot</span>' : ""}</td></tr>`).join("")}</tbody></table></div>` : ""}
+    <div class="section-title"><h2>Sector viewer</h2><div class="row"><button class="btn sm" data-prev>‹ Prev</button><input class="input mono" data-lba style="width:150px;height:30px" value="0"><button class="btn sm" data-next>Next ›</button><button class="btn sm" data-g="0">MBR</button><button class="btn sm" data-g="1">GPT</button>${parts.slice(0, 4).map((p) => `<button class="btn sm" data-g="${p.start_lba}">P${p.index}</button>`).join("")}</div></div>
+    <div class="hex" data-hex></div>`;
+  const lbaIn = $("[data-lba]", out);
+  const load = async () => {
+    const lba = Math.max(0, parseInt(lbaIn.value, 10) || 0);
+    lbaIn.value = lba;
+    let b;
+    try { b = await invoke("read_hex", { path: src.path, offset: lba * 512, len: 512 }); } catch (e) { $("[data-hex]", out).textContent = String(e); return; }
+    let s = "";
+    for (let i = 0; i < b.length; i += 16) {
+      const row = b.slice(i, i + 16);
+      const hx = row.map((x, j) => { const k = i + j; const cls = x === 0 ? "z" : (k === 510 || k === 511) && b[510] === 0x55 && b[511] === 0xaa ? "s" : ""; return `<span class="${cls}">${x.toString(16).padStart(2, "0")}</span>`; }).join(" ");
+      const as = row.map((x) => (x >= 32 && x < 127 ? esc(String.fromCharCode(x)) : "·")).join("");
+      s += `<span class="o">${(lba * 512 + i).toString(16).padStart(10, "0")}</span>  ${hx}  <span class="a">${as}</span>\n`;
+    }
+    $("[data-hex]", out).innerHTML = s || '<span class="muted">End of media</span>';
+  };
+  $("[data-prev]", out).onclick = () => { lbaIn.value = Math.max(0, +lbaIn.value - 1); load(); };
+  $("[data-next]", out).onclick = () => { lbaIn.value = +lbaIn.value + 1; load(); };
+  lbaIn.onkeydown = (e) => e.key === "Enter" && load();
+  $$("[data-g]", out).forEach((b) => (b.onclick = () => { lbaIn.value = b.dataset.g; load(); }));
+  load();
+}
+
+// ============================================================ LOST PARTITIONS
+PAGES.lost = {
+  title: "Find lost partitions",
+  sub: "Searches a whole drive for NTFS, FAT and exFAT boot sectors, including partitions missing from the table.",
+  render(root) {
+    root.innerHTML = `<div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Choose a physical disk or image</div><p class="card-sub">Scan the whole disk, not a volume: lost partitions are outside any volume.</p><div data-src></div>
+      <div class="row mt"><div class="spacer"></div><button class="btn primary lg" data-start disabled>${ico("radar")} Search</button></div></div><div data-run class="mt"></div>`;
+    let src = null;
+    const start = $("[data-start]", root);
+    drivePicker($("[data-src]", root), { kinds: ["disk", "image"], onPick: (s) => { src = s; start.disabled = false; } });
+    start.onclick = () => runTask(async () => {
+      const run = $("[data-run]", root);
+      run.innerHTML = "";
+      start.disabled = true;
+      const pc = progressCard({ title: `Searching ${src.title}`, labels: ["Scanned"] });
+      run.appendChild(pc.el);
+      progressSink = (p) => p.task === "partitions" && pc.set((p.pos / p.total) * 100, `${bytes(p.pos)} of ${bytes(p.total)}`, [bytes(p.pos)]);
+      try {
+        const found = await call("find_partitions", { path: src.path });
+        pc.set(100, `Finished. ${found.length} volume(s) found.`); pc.done();
+        run.insertAdjacentHTML("beforeend", found.length ? `<div class="table-wrap mt"><table><thead><tr><th>Filesystem</th><th class="num">Offset</th><th class="num">Start (LBA)</th><th class="num">Size</th><th>Label / OEM</th></tr></thead><tbody>${found.map((f) => `<tr><td><span class="pill blue">${esc(f.info.kind)}</span></td><td class="num mono">${hex(f.offset)}</td><td class="num mono">${num(f.offset / 512)}</td><td class="num">${bytes(f.info.total_sectors * f.info.bytes_per_sector)}</td><td>${esc(f.info.label_or_oem)}</td></tr>`).join("")}</tbody></table></div>
+          <div class="callout info mt">${ico("info")}<div>Compare these with the partition table under <a data-drv>Drives & partitions</a>. A volume found here but missing there is a lost partition. Rebuilding the table arrives with the repair engine (Phase 2). Until then, recover its files with Deleted files.</div></div>`
+          : `<div class="card mt"><div class="empty">${ico("radar")}<h3>No boot sectors found</h3><div>The disk may use a filesystem OPENDATA doesn't detect yet, or the boot sectors are overwritten. File carving can still find data.</div></div></div>`);
+        const dl = $("[data-drv]", run); if (dl) dl.onclick = () => go("drives");
+      } catch { pc.done(); }
+      start.disabled = false;
+    });
+  },
+};
+
+// ============================================================ IMAGING
+PAGES.image = {
+  title: "Disk imaging",
+  sub: "Copy a failing drive to an image file once, skipping unreadable sectors, then recover from the copy.",
+  render(root) {
+    const dest = folderField("Save image as", "E:\\case\\disk.img");
+    root.innerHTML = `
+      <div class="callout warn">${ico("alert")}<div><b>Signs a drive is failing:</b> clicking, very slow reads, files that won't open. Image it before anything else: every extra read can make it worse.</div></div>
+      <div class="card card-pad mt"><div class="card-title"><span class="step-num">1</span>Drive to copy</div><p class="card-sub">Choose the whole physical disk where possible.</p><div data-src></div></div>
+      <div class="card card-pad"><div class="card-title"><span class="step-num">2</span>Destination</div><p class="card-sub">Needs free space equal to the drive's full size, on a different, healthy drive.</p>${dest.html}
+        <div class="row mt"><div class="muted small grow">Imaging can be stopped and resumed: progress is saved alongside the image.</div><button class="btn primary lg" data-start disabled>${ico("copy")} Start imaging</button></div></div>
+      <div data-run class="mt"></div>`;
+    let src = null;
+    const getDest = dest.bind(root, { save: true });
+    const start = $("[data-start]", root);
+    const v = () => (start.disabled = !src || !getDest());
+    drivePicker($("[data-src]", root), { kinds: ["disk", "volume"], allowImage: false, onPick: (s) => { src = s; v(); } });
+    root.addEventListener("input", v);
+    start.onclick = () => runTask(async () => {
+      const run = $("[data-run]", root);
+      run.innerHTML = "";
+      start.disabled = true;
+      const pc = progressCard({ title: `Imaging ${src.title}`, labels: ["Copied", "Unreadable", "Speed", "Time left"] });
+      run.appendChild(pc.el);
+      const t0 = performance.now();
+      progressSink = (p) => {
+        if (p.task !== "image") return;
+        const rate = p.pos / Math.max((performance.now() - t0) / 1000, 0.001);
+        pc.set((p.pos / p.total) * 100, `${bytes(p.pos)} of ${bytes(p.total)}`, [bytes(p.pos), bytes(p.found), `${bytes(rate)}/s`, dur((p.total - p.pos) / rate)]);
+      };
+      try {
+        const m = await call("start_image", { source: src.path, dest: getDest() });
+        const bad = m.bad.reduce((a, r) => a + r[1], 0);
+        const complete = m.next_offset >= m.size;
+        pc.set((m.next_offset / m.size) * 100, complete ? "Image complete." : "Stopped. Start again with the same destination to resume.", [bytes(m.good_bytes), bytes(bad)]);
+        pc.done();
+        run.insertAdjacentHTML("beforeend", `<div class="callout ${bad ? "warn" : "good"} mt">${ico(bad ? "alert" : "check")}<div>${bad ? `<b>${num(m.bad.length)} unreadable region(s), ${bytes(bad)} in total</b>, were zero-filled and logged in the map file.` : "<b>Every sector was read successfully.</b>"} You can now scan the image under Deleted files: choose “Open a disk image…”.</div></div>`);
+        S.extraSources = [{ path: getDest(), kind: "image", title: basename(getDest()), detail: "Disk image file", size: m.size }, ...S.extraSources];
+      } catch { pc.done(); }
+      start.disabled = false;
+    });
+  },
+};
+
+// ------------------------------------------------------------ boot
+(async function boot() {
+  hydrateIcons();
+  renderNav();
+  try { S.sys = await invoke("system_info"); } catch {}
+  try { S.carvers = await invoke("list_carvers"); } catch {}
+  $("#version").textContent = `Version ${S.sys.version} · Phase 1`;
+  renderAdmin();
+  go("home");
+})();
+
+// ------------------------------------------------------------ browser preview (no Tauri)
+async function mockInvoke(cmd) {
+  await new Promise((r) => setTimeout(r, 250));
+  const M = {
+    system_info: { is_admin: false, os: "windows", version: "0.1.0" },
+    list_carvers: new Array(11).fill(0),
+    list_sources: [
+      { path: "\\\\.\\PhysicalDrive0", kind: "disk", title: "Samsung SSD 990 PRO 1TB", detail: "Disk 0 · SCSI · 3 partition(s)", size: 1000204886016 },
+      { path: "\\\\.\\PhysicalDrive1", kind: "disk", title: "SanDisk Ultra USB 3.0", detail: "Disk 1 · USB · 1 partition(s)", size: 30752000000 },
+      { path: "\\\\.\\C:", mount: "C:\\", kind: "volume", title: "Local Disk (C:)", detail: "NTFS · 212.4 GB free", size: 998000000000 },
+      { path: "\\\\.\\E:", mount: "E:\\", kind: "volume", title: "BACKUP (E:)", detail: "exFAT · 18.2 GB free", size: 30700000000 },
+    ],
+  };
+  if (cmd in M) return M[cmd];
+  throw "Preview mode: run inside the OPENDATA app to use this.";
+}

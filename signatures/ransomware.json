@@ -61,7 +61,7 @@
       "name": "Black Basta",
       "extensions": ["basta"],
       "notes": ["readme.txt", "instructions_read_me.txt"],
-      "decryptor": "SRLabs 'Black Basta Buster' recovers some files from late-2022/2023 variants with a keystream flaw. Try `recoverx ransom keystream` with an original/encrypted pair.",
+      "decryptor": "SRLabs 'Black Basta Buster' recovers some files from late-2022/2023 variants with a keystream flaw. Try `opendata ransom keystream` with an original/encrypted pair.",
       "refs": ["https://github.com/srlabs/black-basta-buster"]
     },
     {

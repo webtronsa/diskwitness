@@ -3,7 +3,7 @@
 //! RAID or a decrypted volume.
 //!
 //! **Principle 1 — recovery is read-only.** Nothing in this crate can open a
-//! source for writing. The only write path in RecoverX is the journaled repair
+//! source for writing. The only write path in OPENDATA is the journaled repair
 //! engine (Phase 2), which lives elsewhere.
 
 pub mod imaging;
@@ -183,14 +183,14 @@ mod tests {
     #[test]
     fn file_source_reads_and_bounds_checks() {
         let mut t = tempfile::NamedTempFile::new().unwrap();
-        t.write_all(b"hello recoverx").unwrap();
+        t.write_all(b"hello opendata").unwrap();
         let s = FileSource::open(t.path()).unwrap();
         assert_eq!(s.size(), 14);
         let mut b = [0u8; 5];
         s.read_at(6, &mut b).unwrap();
-        assert_eq!(&b, b"recov");
+        assert_eq!(&b, b"opend");
         assert!(s.read_at(12, &mut b).is_err());
-        assert_eq!(s.read_vec(10, 100).unwrap(), b"verx");
+        assert_eq!(s.read_vec(10, 100).unwrap(), b"data");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ## What is and isn't possible
 
-| Situation | Recoverable? | RecoverX route |
+| Situation | Recoverable? | OPENDATA route |
 |---|---|---|
 | Snapshots survived (malware lacked admin, crashed, or skipped a volume) | Yes, fully | `ransom shadows` |
 | Original deleted, not yet overwritten | Often | `image`, then `carve` on the image |
@@ -11,14 +11,14 @@
 | Family with a published decryptor or leaked keys | Yes | `ransom scan` names it; use the vendor tool |
 | Modern family, per-file keys, no leak, no snapshots, originals overwritten | **No** | Restore from backup |
 
-RecoverX never claims to break AES, ChaCha20, RSA or ECC.
+OPENDATA never claims to break AES, ChaCha20, RSA or ECC.
 
 ## First response
 
 1. **Isolate.** Unplug the network and external drives. Do not wipe or reinstall.
 2. **Don't reboot** if you might capture memory; a few families leave keys in RAM.
-3. **Image the disk** (`recoverx image`) to a *different* drive, then work on the image.
-4. Run `recoverx ransom scan` on the affected folders and follow its plan.
+3. **Image the disk** (`opendata image`) to a *different* drive, then work on the image.
+4. Run `opendata ransom scan` on the affected folders and follow its plan.
 5. Report to your national CERT or police. They sometimes hold keys that aren't public yet.
 
 ## How detection works

@@ -1,6 +1,6 @@
 [package]
 name = "rx-partition"
-description = "RecoverX partition layer: MBR, EBR chain, GPT (primary and backup)"
+description = "OPENDATA partition layer: MBR, EBR chain, GPT (primary and backup)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

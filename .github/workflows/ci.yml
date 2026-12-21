@@ -32,13 +32,13 @@ jobs:
       - name: Test
         run: cargo test --workspace
       - name: Build release CLI
-        run: cargo build --release -p recoverx
+        run: cargo build --release -p opendata
       - uses: actions/upload-artifact@v4
         with:
-          name: recoverx-${{ matrix.os }}
+          name: opendata-${{ matrix.os }}
           path: |
-            target/release/recoverx
-            target/release/recoverx.exe
+            target/release/opendata
+            target/release/opendata.exe
           if-no-files-found: ignore
 
   read-only-guard:
@@ -49,17 +49,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p recoverx
+      - run: cargo build -p opendata
       - name: Run read commands against a read-only loop device
         run: |
           set -euo pipefail
           truncate -s 64M disk.img
           printf 'o\nn\np\n1\n2048\n\nt\n7\nw\n' | sudo fdisk disk.img
           LOOP=$(sudo losetup --find --show --read-only disk.img)
-          sudo ./target/debug/recoverx info "$LOOP"
-          sudo ./target/debug/recoverx find-partitions "$LOOP"
-          sudo ./target/debug/recoverx carve "$LOOP" out --dry-run
+          sudo ./target/debug/opendata info "$LOOP"
+          sudo ./target/debug/opendata find-partitions "$LOOP"
+          sudo ./target/debug/opendata carve "$LOOP" out --dry-run
           sha256sum disk.img > before.sha
-          sudo ./target/debug/recoverx carve "$LOOP" out
+          sudo ./target/debug/opendata carve "$LOOP" out
           sudo losetup -d "$LOOP"
           sha256sum -c before.sha

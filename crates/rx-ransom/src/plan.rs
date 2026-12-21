@@ -44,13 +44,13 @@ pub fn recommend(r: &ScanReport, shadows: Option<usize>) -> Vec<Step> {
         "Image the disk before any recovery attempt",
         "Every later step then runs on the image. Deleted originals in free space are overwritten by any new writes, \
          including installing tools on the same disk.",
-        Some("recoverx image \\\\.\\PhysicalDrive0 E:\\case\\disk0.img"),
+        Some("opendata image \\\\.\\PhysicalDrive0 E:\\case\\disk0.img"),
     ));
     match shadows {
         Some(n) if n > 0 => s.push(step(
             "Restore from Volume Shadow Copies",
             format!("{n} snapshot(s) survived. A snapshot from before the attack restores files completely."),
-            Some("recoverx ransom shadows --copy <ID> \"Users\\Name\\Documents\" E:\\restored"),
+            Some("opendata ransom shadows --copy <ID> \"Users\\Name\\Documents\" E:\\restored"),
         )),
         Some(_) => s.push(step(
             "Shadow copies were deleted",
@@ -60,7 +60,7 @@ pub fn recommend(r: &ScanReport, shadows: Option<usize>) -> Vec<Step> {
         None => s.push(step(
             "Check Volume Shadow Copies",
             "Run from an elevated prompt on the affected Windows machine (or on the attached disk).",
-            Some("recoverx ransom shadows"),
+            Some("opendata ransom shadows"),
         )),
     }
     if let Some(c) = r.candidates.first() {
@@ -83,7 +83,7 @@ pub fn recommend(r: &ScanReport, shadows: Option<usize>) -> Vec<Step> {
             "Carve deleted originals from the disk image",
             "Many families write the encrypted copy to a new file and delete the original. Its data stays in free \
              space until overwritten.",
-            Some("recoverx carve E:\\case\\disk0.img E:\\case\\carved"),
+            Some("opendata carve E:\\case\\disk0.img E:\\case\\carved"),
         ));
     }
     if partial > 0 {
@@ -91,7 +91,7 @@ pub fn recommend(r: &ScanReport, shadows: Option<usize>) -> Vec<Step> {
             "Salvage partially encrypted files",
             format!("{partial} file(s) are only partly encrypted. Large files (VM disks, databases, archives, videos) \
                      often keep most of their content."),
-            Some("recoverx ransom salvage <file-or-folder> E:\\case\\salvaged"),
+            Some("opendata ransom salvage <file-or-folder> E:\\case\\salvaged"),
         ));
     }
     if affected > 0 {
@@ -99,7 +99,7 @@ pub fn recommend(r: &ScanReport, shadows: Option<usize>) -> Vec<Step> {
             "Try known-plaintext recovery",
             "Find one file that exists both encrypted and as an original (an e-mail attachment, a backup, a stock \
              Windows file). If the malware used weak crypto, this recovers the key for all files.",
-            Some("recoverx ransom keystream --original a.pdf --encrypted a.pdf.locked --apply <folder> E:\\case\\decrypted"),
+            Some("opendata ransom keystream --original a.pdf --encrypted a.pdf.locked --apply <folder> E:\\case\\decrypted"),
         ));
     }
     s

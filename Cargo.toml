@@ -8,6 +8,7 @@ members = [
     "crates/rx-fs",
     "crates/rx-ransom",
     "crates/rx-cli",
+    "crates/rx-gui",
 ]
 
 [workspace.package]

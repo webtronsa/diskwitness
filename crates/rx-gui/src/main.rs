@@ -1,0 +1,825 @@
+//! OPENDATA desktop app. A thin Tauri shell: every command calls the same
+//! library crates as the CLI, so both give identical results. Long jobs run
+//! on a blocking thread and stream progress to the UI as events.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use rx_evidence::{hash_bytes, hash_file, Method, RecoveredItem, Report};
+use rx_media::{BlockSource, FileSource, SliceSource};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, State};
+
+type CmdResult<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    format!("{e:#}")
+}
+
+/// One shared Stop flag; each long job resets it when it starts.
+#[derive(Default)]
+struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    fn fresh(&self) -> Arc<AtomicBool> {
+        self.0.store(false, Ordering::Relaxed);
+        self.0.clone()
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct Progress {
+    task: &'static str,
+    pos: u64,
+    total: u64,
+    found: u64,
+    message: String,
+}
+
+/// Rate-limits progress events so the UI stays smooth.
+struct Throttle(Instant);
+impl Throttle {
+    fn new() -> Self {
+        Self(Instant::now() - Duration::from_secs(1))
+    }
+    fn ready(&mut self) -> bool {
+        if self.0.elapsed() >= Duration::from_millis(80) {
+            self.0 = Instant::now();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn emit(app: &AppHandle, p: Progress) {
+    let _ = app.emit("rx://progress", p);
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> CmdResult<T> + Send + 'static,
+) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
+}
+
+// ------------------------------------------------------------------ system
+
+#[derive(Serialize)]
+struct SystemInfo {
+    is_admin: bool,
+    os: &'static str,
+    version: &'static str,
+}
+
+fn is_admin() -> bool {
+    if cfg!(windows) {
+        FileSource::open(r"\\.\PhysicalDrive0").is_ok()
+    } else {
+        std::env::var("USER").map(|u| u == "root").unwrap_or(false)
+    }
+}
+
+#[tauri::command]
+fn system_info() -> SystemInfo {
+    SystemInfo {
+        is_admin: is_admin(),
+        os: std::env::consts::OS,
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
+#[derive(Serialize, Default)]
+struct SourceEntry {
+    /// Path to open for raw reads (`\\.\PhysicalDrive0`, `\\.\C:`, image path)
+    path: String,
+    /// Mounted folder for file-level tools (`C:\`), if any
+    mount: Option<String>,
+    kind: &'static str,
+    title: String,
+    detail: String,
+    size: u64,
+}
+
+#[cfg(windows)]
+fn wmi_json(query: &str) -> Vec<serde_json::Value> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = format!("{query} | ConvertTo-Json -Compress");
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let Ok(out) = out else { return vec![] };
+    match serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+        Ok(serde_json::Value::Array(a)) => a,
+        Ok(v @ serde_json::Value::Object(_)) => vec![v],
+        _ => vec![],
+    }
+}
+
+#[tauri::command]
+async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
+    blocking(|| {
+        let mut v = Vec::new();
+        #[cfg(windows)]
+        {
+            let s = |j: &serde_json::Value, k: &str| j.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let n = |j: &serde_json::Value, k: &str| j.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+            for d in wmi_json(
+                "Get-CimInstance Win32_DiskDrive | Select-Object Index,Model,Size,InterfaceType,MediaType,Partitions",
+            ) {
+                let idx = n(&d, "Index");
+                v.push(SourceEntry {
+                    path: format!(r"\\.\PhysicalDrive{idx}"),
+                    mount: None,
+                    kind: "disk",
+                    title: s(&d, "Model"),
+                    detail: format!("Disk {idx} · {} · {} partition(s)", s(&d, "InterfaceType"), n(&d, "Partitions")),
+                    size: n(&d, "Size"),
+                });
+            }
+            for d in wmi_json(
+                "Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID,VolumeName,Size,FreeSpace,FileSystem,DriveType",
+            ) {
+                let id = s(&d, "DeviceID");
+                if id.is_empty() || n(&d, "DriveType") == 4 {
+                    continue; // skip network drives
+                }
+                let label = s(&d, "VolumeName");
+                v.push(SourceEntry {
+                    path: format!(r"\\.\{id}"),
+                    mount: Some(format!(r"{id}\")),
+                    kind: "volume",
+                    title: if label.is_empty() { format!("Local Disk ({id})") } else { format!("{label} ({id})") },
+                    detail: format!("{} · {} free", s(&d, "FileSystem"), human(n(&d, "FreeSpace"))),
+                    size: n(&d, "Size"),
+                });
+            }
+        }
+        Ok(v)
+    })
+    .await
+}
+
+fn human(n: u64) -> String {
+    let u = ["B", "KB", "MB", "GB", "TB"];
+    let mut f = n as f64;
+    let mut i = 0;
+    while f >= 1000.0 && i < u.len() - 1 {
+        f /= 1000.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{f:.1} {}", u[i])
+    }
+}
+
+#[tauri::command]
+fn open_path(path: String) -> CmdResult<()> {
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer").arg(&path).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(&path).spawn();
+    r.map(|_| ()).map_err(err)
+}
+
+#[tauri::command]
+fn open_url(url: String) -> CmdResult<()> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("only web links can be opened".into());
+    }
+    #[cfg(windows)]
+    let r = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", &url])
+        .spawn();
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open").arg(&url).spawn();
+    r.map(|_| ()).map_err(err)
+}
+
+#[tauri::command]
+fn relaunch_admin(app: AppHandle) -> CmdResult<()> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(err)?;
+        let script = format!(
+            "Start-Process -FilePath '{}' -Verb RunAs",
+            exe.display().to_string().replace('\'', "''")
+        );
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .status()
+            .map_err(err)?;
+        if status.success() {
+            app.exit(0);
+            return Ok(());
+        }
+        Err("Elevation was cancelled".into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("Restart OPENDATA with sudo to read raw devices".into())
+    }
+}
+
+#[tauri::command]
+fn cancel(c: State<'_, Cancel>) {
+    c.0.store(true, Ordering::Relaxed);
+}
+
+// ------------------------------------------------------------------ disk
+
+#[derive(Serialize)]
+struct PartitionView {
+    #[serde(flatten)]
+    p: rx_partition::Partition,
+    offset: u64,
+    length: u64,
+    filesystem: Option<rx_fs::bootsector::BootInfo>,
+}
+
+#[derive(Serialize)]
+struct DiskView {
+    source: String,
+    size: u64,
+    scheme: Option<String>,
+    partitions: Vec<PartitionView>,
+    warnings: Vec<String>,
+    bare_filesystem: Option<rx_fs::bootsector::BootInfo>,
+    gpt_primary_ok: Option<bool>,
+    gpt_backup_ok: Option<bool>,
+}
+
+#[tauri::command]
+async fn disk_info(path: String) -> CmdResult<DiskView> {
+    blocking(move || {
+        let src = FileSource::open(&path).map_err(err)?;
+        let t = rx_partition::read_table(&src).map_err(err)?;
+        let partitions = t
+            .partitions
+            .into_iter()
+            .map(|p| {
+                let slice = SliceSource {
+                    inner: &src,
+                    start: p.offset(),
+                    len: p.len(),
+                };
+                let filesystem = slice
+                    .read_vec(0, 512)
+                    .ok()
+                    .and_then(|b| rx_fs::bootsector::identify(&b));
+                PartitionView {
+                    offset: p.offset(),
+                    length: p.len(),
+                    p,
+                    filesystem,
+                }
+            })
+            .collect::<Vec<_>>();
+        let bare = if partitions.is_empty() {
+            src.read_vec(0, 512)
+                .ok()
+                .and_then(|b| rx_fs::bootsector::identify(&b))
+        } else {
+            None
+        };
+        Ok(DiskView {
+            source: src.describe(),
+            size: src.size(),
+            scheme: partitions
+                .first()
+                .map(|p| format!("{:?}", p.p.scheme).to_uppercase()),
+            partitions,
+            warnings: t.warnings,
+            bare_filesystem: bare,
+            gpt_primary_ok: t.gpt_primary_ok,
+            gpt_backup_ok: t.gpt_backup_ok,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn read_hex(path: String, offset: u64, len: usize) -> CmdResult<Vec<u8>> {
+    blocking(move || {
+        let src = FileSource::open(&path).map_err(err)?;
+        src.read_vec(offset, len.min(64 * 1024)).map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn find_partitions(
+    app: AppHandle,
+    path: String,
+) -> CmdResult<Vec<rx_fs::bootsector::FoundVolume>> {
+    blocking(move || {
+        let src = FileSource::open(&path).map_err(err)?;
+        let total = src.size();
+        let mut th = Throttle::new();
+        Ok(rx_fs::bootsector::scan_volumes(&src, 1 << 20, |pos| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "partitions",
+                        pos,
+                        total,
+                        found: 0,
+                        message: String::new(),
+                    },
+                );
+            }
+        }))
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ carving
+
+#[derive(Serialize)]
+struct CarverInfo {
+    name: &'static str,
+    ext: &'static str,
+}
+
+#[tauri::command]
+fn list_carvers() -> Vec<CarverInfo> {
+    rx_carve::default_carvers()
+        .iter()
+        .map(|c| CarverInfo {
+            name: c.name(),
+            ext: c.ext(),
+        })
+        .collect()
+}
+
+#[derive(Clone, Serialize)]
+struct CarvedFile {
+    name: String,
+    format: &'static str,
+    ext: &'static str,
+    offset: u64,
+    len: u64,
+    sha256: String,
+}
+
+#[derive(Serialize)]
+struct CarveSummary {
+    out_dir: String,
+    files: Vec<CarvedFile>,
+    cancelled: bool,
+    bytes_scanned: u64,
+}
+
+fn guard_output(source: &str, out: &Path) -> CmdResult<()> {
+    let s = source.to_ascii_uppercase();
+    let o = std::path::absolute(out)
+        .unwrap_or(out.to_path_buf())
+        .to_string_lossy()
+        .to_ascii_uppercase();
+    if let Some(vol) = s.strip_prefix(r"\\.\") {
+        if vol.len() == 2 && vol.ends_with(':') && o.starts_with(vol) {
+            return Err(format!(
+                "The output folder is on {vol}, the drive you are recovering from. Writing there could overwrite \
+                 the files you want back. Choose a folder on another drive."
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn start_carve(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    source: String,
+    out_dir: String,
+    types: Vec<String>,
+    align: u64,
+) -> CmdResult<CarveSummary> {
+    let flag = c.fresh();
+    blocking(move || {
+        let out = PathBuf::from(&out_dir);
+        guard_output(&source, &out)?;
+        let src = FileSource::open(&source).map_err(err)?;
+        let mut carvers = rx_carve::default_carvers();
+        if !types.is_empty() {
+            carvers.retain(|c| types.iter().any(|t| t == c.ext()));
+        }
+        if carvers.is_empty() {
+            return Err("Select at least one file type".into());
+        }
+        std::fs::create_dir_all(&out).map_err(err)?;
+        let total = src.size();
+        let opts = rx_carve::ScanOptions {
+            align: align.max(1),
+            cancel: Some(flag.clone()),
+            ..Default::default()
+        };
+        let files = std::cell::RefCell::new(Vec::<CarvedFile>::new());
+        let report = std::cell::RefCell::new(Report::new());
+        let last_pos = std::cell::Cell::new(0u64);
+        let th = std::cell::RefCell::new(Throttle::new());
+        rx_carve::scan(
+            &src,
+            &carvers,
+            &opts,
+            |h| {
+                let Ok(data) = src.read_vec(h.offset, h.len as usize) else {
+                    return;
+                };
+                let name = format!("f{:012x}.{}", h.offset, h.ext);
+                if std::fs::write(out.join(&name), &data).is_err() {
+                    return;
+                }
+                let hashes = hash_bytes(&data);
+                let f = CarvedFile {
+                    name: name.clone(),
+                    format: h.format,
+                    ext: h.ext,
+                    offset: h.offset,
+                    len: h.len,
+                    sha256: hashes.sha256.clone(),
+                };
+                let _ = app.emit("rx://carved", f.clone());
+                files.borrow_mut().push(f);
+                report.borrow_mut().items.push(RecoveredItem {
+                    output_path: name,
+                    source: src.describe(),
+                    source_offset: Some(h.offset),
+                    length: h.len,
+                    hashes,
+                    method: Method::Carved {
+                        signature: h.format.into(),
+                        validated: true,
+                    },
+                    ai_assisted: false,
+                });
+            },
+            |pos| {
+                last_pos.set(pos);
+                if th.borrow_mut().ready() {
+                    emit(
+                        &app,
+                        Progress {
+                            task: "carve",
+                            pos,
+                            total,
+                            found: files.borrow().len() as u64,
+                            message: String::new(),
+                        },
+                    );
+                }
+            },
+        );
+        let _ = report
+            .borrow()
+            .write_json(&out.join("opendata-report.json"));
+        Ok(CarveSummary {
+            out_dir,
+            files: files.into_inner(),
+            cancelled: flag.load(Ordering::Relaxed),
+            bytes_scanned: last_pos.get(),
+        })
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ imaging
+
+#[tauri::command]
+async fn start_image(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    source: String,
+    dest: String,
+) -> CmdResult<rx_media::imaging::ImageMap> {
+    let flag = c.fresh();
+    blocking(move || {
+        let dest = PathBuf::from(dest);
+        guard_output(&source, &dest)?;
+        let src = FileSource::open(&source).map_err(err)?;
+        let map = PathBuf::from(format!("{}.map.json", dest.display()));
+        let opts = rx_media::imaging::ImagingOptions {
+            cancel: Some(flag),
+            ..Default::default()
+        };
+        let mut th = Throttle::new();
+        rx_media::imaging::image(&src, &dest, &map, &opts, |m| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "image",
+                        pos: m.next_offset,
+                        total: m.size,
+                        found: m.bad_bytes(),
+                        message: String::new(),
+                    },
+                );
+            }
+        })
+        .map_err(err)
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ recycle bin
+
+#[tauri::command]
+async fn recycle_scan(dir: String) -> CmdResult<Vec<rx_fs::recyclebin::RecycleEntry>> {
+    blocking(move || Ok(rx_fs::recyclebin::scan_dir(Path::new(&dir)))).await
+}
+
+#[tauri::command]
+async fn recycle_restore(dir: String, dest: String, i_files: Vec<String>) -> CmdResult<usize> {
+    blocking(move || {
+        let dest = PathBuf::from(dest);
+        std::fs::create_dir_all(&dest).map_err(err)?;
+        let mut report = Report::new();
+        for it in rx_fs::recyclebin::scan_dir(Path::new(&dir)) {
+            if !i_files.iter().any(|f| Path::new(f) == it.i_file) {
+                continue;
+            }
+            let Some(r) = &it.r_file else { continue };
+            if r.is_dir() {
+                continue;
+            }
+            let fname = it
+                .original_path
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or("restored")
+                .to_string();
+            let mut to = dest.join(&fname);
+            let mut k = 1;
+            while to.exists() {
+                to = dest.join(format!("{k}_{fname}"));
+                k += 1;
+            }
+            std::fs::copy(r, &to).map_err(err)?;
+            let (hashes, length) = hash_file(&to).map_err(err)?;
+            report.items.push(RecoveredItem {
+                output_path: to.display().to_string(),
+                source: r.display().to_string(),
+                source_offset: None,
+                length,
+                hashes,
+                method: Method::RecycleBin {
+                    original_path: it.original_path.clone(),
+                },
+                ai_assisted: false,
+            });
+        }
+        report
+            .write_json(&dest.join("opendata-report.json"))
+            .map_err(err)?;
+        Ok(report.items.len())
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ ransomware
+
+#[derive(Serialize)]
+struct RansomScan {
+    report: rx_ransom::scan::ScanReport,
+    plan: Vec<rx_ransom::plan::Step>,
+    shadows: Option<usize>,
+    cancelled: bool,
+}
+
+#[tauri::command]
+async fn ransom_scan(app: AppHandle, c: State<'_, Cancel>, dir: String) -> CmdResult<RansomScan> {
+    let flag = c.fresh();
+    blocking(move || {
+        let db = rx_ransom::families::Db::builtin();
+        let opts = rx_ransom::scan::ScanOptions {
+            cancel: Some(flag.clone()),
+            ..Default::default()
+        };
+        let mut th = Throttle::new();
+        let report = rx_ransom::scan::scan(Path::new(&dir), &db, &opts, |n, p| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "ransom",
+                        pos: n as u64,
+                        total: 0,
+                        found: 0,
+                        message: p.display().to_string(),
+                    },
+                );
+            }
+        });
+        let shadows = rx_ransom::shadow::list().ok().map(|v| v.len());
+        let plan = rx_ransom::plan::recommend(&report, shadows);
+        Ok(RansomScan {
+            report,
+            plan,
+            shadows,
+            cancelled: flag.load(Ordering::Relaxed),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn shadows_list() -> CmdResult<Vec<rx_ransom::shadow::Shadow>> {
+    blocking(|| rx_ransom::shadow::list().map_err(err)).await
+}
+
+#[tauri::command]
+async fn shadows_copy(device: String, rel: String, dest: String) -> CmdResult<usize> {
+    blocking(move || {
+        rx_ransom::shadow::copy_out(&device, &rel, Path::new(&dest))
+            .map(|v| v.len())
+            .map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn ransom_salvage(
+    app: AppHandle,
+    paths: Vec<String>,
+    out_dir: String,
+) -> CmdResult<Vec<rx_ransom::salvage::SalvageResult>> {
+    blocking(move || {
+        let out = PathBuf::from(&out_dir);
+        // Expand folders; keep only files that are actually (partly) encrypted.
+        let mut files: Vec<PathBuf> = Vec::new();
+        for p in &paths {
+            let p = PathBuf::from(p);
+            if p.is_dir() {
+                files.extend(
+                    walkdir::WalkDir::new(&p)
+                        .into_iter()
+                        .filter_map(Result::ok)
+                        .filter(|e| e.file_type().is_file())
+                        .map(|e| e.into_path()),
+                );
+            } else {
+                files.push(p);
+            }
+        }
+        files.retain(|f| {
+            rx_ransom::scan::analyze_file(f).is_ok_and(|v| {
+                matches!(
+                    v.status,
+                    rx_ransom::scan::Status::Encrypted
+                        | rx_ransom::scan::Status::PartiallyEncrypted
+                )
+            })
+        });
+        if files.is_empty() {
+            return Err(
+                "None of the selected files look encrypted, so there is nothing to salvage.".into(),
+            );
+        }
+        let total = files.len() as u64;
+        let mut results = Vec::new();
+        for (i, p) in files.iter().enumerate() {
+            emit(
+                &app,
+                Progress {
+                    task: "salvage",
+                    pos: i as u64,
+                    total,
+                    found: 0,
+                    message: p.display().to_string(),
+                },
+            );
+            let sub = out.join(p.file_name().unwrap_or_default());
+            results.push(rx_ransom::salvage::salvage_file(p, &sub, 65536).map_err(err)?);
+        }
+        std::fs::create_dir_all(&out).map_err(err)?;
+        let _ = std::fs::write(
+            out.join("salvage-report.json"),
+            serde_json::to_vec_pretty(&results).unwrap_or_default(),
+        );
+        Ok(results)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct KeystreamOutcome {
+    keystream: rx_ransom::keystream::Keystream,
+    key_len: usize,
+    verified: usize,
+    failed: usize,
+    outputs: Vec<String>,
+}
+
+#[tauri::command]
+async fn ransom_keystream(
+    original: String,
+    encrypted: String,
+    apply_dir: Option<String>,
+    out_dir: Option<String>,
+) -> CmdResult<KeystreamOutcome> {
+    use rx_ransom::keystream::{derive, verify, KeystreamKind};
+    blocking(move || {
+        let ks = derive(
+            &std::fs::read(&original).map_err(err)?,
+            &std::fs::read(&encrypted).map_err(err)?,
+            0,
+        );
+        let mut o = KeystreamOutcome {
+            key_len: ks.bytes.len(),
+            keystream: ks.clone(),
+            verified: 0,
+            failed: 0,
+            outputs: vec![],
+        };
+        let (Some(dir), Some(out)) = (apply_dir, out_dir) else {
+            return Ok(o);
+        };
+        if ks.kind == KeystreamKind::NotEncrypted {
+            return Ok(o);
+        }
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).map_err(err)?;
+        let mut report = Report::new();
+        for e in walkdir::WalkDir::new(&dir)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_file())
+        {
+            let name = e.file_name().to_string_lossy().to_string();
+            let (orig_ext, appended) = rx_ransom::scan::split_exts(&name);
+            let Ok(data) = std::fs::read(e.path()) else {
+                continue;
+            };
+            let dec = ks.apply(&data, 0, ks.kind == KeystreamKind::RepeatingKey);
+            if !orig_ext.as_deref().is_some_and(|x| verify(x, &dec)) {
+                o.failed += 1;
+                continue;
+            }
+            let out_name = match &appended {
+                Some(a) => name
+                    .strip_suffix(&format!(".{a}"))
+                    .unwrap_or(&name)
+                    .to_string(),
+                None => name.clone(),
+            };
+            std::fs::write(out.join(&out_name), &dec).map_err(err)?;
+            report.items.push(RecoveredItem {
+                output_path: out_name.clone(),
+                source: e.path().display().to_string(),
+                source_offset: None,
+                length: dec.len() as u64,
+                hashes: hash_bytes(&dec),
+                method: Method::Decrypted {
+                    decryptor: format!("keystream-{:?}", ks.kind),
+                },
+                ai_assisted: false,
+            });
+            o.outputs.push(out_name);
+            o.verified += 1;
+        }
+        let _ = report.write_json(&out.join("opendata-report.json"));
+        Ok(o)
+    })
+    .await
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Cancel::default())
+        .invoke_handler(tauri::generate_handler![
+            system_info,
+            list_sources,
+            open_path,
+            open_url,
+            relaunch_admin,
+            cancel,
+            disk_info,
+            read_hex,
+            find_partitions,
+            list_carvers,
+            start_carve,
+            start_image,
+            recycle_scan,
+            recycle_restore,
+            ransom_scan,
+            shadows_list,
+            shadows_copy,
+            ransom_salvage,
+            ransom_keystream,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running OPENDATA");
+}

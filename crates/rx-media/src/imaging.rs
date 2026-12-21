@@ -43,6 +43,8 @@ impl ImageMap {
 pub struct ImagingOptions {
     pub block_size: usize,
     pub sector_retries: u32,
+    /// Set to stop the operation early (GUI Stop button).
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Default for ImagingOptions {
@@ -50,6 +52,7 @@ impl Default for ImagingOptions {
         Self {
             block_size: 1 << 20,
             sector_retries: 1,
+            cancel: None,
         }
     }
 }
@@ -86,6 +89,13 @@ pub fn image(
     let mut buf = vec![0u8; bs];
 
     while map.next_offset < map.size {
+        if opts
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            break;
+        }
         let off = map.next_offset;
         let n = bs.min((map.size - off) as usize);
         let chunk = &mut buf[..n];
@@ -176,6 +186,7 @@ mod tests {
         let opts = ImagingOptions {
             block_size: 4096,
             sector_retries: 0,
+            ..Default::default()
         };
         let m = image(&src, &img, &map, &opts, |_| {}).unwrap();
         assert!(m.complete());

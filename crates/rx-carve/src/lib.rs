@@ -66,6 +66,8 @@ pub struct ScanOptions {
     pub skip_hits: bool,
     pub start: u64,
     pub end: Option<u64>,
+    /// Set to stop the operation early (GUI Stop button).
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Default for ScanOptions {
@@ -75,6 +77,7 @@ impl Default for ScanOptions {
             skip_hits: true,
             start: 0,
             end: None,
+            cancel: None,
         }
     }
 }
@@ -105,6 +108,13 @@ pub fn scan(
     let mut pos = opts.start.div_ceil(align) * align;
 
     while pos < end {
+        if opts
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            break;
+        }
         let chunk_end = (pos + CHUNK).min(end);
         let Ok(buf) = src.read_vec(pos, (chunk_end - pos + max_hdr) as usize) else {
             pos = chunk_end;

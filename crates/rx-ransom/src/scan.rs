@@ -153,6 +153,8 @@ pub struct ScanReport {
 pub struct ScanOptions {
     pub max_files: usize,
     pub max_listed: usize,
+    /// Set to stop the operation early (GUI Stop button).
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Default for ScanOptions {
@@ -160,6 +162,7 @@ impl Default for ScanOptions {
         Self {
             max_files: usize::MAX,
             max_listed: 10_000,
+            cancel: None,
         }
     }
 }
@@ -187,7 +190,12 @@ pub fn scan(
         if !e.file_type().is_file() {
             continue;
         }
-        if r.files_scanned >= opts.max_files {
+        if r.files_scanned >= opts.max_files
+            || opts
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+        {
             break;
         }
         let name = e.file_name().to_string_lossy();

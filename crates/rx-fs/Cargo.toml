@@ -1,6 +1,6 @@
 [package]
 name = "rx-fs"
-description = "RecoverX filesystem engines: Recycle Bin, NTFS/FAT/exFAT boot sectors (Phase 1 scaffold)"
+description = "OPENDATA filesystem engines: Recycle Bin, NTFS/FAT/exFAT boot sectors (Phase 1 scaffold)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

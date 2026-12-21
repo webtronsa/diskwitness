@@ -1,0 +1,27 @@
+[package]
+name = "opendata-gui"
+description = "OPENDATA desktop app (Tauri)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "OPENDATA-App"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["custom-protocol"] }
+tauri-plugin-dialog = "2"
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+walkdir.workspace = true
+rx-media.workspace = true
+rx-evidence.workspace = true
+rx-partition.workspace = true
+rx-carve.workspace = true
+rx-fs.workspace = true
+rx-ransom.workspace = true

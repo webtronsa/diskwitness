@@ -1,6 +1,6 @@
 [package]
 name = "rx-evidence"
-description = "RecoverX evidence records: SHA-256 + BLAKE3 hashing, provenance and reports"
+description = "OPENDATA evidence records: SHA-256 + BLAKE3 hashing, provenance and reports"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

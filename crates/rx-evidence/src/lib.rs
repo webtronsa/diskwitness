@@ -81,7 +81,7 @@ pub struct Report {
 impl Report {
     pub fn new() -> Self {
         Self {
-            tool: "RecoverX".into(),
+            tool: "OPENDATA".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             items: vec![],
         }

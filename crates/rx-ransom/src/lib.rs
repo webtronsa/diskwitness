@@ -10,7 +10,7 @@
 //!   1. **Volume Shadow Copies** that the malware failed to delete ([`shadow`]).
 //!   2. **Deleted originals**: many families write an encrypted copy and
 //!      delete the original, which stays in free space until overwritten.
-//!      Carve the disk image with `recoverx carve` ([`plan`] recommends this).
+//!      Carve the disk image with `opendata carve` ([`plan`] recommends this).
 //!   3. **Intermittent / partial encryption**: most fast families (LockBit,
 //!      BlackCat, Play, Black Basta…) encrypt only the first block or every
 //!      Nth block. The plaintext regions are salvaged and embedded files are

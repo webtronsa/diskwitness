@@ -1,12 +1,12 @@
 [package]
-name = "recoverx"
-description = "RecoverX command-line interface"
+name = "opendata"
+description = "OPENDATA command-line interface"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "recoverx"
+name = "opendata"
 path = "src/main.rs"
 
 [dependencies]
