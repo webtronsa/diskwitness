@@ -73,7 +73,7 @@ async function pickFile(title, filters) { return dialog.open({ title, filters, m
 
 // ------------------------------------------------------------ state
 const S = {
-  sys: { is_admin: false, version: "0.1.0" },
+  sys: { is_admin: false, version: "0.2.0" },
   sources: null,
   extraSources: [],
   selected: null,
@@ -837,7 +837,7 @@ PAGES.image = {
 async function mockInvoke(cmd) {
   await new Promise((r) => setTimeout(r, 250));
   const M = {
-    system_info: { is_admin: false, os: "windows", version: "0.1.0" },
+    system_info: { is_admin: false, os: "windows", version: "0.2.0" },
     list_carvers: new Array(11).fill(0),
     disk_health: [
       { device: "\\\\.\\PhysicalDrive0", model: "Samsung SSD 990 PRO 1TB", serial: "S6Z1NJ0W", media: "SSD", bus: "NVMe", size: 1000204886016, reported: "Healthy", temperature_c: 41, power_on_hours: 2210, wear_percent: 2, reallocated_sectors: null, pending_sectors: null, uncorrectable_errors: 0, verdict: "good", reasons: [], source: "Windows storage reliability counters" },

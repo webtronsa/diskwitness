@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "diskwitness"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "diskwitness-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rx-carve",
@@ -2576,7 +2576,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rx-carve"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "rx-evidence"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2599,7 +2599,7 @@ dependencies = [
 
 [[package]]
 name = "rx-fs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rx-media",
@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "rx-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "rx-partition"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "rx-ransom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rx-carve",
