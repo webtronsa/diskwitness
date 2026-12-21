@@ -44,6 +44,18 @@ jobs:
             target/release/diskwitness.exe
           if-no-files-found: ignore
 
+  filesystems:
+    # Phase 1: deleted-file recovery on real NTFS, FAT32 and exFAT images.
+    name: undelete round-trip (NTFS, FAT32, exFAT)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y ntfs-3g dosfstools exfatprogs
+      - run: cargo build -p diskwitness
+      - run: tests/fs-roundtrip.sh
+
   read-only-guard:
     # Principle 1: recovery commands must never write to the source.
     name: write-protection test

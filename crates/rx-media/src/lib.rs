@@ -6,6 +6,7 @@
 //! source for writing. The only write path in DiskWitness is the journaled repair
 //! engine (Phase 2), which lives elsewhere.
 
+pub mod health;
 pub mod imaging;
 
 use std::fs::{File, OpenOptions};
@@ -55,7 +56,12 @@ pub struct FileSource {
     path: PathBuf,
     file: Mutex<File>,
     size: u64,
+    /// Raw devices only accept sector-aligned reads (Windows in particular).
+    raw: bool,
 }
+
+/// Alignment used for reads from raw devices: covers 512e and 4Kn drives.
+const RAW_ALIGN: u64 = 4096;
 
 impl FileSource {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -68,11 +74,13 @@ impl FileSource {
                 offset: 0,
                 source: e,
             })?;
+        let raw = !file.metadata().map(|m| m.is_file()).unwrap_or(false);
         let size = Self::detect_size(&mut file)?;
         Ok(Self {
             path,
             file: Mutex::new(file),
             size,
+            raw,
         })
     }
 
@@ -112,9 +120,27 @@ impl BlockSource for FileSource {
             });
         }
         let mut f = self.file.lock().expect("media lock poisoned");
-        f.seek(SeekFrom::Start(offset))
-            .and_then(|_| f.read_exact(buf))
-            .map_err(|e| MediaError::Io { offset, source: e })
+        let aligned =
+            offset.is_multiple_of(RAW_ALIGN) && (buf.len() as u64).is_multiple_of(RAW_ALIGN);
+        if !self.raw || aligned {
+            return f
+                .seek(SeekFrom::Start(offset))
+                .and_then(|_| f.read_exact(buf))
+                .map_err(|e| MediaError::Io { offset, source: e });
+        }
+        // Bounce through an aligned buffer.
+        let start = offset - offset % RAW_ALIGN;
+        let end = (offset + buf.len() as u64)
+            .div_ceil(RAW_ALIGN)
+            .saturating_mul(RAW_ALIGN)
+            .min(self.size);
+        let mut tmp = vec![0u8; (end - start) as usize];
+        f.seek(SeekFrom::Start(start))
+            .and_then(|_| f.read_exact(&mut tmp))
+            .map_err(|e| MediaError::Io { offset, source: e })?;
+        let o = (offset - start) as usize;
+        buf.copy_from_slice(&tmp[o..o + buf.len()]);
+        Ok(())
     }
 
     fn describe(&self) -> String {

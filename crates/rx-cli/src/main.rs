@@ -53,6 +53,29 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Recover deleted files from NTFS, FAT12/16/32 or exFAT, keeping names and folders
+    Undelete {
+        /// Volume (\\.\C:, /dev/sdb1), whole disk or image
+        source: PathBuf,
+        /// Copy the recovered files here, keeping the folder structure
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Only paths containing this text (case-insensitive)
+        #[arg(long)]
+        filter: Option<String>,
+        /// Also list files that were not deleted
+        #[arg(long)]
+        all: bool,
+        /// Write the listing as JSON
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
+    /// Drive health (SMART / reliability counters) and whether to image first
+    Health {
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
     /// List (and optionally restore) Windows Recycle Bin items
     RecycleBin {
         /// A `$Recycle.Bin` folder, e.g. C:\$Recycle.Bin
@@ -381,6 +404,58 @@ fn run(cli: Cli) -> Result<()> {
                 );
             }
         }
+        Cmd::Undelete {
+            source,
+            out,
+            filter,
+            all,
+            json,
+        } => undelete(
+            &source,
+            out.as_deref(),
+            filter.as_deref(),
+            all,
+            json.as_deref(),
+        )?,
+        Cmd::Health { json } => {
+            let disks = rx_media::health::query();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&disks)?);
+            } else if disks.is_empty() {
+                println!("No health data. On macOS/Linux install smartmontools (smartctl); on Windows run elevated for full counters.");
+            }
+            for d in &disks {
+                if json {
+                    break;
+                }
+                println!(
+                    "{}  {}  {} {}  {}",
+                    d.device,
+                    d.model,
+                    d.media,
+                    human(d.size),
+                    format!(
+                        "{:?}",
+                        d.verdict.unwrap_or(rx_media::health::Verdict::Unknown)
+                    )
+                    .to_uppercase()
+                );
+                let opt = |v: Option<i64>| v.map(|x| x.to_string()).unwrap_or_else(|| "-".into());
+                println!(
+                    "    reported: {}  temp: {}°C  hours: {}  wear: {}%  realloc: {}  pending: {}  uncorrectable: {}",
+                    if d.reported.is_empty() { "-" } else { &d.reported },
+                    opt(d.temperature_c),
+                    opt(d.power_on_hours),
+                    opt(d.wear_percent),
+                    opt(d.reallocated_sectors),
+                    opt(d.pending_sectors),
+                    opt(d.uncorrectable_errors)
+                );
+                for r in &d.reasons {
+                    println!("    - {r}");
+                }
+            }
+        }
         Cmd::Hash { file } => {
             let (h, n) = hash_file(&file)?;
             println!("size    {n}\nsha256  {}\nblake3  {}", h.sha256, h.blake3);
@@ -641,5 +716,140 @@ fn ransom(rc: RansomCmd) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// Make a recovered path safe to create on any OS.
+fn safe_rel(path: &str) -> PathBuf {
+    let mut p = PathBuf::new();
+    for comp in path.split(['/', '\\']).filter(|c| !c.is_empty()) {
+        let mut c: String = comp
+            .chars()
+            .map(|ch| {
+                if "<>:\"|?*".contains(ch) || ch.is_control() {
+                    '_'
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        if c == "." || c == ".." {
+            c = "_".into();
+        }
+        p.push(
+            c.trim_end_matches(['.', ' ']).to_string()
+                + if c.ends_with(['.', ' ']) { "_" } else { "" },
+        );
+    }
+    p
+}
+
+fn undelete(
+    source: &Path,
+    out: Option<&Path>,
+    filter: Option<&str>,
+    all: bool,
+    json: Option<&Path>,
+) -> Result<()> {
+    use rx_fs::undelete::{recover, scan_source, Options};
+    let src = FileSource::open(source).with_context(|| format!("opening {}", source.display()))?;
+    let opts = Options {
+        include_live: all,
+        cancel: None,
+    };
+    let mut last = std::time::Instant::now();
+    let result = scan_source(&src, &opts, &mut |phase, done, total| {
+        if last.elapsed().as_millis() > 500 {
+            last = std::time::Instant::now();
+            eprint!("\r{phase}: {done}/{total}      ");
+        }
+    });
+    eprintln!();
+    if result.volumes.is_empty() {
+        bail!("no NTFS, FAT or exFAT filesystem found (try `carve` for a signature scan)");
+    }
+    for v in &result.volumes {
+        match &v.error {
+            Some(e) => println!("volume @{}  {}  ERROR: {e}", v.offset, v.fs),
+            None => println!(
+                "volume @{}  {}  \"{}\"  {} entries",
+                v.offset, v.fs, v.label, v.files
+            ),
+        }
+    }
+    let f = filter.map(|f| f.to_lowercase());
+    let picked: Vec<&rx_fs::undelete::Entry> = result
+        .entries
+        .iter()
+        .filter(|e| f.as_ref().is_none_or(|f| e.path.to_lowercase().contains(f)))
+        .collect();
+    for e in &picked {
+        println!(
+            "{:>4}  {:<9}  {:>10}  {}{}{}",
+            e.id,
+            format!("{:?}", e.chance).to_lowercase(),
+            if e.is_dir {
+                "<dir>".to_string()
+            } else {
+                human(e.size)
+            },
+            e.path,
+            if e.deleted { "" } else { "  (live)" },
+            e.note
+                .as_ref()
+                .map(|n| format!("  [{n}]"))
+                .unwrap_or_default()
+        );
+    }
+    println!("{} item(s)", picked.len());
+    if let Some(j) = json {
+        std::fs::write(j, serde_json::to_vec_pretty(&result)?)?;
+    }
+    let Some(out) = out else { return Ok(()) };
+    guard_output(source, out)?;
+    std::fs::create_dir_all(out)?;
+    let mut report = Report::new();
+    let multi = result.volumes.len() > 1;
+    let mut ok = 0usize;
+    for e in picked.iter().filter(|e| !e.is_dir) {
+        let mut rel = PathBuf::new();
+        if multi {
+            rel.push(format!("volume-{}", e.volume_offset));
+        }
+        rel.push(safe_rel(&e.path));
+        let mut dest = out.join(&rel);
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let mut k = 1;
+        while dest.exists() {
+            dest = out.join(format!("{}.{k}", rel.display()));
+            k += 1;
+        }
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&dest)?);
+        match recover(&src, e, &mut w) {
+            Ok(_) => {
+                drop(w);
+                let (hashes, length) = hash_file(&dest)?;
+                report.items.push(RecoveredItem {
+                    output_path: dest.display().to_string(),
+                    source: src.describe(),
+                    source_offset: e.extents.first().map(|x| e.volume_offset + x.offset),
+                    length,
+                    hashes,
+                    method: Method::Undeleted {
+                        filesystem: e.fs.to_string(),
+                        original_path: e.path.clone(),
+                        intact_percent: e.intact_percent,
+                    },
+                    ai_assisted: false,
+                });
+                ok += 1;
+            }
+            Err(err) => eprintln!("  failed {}: {err:#}", e.path),
+        }
+    }
+    report.write_json(&out.join("diskwitness-report.json"))?;
+    println!("recovered {ok} file(s) to {}", out.display());
     Ok(())
 }

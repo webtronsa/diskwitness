@@ -50,11 +50,28 @@ pub fn hash_file(p: &Path) -> std::io::Result<(Hashes, u64)> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Method {
-    Carved { signature: String, validated: bool },
-    RecycleBin { original_path: String },
-    ShadowCopy { snapshot: String },
-    RansomSalvage { technique: String },
-    Decrypted { decryptor: String },
+    Carved {
+        signature: String,
+        validated: bool,
+    },
+    RecycleBin {
+        original_path: String,
+    },
+    Undeleted {
+        filesystem: String,
+        original_path: String,
+        /// Share of the file's clusters still unallocated when recovered (0-100).
+        intact_percent: u8,
+    },
+    ShadowCopy {
+        snapshot: String,
+    },
+    RansomSalvage {
+        technique: String,
+    },
+    Decrypted {
+        decryptor: String,
+    },
     Image,
 }
 

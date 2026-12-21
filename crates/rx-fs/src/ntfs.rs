@@ -1,0 +1,619 @@
+//! NTFS: walk the Master File Table and list deleted (and optionally live)
+//! files with their full paths, timestamps and data runs.
+//!
+//! A deleted file keeps its MFT record until NTFS reuses it; the record still
+//! holds the name, parent folder and the list of clusters the data used.
+//! `$Bitmap` tells us whether those clusters have been handed to another file.
+
+use crate::undelete::{percent, utf16, utf16_bytes, Chance, Entry, Extent, Options, Progress};
+use crate::{filetime_to_unix, le16, le32, le64};
+use anyhow::{bail, Context, Result};
+use rx_media::BlockSource;
+use std::collections::HashMap;
+
+const ROOT: u64 = 5;
+const FIRST_USER_RECORD: u64 = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Run {
+    /// `None` for a sparse run.
+    pub lcn: Option<u64>,
+    pub len: u64,
+}
+
+/// Decode an NTFS mapping-pairs (runlist) array.
+pub fn decode_runs(b: &[u8]) -> Vec<Run> {
+    let mut runs = Vec::new();
+    let mut i = 0usize;
+    let mut lcn: i64 = 0;
+    while i < b.len() {
+        let h = b[i];
+        if h == 0 {
+            break;
+        }
+        let (ll, ol) = ((h & 0x0F) as usize, (h >> 4) as usize);
+        i += 1;
+        if ll == 0 || ll > 8 || ol > 8 || i + ll + ol > b.len() {
+            break;
+        }
+        let mut len = 0u64;
+        for (k, &x) in b[i..i + ll].iter().enumerate() {
+            len |= (x as u64) << (8 * k);
+        }
+        i += ll;
+        if ol == 0 {
+            runs.push(Run { lcn: None, len });
+            continue;
+        }
+        let mut off: i64 = 0;
+        for (k, &x) in b[i..i + ol].iter().enumerate() {
+            off |= (x as i64) << (8 * k);
+        }
+        // Sign-extend.
+        let shift = 64 - 8 * ol as u32;
+        off = (off << shift) >> shift;
+        i += ol;
+        lcn += off;
+        if lcn < 0 {
+            break;
+        }
+        runs.push(Run {
+            lcn: Some(lcn as u64),
+            len,
+        });
+    }
+    runs
+}
+
+/// Apply the multi-sector update-sequence fixup. Returns false on a torn or
+/// non-FILE record.
+pub fn fixup(rec: &mut [u8]) -> bool {
+    if rec.len() < 48 || rec[0..4] != *b"FILE" {
+        return false;
+    }
+    let uo = le16(rec, 4) as usize;
+    let uc = le16(rec, 6) as usize;
+    if uc < 2 || uo + uc * 2 > rec.len() {
+        return false;
+    }
+    let usn = [rec[uo], rec[uo + 1]];
+    for i in 1..uc {
+        let end = i * 512 - 2;
+        if end + 2 > rec.len() {
+            break;
+        }
+        if rec[end..end + 2] != usn {
+            return false;
+        }
+        rec[end] = rec[uo + i * 2];
+        rec[end + 1] = rec[uo + i * 2 + 1];
+    }
+    true
+}
+
+#[derive(Debug, Default, Clone)]
+struct FileName {
+    parent: u64,
+    parent_seq: u16,
+    name: String,
+    namespace: u8,
+    created: u64,
+    modified: u64,
+}
+
+#[derive(Debug, Default, Clone)]
+struct DataAttr {
+    resident: Option<Vec<u8>>,
+    /// (starting VCN, runs) per attribute fragment.
+    pieces: Vec<(u64, Vec<Run>)>,
+    size: u64,
+    flags: u16,
+}
+
+#[derive(Debug, Default, Clone)]
+struct Record {
+    seq: u16,
+    in_use: bool,
+    is_dir: bool,
+    /// Base record number for extension records.
+    base: u64,
+    /// True for an extension record (its base reference is non-zero,
+    /// including references to record 0 with a sequence number).
+    is_ext: bool,
+    names: Vec<FileName>,
+    si_created: Option<u64>,
+    si_modified: Option<u64>,
+    data: Option<DataAttr>,
+    has_attr_list: bool,
+}
+
+impl Record {
+    fn best_name(&self) -> Option<&FileName> {
+        self.names
+            .iter()
+            .find(|n| n.namespace != 2)
+            .or(self.names.first())
+    }
+}
+
+fn parse_record(rec: &[u8]) -> Option<Record> {
+    let used = (le32(rec, 0x18) as usize).min(rec.len());
+    let flags = le16(rec, 0x16);
+    let mut r = Record {
+        seq: le16(rec, 0x10),
+        in_use: flags & 1 != 0,
+        is_dir: flags & 2 != 0,
+        base: le64(rec, 0x20) & 0xFFFF_FFFF_FFFF,
+        is_ext: le64(rec, 0x20) != 0,
+        ..Default::default()
+    };
+    let mut o = le16(rec, 0x14) as usize;
+    while o + 16 <= used {
+        let t = le32(rec, o);
+        if t == 0xFFFF_FFFF {
+            break;
+        }
+        let len = le32(rec, o + 4) as usize;
+        if len < 16 || o + len > used {
+            break;
+        }
+        let a = &rec[o..o + len];
+        let nonres = a[8] != 0;
+        let name_len = a[9];
+        let resident_value = || -> Option<&[u8]> {
+            if nonres || a.len() < 0x18 {
+                return None;
+            }
+            let vl = le32(a, 0x10) as usize;
+            let vo = le16(a, 0x14) as usize;
+            a.get(vo..vo + vl)
+        };
+        match t {
+            0x10 => {
+                if let Some(v) = resident_value().filter(|v| v.len() >= 16) {
+                    r.si_created = Some(le64(v, 0));
+                    r.si_modified = Some(le64(v, 8));
+                }
+            }
+            0x20 => r.has_attr_list = true,
+            0x30 => {
+                if let Some(v) = resident_value().filter(|v| v.len() >= 0x42) {
+                    let n = v[0x40] as usize;
+                    if let Some(nb) = v.get(0x42..0x42 + n * 2) {
+                        let pr = le64(v, 0);
+                        r.names.push(FileName {
+                            parent: pr & 0xFFFF_FFFF_FFFF,
+                            parent_seq: (pr >> 48) as u16,
+                            name: utf16(&utf16_bytes(nb)),
+                            namespace: v[0x41],
+                            created: le64(v, 8),
+                            modified: le64(v, 16),
+                        });
+                    }
+                }
+            }
+            0x80 if name_len == 0 => {
+                let d = r.data.get_or_insert_with(DataAttr::default);
+                d.flags = le16(a, 0x0C);
+                if nonres {
+                    if a.len() >= 0x40 {
+                        let start_vcn = le64(a, 0x10);
+                        let ro = le16(a, 0x20) as usize;
+                        if start_vcn == 0 {
+                            d.size = le64(a, 0x30);
+                        }
+                        if let Some(rl) = a.get(ro..) {
+                            d.pieces.push((start_vcn, decode_runs(rl)));
+                        }
+                    }
+                } else if let Some(v) = resident_value() {
+                    d.size = v.len() as u64;
+                    d.resident = Some(v.to_vec());
+                }
+            }
+            _ => {}
+        }
+        o += len;
+    }
+    Some(r)
+}
+
+fn runs_of(d: &DataAttr) -> Vec<Run> {
+    let mut pieces = d.pieces.clone();
+    pieces.sort_by_key(|p| p.0);
+    pieces.into_iter().flat_map(|p| p.1).collect()
+}
+
+struct Volume<'a> {
+    src: &'a dyn BlockSource,
+    cluster: u64,
+}
+
+impl Volume<'_> {
+    fn read_runs(&self, runs: &[Run], size: u64) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(size as usize);
+        for r in runs {
+            if out.len() as u64 >= size {
+                break;
+            }
+            let bytes = (r.len * self.cluster).min(size - out.len() as u64) as usize;
+            match r.lcn {
+                Some(l) => out.extend(self.src.read_vec(l * self.cluster, bytes)?),
+                None => out.resize(out.len() + bytes, 0),
+            }
+        }
+        Ok(out)
+    }
+}
+
+pub fn scan(
+    src: &dyn BlockSource,
+    opts: &Options,
+    progress: Progress,
+) -> Result<(String, Vec<Entry>)> {
+    let boot = src.read_vec(0, 512)?;
+    if boot[3..11] != *b"NTFS    " {
+        bail!("not an NTFS boot sector");
+    }
+    let bps = le16(&boot, 11) as u64;
+    let spc = match boot[13] {
+        0 => bail!("invalid sectors per cluster"),
+        v if v > 0x80 => 1u64 << (256 - v as u32),
+        v => v as u64,
+    };
+    let cluster = bps * spc;
+    let rs = boot[0x40] as i8;
+    let rec_size = if rs > 0 {
+        rs as u64 * cluster
+    } else {
+        1u64 << (-(rs as i32)) as u32
+    };
+    if !(512..=65536).contains(&rec_size) {
+        bail!("implausible MFT record size {rec_size}");
+    }
+    let vol = Volume { src, cluster };
+    let mft_lcn = le64(&boot, 0x30);
+
+    // $MFT's own record tells us where the rest of the MFT lives.
+    let mut r0 = src
+        .read_vec(mft_lcn * cluster, rec_size as usize)
+        .context("reading $MFT record")?;
+    if !fixup(&mut r0) {
+        bail!("$MFT record 0 is damaged (try the $MFTMirr or a carving scan)");
+    }
+    let rec0 = parse_record(&r0).context("parsing $MFT record")?;
+    let mft_data = rec0.data.clone().context("$MFT has no $DATA")?;
+    let mut mft_runs = runs_of(&mft_data);
+    let mft_size = mft_data.size;
+    // Heavily fragmented MFTs keep extra runs in extension records; pick them
+    // up from the first extent once it is readable.
+    let total = mft_size / rec_size;
+    let read_rec = |runs: &[Run], n: u64| -> Option<Vec<u8>> {
+        let mut byte = n * rec_size;
+        for r in runs {
+            let len = r.len * cluster;
+            if byte < len {
+                let lcn = r.lcn?;
+                let mut b = src.read_vec(lcn * cluster + byte, rec_size as usize).ok()?;
+                return fixup(&mut b).then_some(b);
+            }
+            byte -= len;
+        }
+        None
+    };
+    if rec0.has_attr_list {
+        let mut extra = Vec::new();
+        for n in 1..total.min(64) {
+            if let Some(b) = read_rec(&mft_runs, n) {
+                if let Some(r) = parse_record(&b) {
+                    if r.is_ext && r.base == 0 {
+                        if let Some(d) = r.data {
+                            extra.extend(d.pieces);
+                        }
+                    }
+                }
+            }
+        }
+        let mut all = mft_data.pieces.clone();
+        all.extend(extra);
+        mft_runs = runs_of(&DataAttr {
+            pieces: all,
+            ..Default::default()
+        });
+    }
+
+    // Pass 1: read every record.
+    let mut records: HashMap<u64, Record> = HashMap::new();
+    let mut extensions: HashMap<u64, Vec<DataAttr>> = HashMap::new();
+    let per_chunk = ((1u64 << 20) / rec_size).max(1);
+    let mut n = 0u64;
+    let mut run_iter = mft_runs.iter();
+    let mut cur: Option<(u64, u64)> = None; // (byte offset, bytes left) in current run
+    while n < total {
+        if opts.cancelled() {
+            break;
+        }
+        if cur.is_none_or(|c| c.1 < rec_size) {
+            match run_iter.next() {
+                Some(Run { lcn: Some(l), len }) => cur = Some((l * cluster, len * cluster)),
+                Some(Run { lcn: None, len }) => {
+                    n += len * cluster / rec_size;
+                    cur = None;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let (off, left) = cur.unwrap();
+        let count = per_chunk.min(left / rec_size).min(total - n);
+        let chunk = match src.read_vec(off, (count * rec_size) as usize) {
+            Ok(c) => c,
+            Err(_) => {
+                // Unreadable sector(s): skip this chunk, keep going.
+                n += count;
+                cur = Some((off + count * rec_size, left - count * rec_size));
+                continue;
+            }
+        };
+        for k in 0..count {
+            let mut b = chunk[(k * rec_size) as usize..((k + 1) * rec_size) as usize].to_vec();
+            let num = n + k;
+            if !fixup(&mut b) {
+                continue;
+            }
+            if let Some(r) = parse_record(&b) {
+                if r.is_ext {
+                    if let Some(d) = r.data {
+                        extensions.entry(r.base).or_default().push(d);
+                    }
+                } else {
+                    records.insert(num, r);
+                }
+            }
+        }
+        n += count;
+        cur = Some((off + count * rec_size, left - count * rec_size));
+        progress("ntfs", n, total);
+    }
+
+    // Merge data runs held in extension records into their base records.
+    for (base, ds) in extensions {
+        if let Some(r) = records.get_mut(&base) {
+            let d = r.data.get_or_insert_with(DataAttr::default);
+            for x in ds {
+                if x.size > 0 {
+                    d.size = x.size;
+                }
+                d.pieces.extend(x.pieces);
+            }
+        }
+    }
+
+    // $Bitmap (record 6) marks allocated clusters.
+    let bitmap: Option<Vec<u8>> =
+        records
+            .get(&6)
+            .and_then(|r| r.data.as_ref())
+            .and_then(|d| match &d.resident {
+                Some(v) => Some(v.clone()),
+                None => vol.read_runs(&runs_of(d), d.size).ok(),
+            });
+    let allocated = |lcn: u64| -> Option<bool> {
+        let b = bitmap.as_ref()?;
+        b.get((lcn / 8) as usize).map(|x| x & (1 << (lcn % 8)) != 0)
+    };
+
+    // Volume label lives in $Volume (record 3), attribute 0x60; keep it simple
+    // and use the OEM id when absent.
+    let label = records
+        .get(&3)
+        .and_then(|_| read_rec(&mft_runs, 3))
+        .and_then(|b| volume_label(&b))
+        .unwrap_or_default();
+
+    // Folder paths.
+    let mut path_cache: HashMap<u64, String> = HashMap::new();
+    let entries_total = records.len() as u64;
+    let mut out = Vec::new();
+    let mut done = 0u64;
+    let mut keys: Vec<u64> = records.keys().copied().collect();
+    keys.sort_unstable();
+    for num in keys {
+        done += 1;
+        if done.is_multiple_of(4096) {
+            progress("ntfs-paths", done, entries_total);
+        }
+        if num < FIRST_USER_RECORD {
+            continue;
+        }
+        let r = &records[&num];
+        if r.in_use && !opts.include_live {
+            continue;
+        }
+        let Some(fname) = r.best_name() else { continue };
+        let parent = folder_path(&records, fname.parent, fname.parent_seq, &mut path_cache, 0);
+        let mut e = Entry::new(
+            "NTFS",
+            format!("{}/{}", parent, fname.name),
+            fname.name.clone(),
+        );
+        e.deleted = !r.in_use;
+        e.is_dir = r.is_dir;
+        e.created = Some(filetime_to_unix(r.si_created.unwrap_or(fname.created)));
+        e.modified = Some(filetime_to_unix(r.si_modified.unwrap_or(fname.modified)));
+        if r.is_dir {
+            e.intact_percent = 100;
+            e.chance = Chance::Excellent;
+            out.push(e);
+            continue;
+        }
+        let mut notes: Vec<&str> = Vec::new();
+        match &r.data {
+            Some(d) if d.resident.is_some() => {
+                e.size = d.size;
+                e.resident = d.resident.clone();
+                e.intact_percent = 100;
+                e.chance = Chance::Excellent;
+            }
+            Some(d) => {
+                e.size = d.size;
+                let runs = runs_of(d);
+                let (mut used, mut free) = (0u64, 0u64);
+                let need = d.size.div_ceil(cluster);
+                for run in &runs {
+                    match run.lcn {
+                        Some(l) => {
+                            e.extents.push(Extent {
+                                offset: l * cluster,
+                                len: run.len * cluster,
+                                sparse: false,
+                            });
+                            for c in l..l + run.len {
+                                if used >= need {
+                                    break;
+                                }
+                                used += 1;
+                                match allocated(c) {
+                                    Some(false) => free += 1,
+                                    Some(true) => {}
+                                    None => free += 1,
+                                }
+                            }
+                        }
+                        None => e.extents.push(Extent {
+                            offset: 0,
+                            len: run.len * cluster,
+                            sparse: true,
+                        }),
+                    }
+                }
+                let mapped: u64 = runs.iter().map(|x| x.len * cluster).sum();
+                if mapped < d.size {
+                    notes.push("part of the cluster map is missing; the tail will be cut short");
+                }
+                e.intact_percent = if r.in_use { 100 } else { percent(free, used) };
+                e.chance = if bitmap.is_none() && !r.in_use {
+                    Chance::Unknown
+                } else {
+                    Chance::from_percent(e.intact_percent)
+                };
+                if d.flags & 0x0001 != 0 {
+                    notes.push("NTFS-compressed: raw clusters are recovered but not decompressed");
+                }
+                if d.flags & 0x4000 != 0 {
+                    notes.push("EFS-encrypted: needs the owner's certificate to open");
+                }
+            }
+            None if r.has_attr_list => {
+                notes.push("data runs are in an attribute list that was not found");
+            }
+            None => {}
+        }
+        if !notes.is_empty() {
+            e.note = Some(notes.join("; "));
+        }
+        out.push(e);
+    }
+    Ok((label, out))
+}
+
+fn folder_path(
+    recs: &HashMap<u64, Record>,
+    num: u64,
+    want_seq: u16,
+    cache: &mut HashMap<u64, String>,
+    depth: usize,
+) -> String {
+    if num == ROOT {
+        return String::new();
+    }
+    if let Some(p) = cache.get(&num) {
+        return p.clone();
+    }
+    let Some(r) = recs.get(&num) else {
+        return "/$Orphan".into();
+    };
+    // Deleting a record bumps its sequence number by one.
+    let seq_ok = r.seq == want_seq || (!r.in_use && r.seq == want_seq.wrapping_add(1));
+    if depth > 64 || !seq_ok || !r.is_dir {
+        return "/$Orphan".into();
+    }
+    let Some(n) = r.best_name() else {
+        return "/$Orphan".into();
+    };
+    let p = format!(
+        "{}/{}",
+        folder_path(recs, n.parent, n.parent_seq, cache, depth + 1),
+        n.name
+    );
+    cache.insert(num, p.clone());
+    p
+}
+
+fn volume_label(rec: &[u8]) -> Option<String> {
+    let used = (le32(rec, 0x18) as usize).min(rec.len());
+    let mut o = le16(rec, 0x14) as usize;
+    while o + 16 <= used {
+        let t = le32(rec, o);
+        let len = le32(rec, o + 4) as usize;
+        if t == 0xFFFF_FFFF || len < 16 || o + len > used {
+            break;
+        }
+        if t == 0x60 && rec[o + 8] == 0 {
+            let vl = le32(rec, o + 0x10) as usize;
+            let vo = le16(rec, o + 0x14) as usize;
+            return rec.get(o + vo..o + vo + vl).map(|v| utf16(&utf16_bytes(v)));
+        }
+        o += len;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runlist_decodes_relative_and_sparse() {
+        // 0x21: 1-byte length, 2-byte offset. Run 1: 0x18 clusters at 0x5634.
+        // Run 2: 0x11: 1-byte len 0x10, 1-byte offset -0x10 (0xF0).
+        // Run 3: 0x01: sparse 0x08 clusters.
+        let b = [0x21, 0x18, 0x34, 0x56, 0x11, 0x10, 0xF0, 0x01, 0x08, 0x00];
+        let r = decode_runs(&b);
+        assert_eq!(
+            r,
+            vec![
+                Run {
+                    lcn: Some(0x5634),
+                    len: 0x18
+                },
+                Run {
+                    lcn: Some(0x5624),
+                    len: 0x10
+                },
+                Run { lcn: None, len: 8 },
+            ]
+        );
+    }
+
+    #[test]
+    fn fixup_restores_sector_tails() {
+        let mut rec = vec![0u8; 1024];
+        rec[0..4].copy_from_slice(b"FILE");
+        rec[4..6].copy_from_slice(&48u16.to_le_bytes()); // USA offset
+        rec[6..8].copy_from_slice(&3u16.to_le_bytes()); // USN + 2 entries
+        rec[48..50].copy_from_slice(&[0xAB, 0xCD]); // USN
+        rec[50..52].copy_from_slice(&[1, 2]); // original tail of sector 1
+        rec[52..54].copy_from_slice(&[3, 4]); // original tail of sector 2
+        rec[510..512].copy_from_slice(&[0xAB, 0xCD]);
+        rec[1022..1024].copy_from_slice(&[0xAB, 0xCD]);
+        assert!(fixup(&mut rec));
+        assert_eq!(&rec[510..512], &[1, 2]);
+        assert_eq!(&rec[1022..1024], &[3, 4]);
+        // A torn write (tail doesn't match the USN) is rejected.
+        let mut torn = rec.clone();
+        torn[48..50].copy_from_slice(&[0xAB, 0xCD]);
+        torn[510..512].copy_from_slice(&[0, 0]);
+        assert!(!fixup(&mut torn));
+    }
+}

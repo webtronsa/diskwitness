@@ -1,6 +1,6 @@
 [package]
 name = "rx-fs"
-description = "DiskWitness filesystem engines: Recycle Bin, NTFS/FAT/exFAT boot sectors (Phase 1 scaffold)"
+description = "DiskWitness filesystem engines: deleted-file recovery for NTFS, FAT12/16/32 and exFAT, Recycle Bin, boot sectors"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ anyhow.workspace = true
 serde.workspace = true
 walkdir.workspace = true
 rx-media.workspace = true
+rx-partition.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
