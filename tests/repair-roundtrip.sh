@@ -14,8 +14,9 @@ cd "$W"
 mkdir mnt journals
 truncate -s 300M disk.img
 sgdisk -q -n 1:2048:+80M -t 1:0700 -c 1:Win -n 2:0:+80M -t 2:0700 -c 2:Card -n 3:0:0 -t 3:0700 -c 3:Camera disk.img
-start() { sgdisk -i "$1" disk.img | awk '/First sector/ {print $3}'; }
-count() { sgdisk -i "$1" disk.img | awk '/Partition size/ {print $3}'; }
+start() { partx -g -n "$1" -o START disk.img | tr -d ' '; }
+count() { partx -g -n "$1" -o SECTORS disk.img | tr -d ' '; }
+for i in 1 2 3; do echo "partition $i: start $(start $i), $(count $i) sectors"; done
 # Attach partition $1 as its own loop device (no partition nodes needed).
 for i in 1 2 3; do OFF[$i]=$(( $(start $i) * 512 )); LEN[$i]=$(( $(count $i) * 512 )); done
 part() { sudo losetup --find --show ${2:-} --offset "${OFF[$1]}" --sizelimit "${LEN[$1]}" disk.img; }
