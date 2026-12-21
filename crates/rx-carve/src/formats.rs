@@ -447,7 +447,7 @@ impl Carver for Pe {
             return None;
         }
         let mut end = sec_tab - off + nsec * 40;
-        for s in secs.chunks_exact(40) {
+        for s in secs.as_chunks::<40>().0 {
             let raw_size = le32(s, 16) as u64;
             let raw_ptr = le32(s, 20) as u64;
             end = end.max(raw_ptr + raw_size);

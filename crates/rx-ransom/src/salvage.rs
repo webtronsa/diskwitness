@@ -146,6 +146,10 @@ mod tests {
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
         for (ty, data) in [
             (&b"IHDR"[..], &[0u8, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0][..]),
+            (
+                &b"tEXt"[..],
+                &b"Comment\0salvaged from a partly encrypted disk"[..],
+            ),
             (&b"IEND"[..], &[0u8; 0][..]),
         ] {
             png.extend((data.len() as u32).to_be_bytes());

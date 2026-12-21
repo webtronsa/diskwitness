@@ -265,8 +265,10 @@ fn try_gpt(src: &dyn BlockSource, t: &mut Table) -> anyhow::Result<()> {
             continue;
         }
         let name_u16: Vec<u16> = e[56..128]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .take_while(|&c| c != 0)
             .collect();
         let type_id = guid_str(&e[0..16]);

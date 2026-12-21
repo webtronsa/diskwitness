@@ -78,7 +78,7 @@ pub fn identify(db: &Db, ext_counts: &HashMap<String, usize>, notes: &[String]) 
             });
         }
     }
-    out.sort_by(|a, b| b.score.cmp(&a.score));
+    out.sort_by_key(|c| std::cmp::Reverse(c.score));
     out
 }
 

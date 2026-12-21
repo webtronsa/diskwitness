@@ -90,6 +90,10 @@ pub fn analyze_file(path: &Path) -> std::io::Result<FileVerdict> {
     for off in sample_offsets(size) {
         f.seek(SeekFrom::Start(off))?;
         let n = (size - off).min(BLOCK as u64) as usize;
+        // A short tail block is too small to classify reliably.
+        if n < BLOCK && size >= BLOCK as u64 {
+            continue;
+        }
         f.read_exact(&mut buf[..n])?;
         let c = classify(&buf[..n]);
         if first.is_none() {
