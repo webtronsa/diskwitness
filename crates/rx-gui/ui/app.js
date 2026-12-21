@@ -73,7 +73,7 @@ async function pickFile(title, filters) { return dialog.open({ title, filters, m
 
 // ------------------------------------------------------------ state
 const S = {
-  sys: { is_admin: false, version: "0.2.0" },
+  sys: { is_admin: false, version: "0.3.0" },
   sources: null,
   extraSources: [],
   selected: null,
@@ -928,7 +928,7 @@ PAGES.image = {
 async function mockInvoke(cmd) {
   await new Promise((r) => setTimeout(r, 250));
   const M = {
-    system_info: { is_admin: false, os: "windows", version: "0.2.0" },
+    system_info: { is_admin: false, os: "windows", version: "0.3.0" },
     list_carvers: new Array(11).fill(0),
     repair_check: [
       { id: "gpt-primary", title: "Restore the primary GPT from its backup", problem: "The primary GPT partition table at the start of the disk is missing or damaged, so Windows and macOS may show the disk as empty or uninitialised.", fix: "Rebuild it from the intact backup copy at the end of the disk (128 partition slot(s)). Partitions and files are not touched.", severity: "critical", writes: [{ offset: 512, what: "primary GPT header (LBA 1)", len: 512, bytes_changed: 92 }] },
