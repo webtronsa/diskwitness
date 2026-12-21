@@ -1,6 +1,6 @@
 # DiskWitness
 
-**Open-source data recovery suite** for disks, partitions, filesystems, virtual disks, RAID and tape, with first-class **ransomware recovery** for Windows. Licensed GPL-3.0-or-later.
+**Free software data recovery suite** for disks, partitions, filesystems, virtual disks, RAID and tape, with first-class **ransomware recovery** for Windows. Licensed GPL-3.0-or-later.
 
 > Status: **Phase 1, early development.** The Rust core and CLI are in place; the Tauri GUI, NTFS/FAT/exFAT deleted-file engines and SMART health come next. See [docs/ROADMAP.md](docs/ROADMAP.md).
 >

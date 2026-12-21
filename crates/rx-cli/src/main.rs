@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 #[command(
     name = "diskwitness",
     version,
-    about = "DiskWitness — open-source data recovery suite (read-only by design)"
+    about = "DiskWitness — free software data recovery suite (read-only by design)"
 )]
 struct Cli {
     #[command(subcommand)]
