@@ -5,7 +5,7 @@
 #   2. `diskwitness repair check` must find exactly those four problems;
 #   3. `repair apply --id all` must make every file readable again, intact;
 #   4. `repair undo` must return the disk to its damaged state byte for byte.
-# Needs root plus gdisk, ntfs-3g, dosfstools and exfatprogs.
+# Needs root plus jq, ntfs-3g, dosfstools and exfatprogs.
 set -euo pipefail
 BIN=$(readlink -f "${BIN:-./target/debug/diskwitness}")
 W=$(mktemp -d)
@@ -13,9 +13,11 @@ trap 'sudo umount "$W/mnt" 2>/dev/null || true; [ -n "${LOOP:-}" ] && sudo loset
 cd "$W"
 mkdir mnt journals
 truncate -s 300M disk.img
-sgdisk -q -n 1:2048:+80M -t 1:0700 -c 1:Win -n 2:0:+80M -t 2:0700 -c 2:Card -n 3:0:0 -t 3:0700 -c 3:Camera disk.img
-start() { partx -g -n "$1" -o START disk.img | tr -d ' '; }
-count() { partx -g -n "$1" -o SECTORS disk.img | tr -d ' '; }
+BD=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7   # Microsoft basic data
+printf 'label: gpt\nstart=2048, size=80MiB, type=%s, name=Win\nsize=80MiB, type=%s, name=Card\ntype=%s, name=Camera\n' "$BD" "$BD" "$BD" | sfdisk -q disk.img
+sfdisk -l disk.img
+start() { sfdisk -J disk.img | jq ".partitiontable.partitions[$(($1-1))].start"; }
+count() { sfdisk -J disk.img | jq ".partitiontable.partitions[$(($1-1))].size"; }
 for i in 1 2 3; do echo "partition $i: start $(start $i), $(count $i) sectors"; done
 # Attach partition $1 as its own loop device (no partition nodes needed).
 for i in 1 2 3; do OFF[$i]=$(( $(start $i) * 512 )); LEN[$i]=$(( $(count $i) * 512 )); done
@@ -58,7 +60,8 @@ echo "== apply"
 "$BIN" repair apply disk.img --id all --journal journals --yes
 cp disk.img repaired.img
 "$BIN" repair check disk.img | grep -q "No repairable damage" || { echo "FAIL: damage remains"; exit 1; }
-sgdisk -v disk.img | grep -q "No problems found" || { echo "FAIL: sgdisk -v"; sgdisk -v disk.img; exit 1; }
+sfdisk --verify disk.img || { echo "FAIL: sfdisk --verify"; exit 1; }
+[ "$(sfdisk -J disk.img | jq '.partitiontable.partitions | length')" -eq 3 ] || { echo "FAIL: partitions missing"; exit 1; }
 
 for i in 1 2 3; do
   LOOP=$(part $i -r)
