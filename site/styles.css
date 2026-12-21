@@ -93,3 +93,5 @@ img{transition:transform .28s cubic-bezier(.2,.75,.2,1),filter .28s ease;transfo
 .download-foot{margin:30px 0 0;font-size:9px;color:#667b96}.download-foot code{font:10px var(--mono);background:#e4ebf4;padding:2px 6px;color:#10243f}
 .download-card.is-pending .download-button{background:#9aa6b6;pointer-events:none}
 @media(max-width:700px){.download-section{padding:80px 0 70px}.download-grid{grid-template-columns:1fr}.download-card{padding:22px}}
+.download-foot a{color:#1769d2;border-bottom:1px solid #bfdbfe;padding-bottom:2px}
+.license-main>p a{color:#1769d2;border-bottom:1px solid #bfdbfe}
