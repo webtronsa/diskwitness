@@ -1,0 +1,42 @@
+name: Release builds
+
+# Builds the macOS app (Apple Silicon + Intel, one universal .dmg).
+# Run it from the Actions tab, or push a tag such as v0.1.0.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+      - name: Build universal app
+        working-directory: crates/rx-gui
+        run: tauri build --target universal-apple-darwin --bundles dmg
+      - name: Collect the disk image
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp target/universal-apple-darwin/release/bundle/dmg/*.dmg out/
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diskwitness-macos
+          path: out/*.dmg
+          if-no-files-found: error
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.dmg

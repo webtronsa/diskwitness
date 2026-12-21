@@ -3,7 +3,7 @@
 //! RAID or a decrypted volume.
 //!
 //! **Principle 1 — recovery is read-only.** Nothing in this crate can open a
-//! source for writing. The only write path in OPENDATA is the journaled repair
+//! source for writing. The only write path in DiskWitness is the journaled repair
 //! engine (Phase 2), which lives elsewhere.
 
 pub mod imaging;

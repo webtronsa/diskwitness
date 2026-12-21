@@ -1,6 +1,6 @@
 [package]
 name = "rx-carve"
-description = "OPENDATA signature carving with structural length detection"
+description = "DiskWitness signature carving with structural length detection"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

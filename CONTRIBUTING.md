@@ -1,4 +1,4 @@
-# Contributing to OPENDATA
+# Contributing to DiskWitness
 
 Thanks for helping. Recovery software runs on people's worst day, so the bar is correctness first.
 

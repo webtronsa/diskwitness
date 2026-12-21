@@ -1,4 +1,4 @@
-//! OPENDATA desktop app. A thin Tauri shell: every command calls the same
+//! DiskWitness desktop app. A thin Tauri shell: every command calls the same
 //! library crates as the CLI, so both give identical results. Long jobs run
 //! on a blocking thread and stream progress to the UI as events.
 
@@ -159,11 +159,70 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                 });
             }
         }
+        #[cfg(unix)]
+        {
+            // Whole disks: /dev/disk0 (macOS) or /dev/sda, /dev/nvme0n1 (Linux).
+            if let Ok(rd) = std::fs::read_dir("/dev") {
+                let mut names: Vec<String> = rd
+                    .filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .filter(|n| is_whole_disk(n))
+                    .collect();
+                names.sort();
+                for name in names {
+                    let raw = if cfg!(target_os = "macos") {
+                        format!("/dev/r{name}")
+                    } else {
+                        format!("/dev/{name}")
+                    };
+                    let size = FileSource::open(&raw).map(|s| s.size()).unwrap_or(0);
+                    v.push(SourceEntry {
+                        path: raw,
+                        mount: None,
+                        kind: "disk",
+                        title: name.clone(),
+                        detail: format!("/dev/{name}"),
+                        size,
+                    });
+                }
+            }
+            // Mounted volumes, for the file-level tools.
+            let vols = if cfg!(target_os = "macos") { "/Volumes" } else { "/media" };
+            if let Ok(rd) = std::fs::read_dir(vols) {
+                for e in rd.filter_map(Result::ok) {
+                    let p = e.path();
+                    v.push(SourceEntry {
+                        path: p.display().to_string(),
+                        mount: Some(p.display().to_string()),
+                        kind: "volume",
+                        title: e.file_name().to_string_lossy().to_string(),
+                        detail: "Mounted volume".into(),
+                        size: 0,
+                    });
+                }
+            }
+        }
         Ok(v)
     })
     .await
 }
 
+#[cfg(unix)]
+fn is_whole_disk(n: &str) -> bool {
+    let digits_after = |p: &str| {
+        n.strip_prefix(p)
+            .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if cfg!(target_os = "macos") {
+        digits_after("disk")
+    } else {
+        (n.len() == 3 && (n.starts_with("sd") || n.starts_with("vd")))
+            || n.strip_prefix("nvme")
+                .is_some_and(|r| r.contains('n') && !r.contains('p'))
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
 fn human(n: u64) -> String {
     let u = ["B", "KB", "MB", "GB", "TB"];
     let mut f = n as f64;
@@ -226,7 +285,7 @@ fn relaunch_admin(app: AppHandle) -> CmdResult<()> {
     #[cfg(not(windows))]
     {
         let _ = app;
-        Err("Restart OPENDATA with sudo to read raw devices".into())
+        Err("Restart DiskWitness with sudo to read raw devices".into())
     }
 }
 
@@ -483,7 +542,7 @@ async fn start_carve(
         );
         let _ = report
             .borrow()
-            .write_json(&out.join("opendata-report.json"));
+            .write_json(&out.join("diskwitness-report.json"));
         Ok(CarveSummary {
             out_dir,
             files: files.into_inner(),
@@ -581,7 +640,7 @@ async fn recycle_restore(dir: String, dest: String, i_files: Vec<String>) -> Cmd
             });
         }
         report
-            .write_json(&dest.join("opendata-report.json"))
+            .write_json(&dest.join("diskwitness-report.json"))
             .map_err(err)?;
         Ok(report.items.len())
     })
@@ -789,7 +848,7 @@ async fn ransom_keystream(
             o.outputs.push(out_name);
             o.verified += 1;
         }
-        let _ = report.write_json(&out.join("opendata-report.json"));
+        let _ = report.write_json(&out.join("diskwitness-report.json"));
         Ok(o)
     })
     .await
@@ -821,5 +880,5 @@ fn main() {
             ransom_keystream,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running OPENDATA");
+        .expect("error while running DiskWitness");
 }

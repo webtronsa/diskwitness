@@ -52,7 +52,7 @@ pub fn list() -> anyhow::Result<Vec<Shadow>> {
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() && !text.contains("No items found") {
         anyhow::bail!(
-            "vssadmin failed (run OPENDATA from an elevated prompt): {}",
+            "vssadmin failed (run DiskWitness from an elevated prompt): {}",
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }

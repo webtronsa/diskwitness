@@ -1,4 +1,4 @@
-//! `opendata` — command-line front end. The GUI (Tauri) and the remote agent
+//! `diskwitness` — command-line front end. The GUI (Tauri) and the remote agent
 //! call the same library crates, so results are identical across interfaces.
 
 use anyhow::{bail, Context, Result};
@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
-    name = "opendata",
+    name = "diskwitness",
     version,
-    about = "OPENDATA — open-source data recovery suite (read-only by design)"
+    about = "DiskWitness — open-source data recovery suite (read-only by design)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -315,9 +315,9 @@ fn run(cli: Cli) -> Result<()> {
             );
             eprintln!();
             if !dry_run {
-                report.write_json(&out_dir.join("opendata-report.json"))?;
+                report.write_json(&out_dir.join("diskwitness-report.json"))?;
                 println!(
-                    "{} file(s) carved to {} (report: opendata-report.json)",
+                    "{} file(s) carved to {} (report: diskwitness-report.json)",
                     n.get(),
                     out_dir.display()
                 );
@@ -373,7 +373,7 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
             if let Some(dest) = restore {
-                report.write_json(&dest.join("opendata-report.json"))?;
+                report.write_json(&dest.join("diskwitness-report.json"))?;
                 println!(
                     "restored {} file(s) to {}",
                     report.items.len(),
@@ -634,7 +634,7 @@ fn ransom(rc: RansomCmd) -> Result<()> {
                     bad += 1
                 }
             }
-            report.write_json(&out.join("opendata-report.json"))?;
+            report.write_json(&out.join("diskwitness-report.json"))?;
             println!("{ok} file(s) decrypted and verified, {bad} failed verification");
             if ok == 0 {
                 println!("No file verified: this family most likely uses per-file keys. Try salvage and carving instead.");

@@ -707,6 +707,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "diskwitness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "rx-carve",
+ "rx-evidence",
+ "rx-fs",
+ "rx-media",
+ "rx-partition",
+ "rx-ransom",
+ "serde",
+ "serde_json",
+ "walkdir",
+]
+
+[[package]]
+name = "diskwitness-gui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rx-carve",
+ "rx-evidence",
+ "rx-fs",
+ "rx-media",
+ "rx-partition",
+ "rx-ransom",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "walkdir",
+]
+
+[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2164,42 +2200,6 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
-
-[[package]]
-name = "opendata"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "rx-carve",
- "rx-evidence",
- "rx-fs",
- "rx-media",
- "rx-partition",
- "rx-ransom",
- "serde",
- "serde_json",
- "walkdir",
-]
-
-[[package]]
-name = "opendata-gui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "rx-carve",
- "rx-evidence",
- "rx-fs",
- "rx-media",
- "rx-partition",
- "rx-ransom",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "walkdir",
-]
 
 [[package]]
 name = "option-ext"

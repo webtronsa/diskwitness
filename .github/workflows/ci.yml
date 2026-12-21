@@ -25,6 +25,9 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Linux GUI libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -32,13 +35,13 @@ jobs:
       - name: Test
         run: cargo test --workspace
       - name: Build release CLI
-        run: cargo build --release -p opendata
+        run: cargo build --release -p diskwitness
       - uses: actions/upload-artifact@v4
         with:
-          name: opendata-${{ matrix.os }}
+          name: diskwitness-${{ matrix.os }}
           path: |
-            target/release/opendata
-            target/release/opendata.exe
+            target/release/diskwitness
+            target/release/diskwitness.exe
           if-no-files-found: ignore
 
   read-only-guard:
@@ -49,17 +52,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p opendata
+      - run: cargo build -p diskwitness
       - name: Run read commands against a read-only loop device
         run: |
           set -euo pipefail
           truncate -s 64M disk.img
           printf 'o\nn\np\n1\n2048\n\nt\n7\nw\n' | sudo fdisk disk.img
           LOOP=$(sudo losetup --find --show --read-only disk.img)
-          sudo ./target/debug/opendata info "$LOOP"
-          sudo ./target/debug/opendata find-partitions "$LOOP"
-          sudo ./target/debug/opendata carve "$LOOP" out --dry-run
+          sudo ./target/debug/diskwitness info "$LOOP"
+          sudo ./target/debug/diskwitness find-partitions "$LOOP"
+          sudo ./target/debug/diskwitness carve "$LOOP" out --dry-run
           sha256sum disk.img > before.sha
-          sudo ./target/debug/opendata carve "$LOOP" out
+          sudo ./target/debug/diskwitness carve "$LOOP" out
           sudo losetup -d "$LOOP"
           sha256sum -c before.sha

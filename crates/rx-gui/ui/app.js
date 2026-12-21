@@ -1,5 +1,5 @@
 "use strict";
-/* OPENDATA UI. Vanilla JS over Tauri commands; every engine runs in Rust. */
+/* DiskWitness UI. Vanilla JS over Tauri commands; every engine runs in Rust. */
 
 // ------------------------------------------------------------ platform
 const T = window.__TAURI__;
@@ -228,8 +228,8 @@ async function runTask(fn) {
 
 // ============================================================ HOME
 PAGES.home = {
-  title: "Welcome to OPENDATA",
-  sub: "Pick what happened and OPENDATA guides you through it. Your source drive is only ever read, never written.",
+  title: "Welcome to DiskWitness",
+  sub: "Pick what happened and DiskWitness guides you through it. Your source drive is only ever read, never written.",
   render(root) {
     const sc = [
       ["carve", "files", "blue", "Deleted or formatted", "Find photos, documents, videos and archives by their content, even after a format."],
@@ -370,7 +370,7 @@ let lastRansom = null;
 function ransomScan(root, _o, show) {
   const dir = folderField("Folder or drive to check", "e.g. C:\\Users or D:\\");
   root.innerHTML = `
-    <div class="callout info">${ico("info")}<div><b>What to expect.</b> Modern ransomware with properly implemented encryption cannot be decrypted without the attacker's key. No honest tool says otherwise. OPENDATA finds what is recoverable: surviving shadow copies, deleted originals, unencrypted parts of files, weak crypto and families with free decryptors.</div></div>
+    <div class="callout info">${ico("info")}<div><b>What to expect.</b> Modern ransomware with properly implemented encryption cannot be decrypted without the attacker's key. No honest tool says otherwise. DiskWitness finds what is recoverable: surviving shadow copies, deleted originals, unencrypted parts of files, weak crypto and families with free decryptors.</div></div>
     <div class="card card-pad mt"><div class="card-title"><span class="step-num">1</span>Scan affected files</div><p class="card-sub">Reads each file's header and samples its contents. Nothing is changed.</p>
       <div class="row" style="align-items:flex-end"><div class="grow">${dir.html}</div><button class="btn primary lg" data-start disabled>${ico("play")} Scan</button></div>
       <div class="chips mt" data-quick></div></div>
@@ -468,7 +468,7 @@ function ransomSalvage(root, opts) {
   const out = folderField("Save salvaged data to", "Folder on another drive");
   let paths = opts.paths || [];
   root.innerHTML = `
-    <div class="card card-pad"><div class="card-title">${ico("layers")} Salvage partly encrypted files</div><p class="card-sub">Fast ransomware often encrypts only the start of a file, or every few megabytes. OPENDATA maps each 4 KB block, saves the untouched regions and pulls complete files out of VM disks, archives and databases.</p>
+    <div class="card card-pad"><div class="card-title">${ico("layers")} Salvage partly encrypted files</div><p class="card-sub">Fast ransomware often encrypts only the start of a file, or every few megabytes. DiskWitness maps each 4 KB block, saves the untouched regions and pulls complete files out of VM disks, archives and databases.</p>
       <div class="row"><button class="btn" data-add>${ico("file")} Add files</button><button class="btn" data-addf>${ico("folder")} Add a folder</button><span class="muted small" data-n></span></div>
       <div class="mt">${out.html}</div>
       <div class="row mt"><div class="spacer"></div><button class="btn primary lg" data-start>${ico("play")} Salvage</button></div></div>
@@ -501,7 +501,7 @@ function ransomKeystream(root) {
   const dir = folderField("Folder of encrypted files to decrypt", "Optional");
   const out = folderField("Save decrypted files to", "Optional");
   root.innerHTML = `
-    <div class="card card-pad"><div class="card-title">${ico("key")} Recover a weak key from one known file</div><p class="card-sub">Some ransomware uses a fixed XOR key or reuses the same keystream for every file. With one file you have both before and after, OPENDATA recovers the key and checks every decrypted file is valid. If the strain uses proper per-file keys, this will say so.</p>
+    <div class="card card-pad"><div class="card-title">${ico("key")} Recover a weak key from one known file</div><p class="card-sub">Some ransomware uses a fixed XOR key or reuses the same keystream for every file. With one file you have both before and after, DiskWitness recovers the key and checks every decrypted file is valid. If the strain uses proper per-file keys, this will say so.</p>
       <div class="grid-2">${orig.html}${encr.html}${dir.html}${out.html}</div>
       <div class="row mt"><div class="spacer"></div><button class="btn primary lg" data-go>${ico("bolt")} Analyse</button></div></div>
     <div data-run class="mt"></div>`;
@@ -566,8 +566,8 @@ PAGES.recycle = {
 };
 
 // ============================================================ DRIVES
-const FS_COLOR = { Ntfs: "#4d8dff", Fat32: "#34c08a", Fat16: "#2aa57a", Fat12: "#21876a", ExFat: "#f0a83a" };
-const TYPE_COLOR = { "EFI System": "#7a5cff", "Microsoft Reserved": "#64748b", "Windows Recovery": "#ef5a54", Extended: "#64748b" };
+const FS_COLOR = { Ntfs: "#3b82f6", Fat32: "#34c08a", Fat16: "#2aa57a", Fat12: "#21876a", ExFat: "#f0a83a" };
+const TYPE_COLOR = { "EFI System": "#1769d2", "Microsoft Reserved": "#64748b", "Windows Recovery": "#ef5a54", Extended: "#64748b" };
 PAGES.drives = {
   title: "Drives & partitions",
   sub: "Partition layout, filesystems and raw sectors of any drive or image. Read-only.",
@@ -599,7 +599,7 @@ async function showDisk(out, src) {
     ${d.warnings.map((w) => `<div class="callout warn mt">${ico("alert")}<div>${esc(w)}</div></div>`).join("")}
     ${d.bare_filesystem ? `<div class="callout info mt">${ico("info")}<div>This is a single <b>${esc(d.bare_filesystem.kind)}</b> volume (label/OEM “${esc(d.bare_filesystem.label_or_oem)}”), ${num(d.bare_filesystem.sectors_per_cluster * d.bare_filesystem.bytes_per_sector)}-byte clusters.</div></div>` : ""}
     ${parts.length ? `<div class="card card-pad mt"><div class="row" style="margin-bottom:12px"><div class="card-title grow" style="margin:0">Partition map</div>${gpt}</div><div class="pmap">${segs}</div>
-      <div class="legend"><span><i style="background:#4d8dff"></i>NTFS</span><span><i style="background:#34c08a"></i>FAT</span><span><i style="background:#f0a83a"></i>exFAT</span><span><i style="background:#7a5cff"></i>EFI</span><span><i style="background:#3b4a63"></i>Other / unknown</span></div></div>
+      <div class="legend"><span><i style="background:#3b82f6"></i>NTFS</span><span><i style="background:#34c08a"></i>FAT</span><span><i style="background:#f0a83a"></i>exFAT</span><span><i style="background:#1769d2"></i>EFI</span><span><i style="background:#3b4a63"></i>Other / unknown</span></div></div>
     <div class="table-wrap mt"><table><thead><tr><th>#</th><th>Name / type</th><th>Filesystem</th><th class="num">Start (LBA)</th><th class="num">Size</th><th>Flags</th></tr></thead><tbody>${parts.map((p) => `<tr><td>${p.index}</td><td><span class="primary-cell">${esc(p.name || p.type_name)}</span><div class="muted small">${esc(p.type_name)} · <span class="mono">${esc(p.type_id)}</span></div></td><td>${p.filesystem ? `<span class="pill blue">${esc(p.filesystem.kind)}</span>` : '<span class="muted">—</span>'}</td><td class="num mono">${num(p.start_lba)}</td><td class="num">${bytes(p.length)}</td><td>${p.bootable ? '<span class="pill violet">Boot</span>' : ""}</td></tr>`).join("")}</tbody></table></div>` : ""}
     <div class="section-title"><h2>Sector viewer</h2><div class="row"><button class="btn sm" data-prev>‹ Prev</button><input class="input mono" data-lba style="width:150px;height:30px" value="0"><button class="btn sm" data-next>Next ›</button><button class="btn sm" data-g="0">MBR</button><button class="btn sm" data-g="1">GPT</button>${parts.slice(0, 4).map((p) => `<button class="btn sm" data-g="${p.start_lba}">P${p.index}</button>`).join("")}</div></div>
     <div class="hex" data-hex></div>`;
@@ -647,7 +647,7 @@ PAGES.lost = {
         pc.set(100, `Finished. ${found.length} volume(s) found.`); pc.done();
         run.insertAdjacentHTML("beforeend", found.length ? `<div class="table-wrap mt"><table><thead><tr><th>Filesystem</th><th class="num">Offset</th><th class="num">Start (LBA)</th><th class="num">Size</th><th>Label / OEM</th></tr></thead><tbody>${found.map((f) => `<tr><td><span class="pill blue">${esc(f.info.kind)}</span></td><td class="num mono">${hex(f.offset)}</td><td class="num mono">${num(f.offset / 512)}</td><td class="num">${bytes(f.info.total_sectors * f.info.bytes_per_sector)}</td><td>${esc(f.info.label_or_oem)}</td></tr>`).join("")}</tbody></table></div>
           <div class="callout info mt">${ico("info")}<div>Compare these with the partition table under <a data-drv>Drives & partitions</a>. A volume found here but missing there is a lost partition. Rebuilding the table arrives with the repair engine (Phase 2). Until then, recover its files with Deleted files.</div></div>`
-          : `<div class="card mt"><div class="empty">${ico("radar")}<h3>No boot sectors found</h3><div>The disk may use a filesystem OPENDATA doesn't detect yet, or the boot sectors are overwritten. File carving can still find data.</div></div></div>`);
+          : `<div class="card mt"><div class="empty">${ico("radar")}<h3>No boot sectors found</h3><div>The disk may use a filesystem DiskWitness doesn't detect yet, or the boot sectors are overwritten. File carving can still find data.</div></div></div>`);
         const dl = $("[data-drv]", run); if (dl) dl.onclick = () => go("drives");
       } catch { pc.done(); }
       start.disabled = false;
@@ -724,5 +724,5 @@ async function mockInvoke(cmd) {
     ],
   };
   if (cmd in M) return M[cmd];
-  throw "Preview mode: run inside the OPENDATA app to use this.";
+  throw "Preview mode: run inside the DiskWitness app to use this.";
 }

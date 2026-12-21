@@ -1,6 +1,6 @@
 [package]
 name = "rx-ransom"
-description = "OPENDATA ransomware triage and recovery: detection, family identification, shadow copies, partial-encryption salvage, known-plaintext decryption"
+description = "DiskWitness ransomware triage and recovery: detection, family identification, shadow copies, partial-encryption salvage, known-plaintext decryption"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
