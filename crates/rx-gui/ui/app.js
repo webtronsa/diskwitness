@@ -179,13 +179,15 @@ const PAGES = {};
 const NAV = [
   { group: "Recover" },
   { id: "home", label: "Home", icon: "home" },
-  { id: "carve", label: "Deleted files", icon: "files" },
+  { id: "undelete", label: "Deleted files", icon: "files" },
+  { id: "carve", label: "Deep scan (carving)", icon: "radar" },
   { id: "ransom", label: "Ransomware", icon: "shield" },
   { id: "recycle", label: "Recycle Bin", icon: "trash" },
   { group: "Disk tools" },
   { id: "drives", label: "Drives & partitions", icon: "layers" },
   { id: "lost", label: "Lost partitions", icon: "radar" },
   { id: "image", label: "Disk imaging", icon: "copy" },
+  { id: "health", label: "Drive health", icon: "bolt" },
 ];
 let current = null;
 function go(id, opts) {
@@ -232,10 +234,12 @@ PAGES.home = {
   sub: "Pick what happened and DiskWitness guides you through it. Your source drive is only ever read, never written.",
   render(root) {
     const sc = [
-      ["carve", "files", "blue", "Deleted or formatted", "Find photos, documents, videos and archives by their content, even after a format."],
+      ["undelete", "files", "blue", "Deleted files", "Get deleted files back with their names and folders from NTFS, FAT and exFAT drives."],
+      ["carve", "radar", "blue", "Formatted or corrupted", "Find photos, documents, videos and archives by their content, even after a format."],
       ["ransom", "shield", "red", "Ransomware attack", "Identify the strain, find untouched shadow copies, salvage partly encrypted files."],
       ["recycle", "trash", "green", "Emptied Recycle Bin", "See what was deleted, from where and when, and restore with original names."],
       ["lost", "radar", "amber", "Missing partition", "Scan a drive for NTFS, FAT and exFAT volumes that no longer show up."],
+      ["health", "bolt", "violet", "Is my drive failing?", "Read SMART and reliability counters and get a plain answer before you start."],
       ["image", "copy", "violet", "Failing drive", "Clone a dying disk once, skipping bad sectors, then recover from the copy."],
       ["drives", "layers", "slate", "Inspect a drive", "Partition map, filesystem details and a sector-level hex view."],
     ];
@@ -255,9 +259,128 @@ PAGES.home = {
   },
 };
 
+// ============================================================ UNDELETE (filesystem)
+const CHANCE = { excellent: ["green", "Excellent"], good: ["blue", "Good"], partial: ["amber", "Partial"], poor: ["red", "Poor"], unknown: ["", "Unknown"] };
+PAGES.undelete = {
+  title: "Recover deleted files",
+  sub: "Reads the filesystem's own records (NTFS, FAT, exFAT) to bring deleted files back with their names, folders and dates.",
+  render(root) {
+    const out = folderField("Save recovered files to", "Choose a folder on a different drive");
+    root.innerHTML = `
+      <div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Where were the files?</div><p class="card-sub">Choose the drive, partition or disk image. Whole disks are scanned partition by partition.</p><div data-src></div></div>
+      <div class="row mt"><label class="row small muted" style="gap:6px"><input type="checkbox" data-live> Also list files that were not deleted</label><div class="grow"></div><button class="btn primary lg" data-scan disabled>${ico("play")} Find deleted files</button></div>
+      <div data-run class="mt"></div>`;
+    let src = null, entries = [], vols = [];
+    const scanBtn = $("[data-scan]", root);
+    drivePicker($("[data-src]", root), { onPick: (s) => { src = s; scanBtn.disabled = false; } });
+    scanBtn.onclick = () => runTask(async () => {
+      const run = $("[data-run]", root);
+      run.innerHTML = "";
+      scanBtn.disabled = true;
+      const pc = progressCard({ title: `Reading ${src.title}`, determinate: false, labels: ["Stage", "Progress"] });
+      run.appendChild(pc.el);
+      progressSink = (p) => { if (p.task === "fs_scan") pc.set(null, `Reading ${p.message.toUpperCase()} records…`, [p.message.toUpperCase(), `${num(p.pos)} / ${num(p.total)}`]); };
+      let r;
+      try { r = await call("fs_scan", { source: src.path, includeLive: $("[data-live]", root).checked }); }
+      catch { pc.done(); pc.set(null, "The scan could not run."); scanBtn.disabled = false; return; }
+      pc.el.remove();
+      entries = r.entries; vols = r.volumes;
+      showList(run, r.cancelled);
+      scanBtn.disabled = false;
+    });
+    function showList(run, cancelled) {
+      const files = entries.filter((e) => !e.is_dir);
+      const volHtml = vols.map((v) => v.error
+        ? `<div class="callout warn">${ico("alert")}<div><b>${esc(v.fs)}</b> at ${bytes(v.offset)}: ${esc(v.error)}</div></div>`
+        : `<div class="stat"><span>${esc(v.fs)}${v.label ? " · " + esc(v.label) : ""}</span><b>${num(v.files)}</b><span class="small muted">deleted item(s)</span></div>`).join("");
+      run.innerHTML = `
+        ${cancelled ? `<div class="callout warn">${ico("alert")}<div>Scan stopped early; the list may be incomplete.</div></div>` : ""}
+        ${vols.length ? `<div class="grid-4">${volHtml}</div>` : `<div class="callout bad">${ico("alert")}<div><b>No NTFS, FAT or exFAT filesystem found.</b> If the drive was formatted or is damaged, use <a href="#" data-go-carve>Deep scan (carving)</a>.</div></div>`}
+        ${vols.length ? `<div class="card card-pad mt"><div class="row"><input class="input grow" data-q placeholder="Filter by name or folder, e.g. .jpg or Documents">
+          <div class="segmented" data-ch><button class="on" data-v="all">All</button><button data-v="ok">Good or better</button></div></div>
+          <div class="table-wrap mt" style="max-height:460px;overflow:auto"><table><thead><tr><th style="width:28px"><input type="checkbox" data-all></th><th>Name</th><th>Folder</th><th class="num">Size</th><th>Modified</th><th>Chance</th></tr></thead><tbody data-body></tbody></table>
+          <div class="empty hidden" data-empty>${ico("files")}<h3>Nothing matches</h3><div>No deleted files match this filter.</div></div></div>
+          <div class="grid-2 mt">${out.html}<div class="field"><label class="label">&nbsp;</label><div class="row"><span class="muted small grow" data-selinfo></span><button class="btn primary" data-rec disabled>${ico("check")} Recover selected</button></div></div></div>
+          <div data-recrun></div></div>` : ""}`;
+      const g = $("[data-go-carve]", run); if (g) g.onclick = (e) => { e.preventDefault(); go("carve"); };
+      if (!vols.length) return;
+      const sel = new Set();
+      let q = "", onlyOk = false;
+      const getOut = out.bind(run);
+      const shown = () => files.filter((e) => (!q || e.path.toLowerCase().includes(q)) && (!onlyOk || ["excellent", "good"].includes(e.chance)));
+      const folder = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
+      const date = (t) => t ? new Date(t * 1000).toLocaleString() : "—";
+      const update = () => {
+        const tot = [...sel].reduce((a, id) => a + (entries[id]?.size || 0), 0);
+        $("[data-selinfo]", run).textContent = sel.size ? `${num(sel.size)} file(s) selected · ${bytes(tot)}` : "Select files to recover.";
+        $("[data-rec]", run).disabled = !sel.size || !getOut();
+      };
+      const draw = () => {
+        const list = shown();
+        $("[data-empty]", run).classList.toggle("hidden", list.length > 0);
+        $("[data-body]", run).innerHTML = list.slice(0, 3000).map((e) => {
+          const [c, l] = CHANCE[e.chance] || CHANCE.unknown;
+          return `<tr><td><input type="checkbox" data-id="${e.id}" ${sel.has(e.id) ? "checked" : ""}></td><td><span class="primary-cell">${esc(e.name)}</span>${e.deleted ? "" : ' <span class="pill">live</span>'}${e.note ? `<div class="muted small">${esc(e.note)}</div>` : ""}</td><td class="muted small ellipsis" style="max-width:260px" title="${esc(folder(e.path))}">${esc(folder(e.path))}</td><td class="num">${bytes(e.size)}</td><td class="small">${date(e.modified)}</td><td><span class="pill ${c}" title="${e.intact_percent}% of its clusters are still free">${l}</span></td></tr>`;
+        }).join("") + (list.length > 3000 ? `<tr><td colspan="6" class="muted small">Showing 3,000 of ${num(list.length)}. Use the filter to narrow the list.</td></tr>` : "");
+        $$("[data-id]", run).forEach((b) => (b.onchange = () => { b.checked ? sel.add(+b.dataset.id) : sel.delete(+b.dataset.id); update(); }));
+        update();
+      };
+      $("[data-q]", run).oninput = (e) => { q = e.target.value.toLowerCase(); draw(); };
+      $$("[data-ch] button", run).forEach((b) => (b.onclick = () => { $$("[data-ch] button", run).forEach((x) => x.classList.remove("on")); b.classList.add("on"); onlyOk = b.dataset.v === "ok"; draw(); }));
+      $("[data-all]", run).onchange = (e) => { shown().forEach((f) => (e.target.checked ? sel.add(f.id) : sel.delete(f.id))); draw(); };
+      run.addEventListener("input", update);
+      $("[data-rec]", run).onclick = () => runTask(async () => {
+        const rr = $("[data-recrun]", run);
+        rr.innerHTML = "";
+        const pc = progressCard({ title: "Recovering files", labels: ["Done", "Saved"] });
+        rr.appendChild(pc.el);
+        progressSink = (p) => { if (p.task === "fs_recover") pc.set((p.pos / Math.max(p.total, 1)) * 100, p.message, [`${num(p.pos)} / ${num(p.total)}`, num(p.found)]); };
+        try {
+          const r = await call("fs_recover", { ids: [...sel], outDir: getOut() });
+          pc.done();
+          pc.set(100, `${r.cancelled ? "Stopped. " : ""}Saved ${num(r.saved)} file(s) to ${r.out_dir}, with an evidence report (diskwitness-report.json).`, [num(r.saved), num(r.saved)]);
+          if (r.failed.length) rr.insertAdjacentHTML("beforeend", `<div class="callout warn mt">${ico("alert")}<div><b>${r.failed.length} file(s) could not be recovered.</b><div class="small">${r.failed.slice(0, 8).map(esc).join("<br>")}</div></div></div>`);
+          rr.insertAdjacentHTML("beforeend", `<div class="row mt"><button class="btn" data-open>${ico("folder")} Open folder</button></div>`);
+          $("[data-open]", rr).onclick = () => call("open_path", { path: r.out_dir });
+        } catch { pc.done(); pc.set(null, "Recovery failed."); }
+      });
+      draw();
+    }
+  },
+};
+
+// ============================================================ DRIVE HEALTH
+const VERDICT = { good: ["green", "Healthy"], caution: ["amber", "Caution"], failing: ["red", "Failing"], unknown: ["", "No data"] };
+PAGES.health = {
+  title: "Drive health",
+  sub: "SMART and reliability counters for every drive, with a plain verdict. A failing drive should be imaged before anything else.",
+  render(root) {
+    root.innerHTML = `<div class="row"><div class="muted small grow">${S.sys.os === "windows" && !S.sys.is_admin ? "Run as administrator to read wear, temperature and error counters." : ""}</div><button class="btn sm" data-r>${ico("refresh")} Refresh</button></div><div data-out class="mt"></div>`;
+    const load = async () => {
+      const o = $("[data-out]", root);
+      o.innerHTML = `<div class="card card-pad row"><div class="spinner"></div> Asking the drives…</div>`;
+      let list;
+      try { list = await call("disk_health"); } catch { o.innerHTML = ""; return; }
+      if (!list.length) { o.innerHTML = `<div class="callout info">${ico("info")}<div><b>No health data.</b> ${S.sys.os === "windows" ? "Windows did not report any physical disks." : "Install smartmontools (<span class=\"mono\">smartctl</span>) to read SMART data."}</div></div>`; return; }
+      const v = (x) => (x == null ? "—" : num(x));
+      o.innerHTML = list.map((d) => {
+        const [c, l] = VERDICT[d.verdict] || VERDICT.unknown;
+        return `<div class="card card-pad mt"><div class="row"><div class="tile ${c === "red" ? "red" : c === "amber" ? "amber" : "green"}">${ico("disk")}</div><div class="grow"><div class="card-title" style="margin:0">${esc(d.model || d.device)}</div><div class="muted small">${esc([d.media, d.bus, d.size ? bytes(d.size) : "", d.serial ? "S/N " + d.serial : ""].filter(Boolean).join(" · "))}</div></div><span class="pill ${c}" style="font-size:14px">${l}</span></div>
+          <div class="grid-4 mt"><div class="stat"><span>Reported</span><b>${esc(d.reported || "—")}</b></div><div class="stat"><span>Temperature</span><b>${d.temperature_c == null ? "—" : d.temperature_c + " °C"}</b></div><div class="stat"><span>Power-on hours</span><b>${v(d.power_on_hours)}</b></div><div class="stat"><span>SSD wear</span><b>${d.wear_percent == null ? "—" : d.wear_percent + "%"}</b></div>
+          <div class="stat"><span>Remapped sectors</span><b>${v(d.reallocated_sectors)}</b></div><div class="stat"><span>Pending sectors</span><b>${v(d.pending_sectors)}</b></div><div class="stat"><span>Uncorrectable errors</span><b>${v(d.uncorrectable_errors)}</b></div><div class="stat"><span>Verdict</span><b>${l}</b></div></div><div class="muted small mt">Data from ${esc(d.source)}.</div>
+          ${d.reasons.length ? `<ul class="small mt" style="margin-bottom:0">${d.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+          ${d.verdict === "failing" || d.verdict === "caution" ? `<div class="row mt"><button class="btn primary" data-img>${ico("copy")} Image this drive</button></div>` : ""}</div>`;
+      }).join("");
+      $$("[data-img]", o).forEach((b) => (b.onclick = () => go("image")));
+    };
+    $("[data-r]", root).onclick = load;
+    load();
+  },
+};
+
 // ============================================================ CARVE
 PAGES.carve = {
-  title: "Recover deleted files",
+  title: "Deep scan (carving)",
   sub: "Scans every sector for known file structures. Works after deletion, formatting or a destroyed filesystem.",
   render(root) {
     const out = folderField("Save recovered files to", "Choose a folder on a different drive");
@@ -716,6 +839,16 @@ async function mockInvoke(cmd) {
   const M = {
     system_info: { is_admin: false, os: "windows", version: "0.1.0" },
     list_carvers: new Array(11).fill(0),
+    disk_health: [
+      { device: "\\\\.\\PhysicalDrive0", model: "Samsung SSD 990 PRO 1TB", serial: "S6Z1NJ0W", media: "SSD", bus: "NVMe", size: 1000204886016, reported: "Healthy", temperature_c: 41, power_on_hours: 2210, wear_percent: 2, reallocated_sectors: null, pending_sectors: null, uncorrectable_errors: 0, verdict: "good", reasons: [], source: "Windows storage reliability counters" },
+      { device: "\\\\.\\PhysicalDrive1", model: "WDC WD10EZEX", serial: "WCC6Y0", media: "HDD", bus: "SATA", size: 1000204886016, reported: "Warning", temperature_c: 47, power_on_hours: 38120, wear_percent: null, reallocated_sectors: 14, pending_sectors: 3, uncorrectable_errors: 2, verdict: "failing", reasons: ["The drive reports \"Warning\".", "3 sector(s) are waiting to be remapped (unstable).", "Image this disk to another drive now and recover from the image. Every extra read can make it worse."], source: "Windows storage reliability counters" },
+    ],
+    fs_scan: { cancelled: false, volumes: [{ offset: 1048576, fs: "NTFS", label: "Data", files: 4, error: null }], entries: [
+      { id: 0, fs: "NTFS", volume_offset: 1048576, path: "/Users/Anna/Pictures/Holiday 2024/IMG_2041.jpg", name: "IMG_2041.jpg", size: 4211002, is_dir: false, deleted: true, modified: 1719832200, created: 1719832200, intact_percent: 100, chance: "excellent", note: null },
+      { id: 1, fs: "NTFS", volume_offset: 1048576, path: "/Users/Anna/Documents/Budget 2025.xlsx", name: "Budget 2025.xlsx", size: 88210, is_dir: false, deleted: true, modified: 1730000000, created: 1729000000, intact_percent: 100, chance: "excellent", note: null },
+      { id: 2, fs: "NTFS", volume_offset: 1048576, path: "/Users/Anna/Videos/birthday.mp4", name: "birthday.mp4", size: 512000000, is_dir: false, deleted: true, modified: 1700000000, created: 1700000000, intact_percent: 62, chance: "partial", note: "some clusters are now used by other files" },
+      { id: 3, fs: "NTFS", volume_offset: 1048576, path: "/$Orphan/report-final.docx", name: "report-final.docx", size: 30122, is_dir: false, deleted: true, modified: 1712000000, created: 1712000000, intact_percent: 100, chance: "good", note: null },
+    ] },
     list_sources: [
       { path: "\\\\.\\PhysicalDrive0", kind: "disk", title: "Samsung SSD 990 PRO 1TB", detail: "Disk 0 · SCSI · 3 partition(s)", size: 1000204886016 },
       { path: "\\\\.\\PhysicalDrive1", kind: "disk", title: "SanDisk Ultra USB 3.0", detail: "Disk 1 · USB · 1 partition(s)", size: 30752000000 },

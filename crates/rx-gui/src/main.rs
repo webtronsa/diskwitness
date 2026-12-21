@@ -854,10 +854,193 @@ async fn ransom_keystream(
     .await
 }
 
+// ------------------------------------------------------------ filesystem undelete
+
+/// Last filesystem scan, kept so the UI can ask for files by id.
+type LastScan = Option<(String, Vec<rx_fs::undelete::Entry>)>;
+#[derive(Default)]
+struct FsState(Arc<std::sync::Mutex<LastScan>>);
+
+#[tauri::command]
+async fn fs_scan(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    st: State<'_, FsState>,
+    source: String,
+    include_live: bool,
+) -> CmdResult<rx_fs::undelete::ScanResult> {
+    let flag = c.fresh();
+    let store = st.0.clone();
+    blocking(move || {
+        let src = FileSource::open(&source).map_err(err)?;
+        let opts = rx_fs::undelete::Options {
+            include_live,
+            cancel: Some(flag),
+        };
+        let mut th = Throttle::new();
+        let mut r = rx_fs::undelete::scan_source(&src, &opts, &mut |phase, done, total| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "fs_scan",
+                        pos: done,
+                        total,
+                        found: 0,
+                        message: phase.to_string(),
+                    },
+                );
+            }
+        });
+        *store.lock().unwrap() = Some((source, std::mem::take(&mut r.entries)));
+        // Send the listing without cluster maps (kept server-side).
+        r.entries = store.lock().unwrap().as_ref().unwrap().1.clone();
+        Ok(r)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct FsRecoverSummary {
+    out_dir: String,
+    saved: usize,
+    failed: Vec<String>,
+    cancelled: bool,
+}
+
+fn safe_rel(path: &str) -> PathBuf {
+    let mut p = PathBuf::new();
+    for comp in path.split(['/', '\\']).filter(|c| !c.is_empty()) {
+        let mut c: String = comp
+            .chars()
+            .map(|ch| {
+                if "<>:\"|?*".contains(ch) || ch.is_control() {
+                    '_'
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        while c.ends_with(['.', ' ']) {
+            c.pop();
+        }
+        if c.is_empty() {
+            c = "_".into();
+        }
+        p.push(c);
+    }
+    p
+}
+
+#[tauri::command]
+async fn fs_recover(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    st: State<'_, FsState>,
+    ids: Vec<usize>,
+    out_dir: String,
+) -> CmdResult<FsRecoverSummary> {
+    let flag = c.fresh();
+    let store = st.0.clone();
+    blocking(move || {
+        let guard = store.lock().unwrap();
+        let Some((source, entries)) = guard.as_ref() else {
+            return Err("Scan a drive first.".into());
+        };
+        let out = PathBuf::from(&out_dir);
+        guard_output(source, &out)?;
+        std::fs::create_dir_all(&out).map_err(err)?;
+        let src = FileSource::open(source).map_err(err)?;
+        let multi = entries
+            .iter()
+            .map(|e| e.volume_offset)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            > 1;
+        let mut report = Report::new();
+        let mut failed = Vec::new();
+        let total = ids.len() as u64;
+        let mut th = Throttle::new();
+        for (i, id) in ids.iter().enumerate() {
+            if flag.load(Ordering::Relaxed) {
+                break;
+            }
+            let Some(e) = entries.get(*id).filter(|e| !e.is_dir) else {
+                continue;
+            };
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "fs_recover",
+                        pos: i as u64,
+                        total,
+                        found: report.items.len() as u64,
+                        message: e.path.clone(),
+                    },
+                );
+            }
+            let mut rel = PathBuf::new();
+            if multi {
+                rel.push(format!("volume-{}", e.volume_offset));
+            }
+            rel.push(safe_rel(&e.path));
+            let mut dest = out.join(&rel);
+            let mut k = 1;
+            while dest.exists() {
+                dest = out.join(format!("{}.{k}", rel.display()));
+                k += 1;
+            }
+            let res = (|| -> anyhow::Result<()> {
+                if let Some(p) = dest.parent() {
+                    std::fs::create_dir_all(p)?;
+                }
+                let mut w = std::io::BufWriter::new(std::fs::File::create(&dest)?);
+                rx_fs::undelete::recover(&src, e, &mut w)?;
+                std::io::Write::flush(&mut w)?;
+                Ok(())
+            })();
+            match res {
+                Ok(()) => {
+                    let (hashes, length) = hash_file(&dest).map_err(err)?;
+                    report.items.push(RecoveredItem {
+                        output_path: dest.display().to_string(),
+                        source: src.describe(),
+                        source_offset: e.extents.first().map(|x| e.volume_offset + x.offset),
+                        length,
+                        hashes,
+                        method: Method::Undeleted {
+                            filesystem: e.fs.to_string(),
+                            original_path: e.path.clone(),
+                            intact_percent: e.intact_percent,
+                        },
+                        ai_assisted: false,
+                    });
+                }
+                Err(x) => failed.push(format!("{}: {x:#}", e.path)),
+            }
+        }
+        let _ = report.write_json(&out.join("diskwitness-report.json"));
+        Ok(FsRecoverSummary {
+            out_dir,
+            saved: report.items.len(),
+            failed,
+            cancelled: flag.load(Ordering::Relaxed),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn disk_health() -> CmdResult<Vec<rx_media::health::DiskHealth>> {
+    blocking(|| Ok(rx_media::health::query())).await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Cancel::default())
+        .manage(FsState::default())
         .invoke_handler(tauri::generate_handler![
             system_info,
             list_sources,
@@ -878,6 +1061,9 @@ fn main() {
             shadows_copy,
             ransom_salvage,
             ransom_keystream,
+            fs_scan,
+            fs_recover,
+            disk_health,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DiskWitness");
