@@ -228,8 +228,13 @@ fn overflow_records(b: &[u8], offs: &[usize], total: u32, out: &mut Overflow) {
 }
 
 /// Is `a` a better record for a deleted file than `b`? Deleting truncates the
-/// file first, so an emptied record is never preferred.
-fn better(a: &Item, b: &Item) -> bool {
+/// file first, so an emptied record is never preferred. macOS may also park an
+/// item in a private folder as `tempNN` first: its real name is the other one.
+fn better(a: &Item, b: &Item, private: &HashSet<u32>) -> bool {
+    let parked = |i: &Item| private.contains(&i.parent);
+    if parked(a) != parked(b) && (a.data.blocks > 0) == (b.data.blocks > 0) {
+        return parked(b);
+    }
     (a.data.blocks > 0, a.modified, a.data.size) > (b.data.blocks > 0, b.modified, b.data.size)
 }
 
@@ -299,6 +304,12 @@ pub fn scan(
     }
     let label = live.get(&ROOT).map(|r| r.name.clone()).unwrap_or_default();
 
+    let private: HashSet<u32> = live
+        .values()
+        .filter(|i| i.is_dir && i.parent == ROOT && i.name.contains("HFS+ Private D"))
+        .map(|i| i.id)
+        .collect();
+
     // ---- old copies
     let mut old: HashMap<u32, Item> = HashMap::new();
     let mut keep = |it: Item| {
@@ -306,7 +317,7 @@ pub fn scan(
             return;
         }
         match old.get(&it.id) {
-            Some(have) if !better(&it, have) => {}
+            Some(have) if !better(&it, have, &private) => {}
             _ => {
                 old.insert(it.id, it);
             }
@@ -545,6 +556,11 @@ mod tests {
         let mut empty = full.clone();
         empty.data = Fork::default();
         empty.modified = full.modified + 5;
-        assert!(better(&full, &empty));
+        assert!(better(&full, &empty, &HashSet::new()));
+        let mut parked = full.clone();
+        parked.parent = 19;
+        parked.modified += 5;
+        assert!(better(&full, &parked, &HashSet::from([19])));
+        assert!(!better(&parked, &full, &HashSet::from([19])));
     }
 }

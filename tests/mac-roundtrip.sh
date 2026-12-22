@@ -31,15 +31,20 @@ for fs in JHFS+ APFS; do
   sync; sleep 2
   detach
 
+  # Keep the disk and its hashes so a failure can be studied elsewhere.
+  if [ -n "${KEEP:-}" ]; then mkdir -p "$KEEP"; gzip -1 -c "$img" > "$KEEP/$name.img.gz"; cp "$W/sums" "$KEEP/$name.sums"; fi
+
   out="$W/out-$name"
   echo "== $fs"
   shasum -a 256 "$img" > "$W/before"
-  "$BIN" undelete "$img" --out "$out" | tail -n 40
+  "$BIN" undelete "$img" --out "$out" | tee "$W/list" | tail -n 40
   shasum -a 256 -c "$W/before" >/dev/null || { echo "FAIL $fs: the disk image was modified"; fail=1; }
   # Several volumes in one disk are saved in volume-N folders.
   root=$(dirname "$(find "$out" -name 'tiny note.txt' | head -1)")
   if [ -n "$root" ] && (cd "$root" && shasum -a 256 -c "$W/sums"); then
     echo "PASS $fs: all deleted files recovered intact"
+    # An intact file must not be reported as overwritten.
+    if grep -q "now used by other files\|are in use" "$W/list"; then echo "FAIL $fs: intact files rated as damaged"; fail=1; fi
   else
     echo "FAIL $fs"; find "$out" -type f | head -30; fail=1
   fi

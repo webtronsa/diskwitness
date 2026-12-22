@@ -78,6 +78,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p diskwitness
       - run: tests/mac-roundtrip.sh
+        env:
+          KEEP: ${{ runner.temp }}/disks
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mac-test-disks
+          path: ${{ runner.temp }}/disks
+          retention-days: 3
 
   read-only-guard:
     # Principle 1: recovery commands must never write to the source.

@@ -13,7 +13,7 @@ use crate::undelete::{percent, Chance, Entry, Extent, Options, Progress};
 use crate::{le16, le32, le64};
 use anyhow::{bail, Result};
 use rx_media::BlockSource;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const OBJ_BTREE: u32 = 2;
 const OBJ_BTREE_NODE: u32 = 3;
@@ -283,19 +283,60 @@ struct Volume {
     omap: HashMap<u64, u64>,
 }
 
+/// Ranges in a space manager free queue: a B-tree of ephemeral nodes keyed by
+/// (transaction, block) whose value is a length, left out when it is 1.
+fn free_queue(c: &Container, eph: &HashMap<u64, (u64, usize)>, root: u64) -> BTreeMap<u64, u64> {
+    let mut out = BTreeMap::new();
+    let mut seen = HashSet::new();
+    let mut work = vec![root];
+    while let Some(o) = work.pop() {
+        let Some(&(at, _)) = eph.get(&o).filter(|_| seen.insert(o)) else {
+            continue;
+        };
+        let Some(b) = c.block(at) else { continue };
+        let toc = 56 + le16(&b, 40) as usize;
+        let keys = toc + le16(&b, 42) as usize;
+        let vals = b.len() - if le16(&b, 32) & 1 != 0 { 40 } else { 0 };
+        for i in 0..le32(&b, 36) as usize {
+            let Some(t) = b.get(toc + i * 4..toc + i * 4 + 4) else {
+                break;
+            };
+            let (ko, vo) = (le16(t, 0) as usize, le16(t, 2) as usize);
+            let Some(k) = b.get(keys + ko..keys + ko + 16) else {
+                continue;
+            };
+            let v = vals
+                .checked_sub(vo)
+                .and_then(|s| b.get(s..s + 8))
+                .map(|v| le64(v, 0));
+            if !is_leaf(&b) {
+                work.extend(v);
+            } else if vo == 0xFFFF {
+                out.insert(le64(k, 8), 1);
+            } else if let Some(n) = v {
+                out.insert(le64(k, 8), n);
+            }
+        }
+    }
+    out
+}
+
 /// The space manager's allocation bitmaps, read on demand.
 struct Space {
     per_chunk: u64,
     /// Bitmap block of each chunk; 0 means the whole chunk is free.
     chunks: Vec<u64>,
     cache: HashMap<u64, Option<Vec<u8>>>,
+    /// Freed ranges (start → length) still queued, so not yet in the bitmaps.
+    queued: BTreeMap<u64, u64>,
 }
 
 impl Space {
     fn load(c: &Container, nx: &[u8]) -> Option<Space> {
         let (base, count) = (le64(nx, 112), (le32(nx, 104) & 0x7FFF_FFFF) as u64);
         let (want, now) = (le64(nx, 152), xid(nx));
-        let mut at = None;
+        // Ephemeral objects: id → (block, size), from this checkpoint's map.
+        let mut eph: HashMap<u64, (u64, usize)> = HashMap::new();
         for b in (base..base + count).filter_map(|n| c.block(n)) {
             if otype(&b) != OBJ_CHECKPOINT_MAP || xid(&b) != now {
                 continue;
@@ -306,12 +347,10 @@ impl Space {
                 .iter()
                 .take(le32(&b, 36) as usize)
             {
-                if le64(m, 24) == want {
-                    at = Some((le64(m, 32), le32(m, 8) as usize));
-                }
+                eph.insert(le64(m, 24), (le64(m, 32), le32(m, 8) as usize));
             }
         }
-        let (paddr, size) = at?;
+        let &(paddr, size) = eph.get(&want)?;
         if size > 64 << 20 {
             return None;
         }
@@ -359,10 +398,17 @@ impl Space {
             per_chunk,
             chunks,
             cache: HashMap::new(),
+            // Queue 1 of 3 holds the main device's freed blocks.
+            queued: free_queue(c, &eph, le64(&sm, 248)),
         })
     }
 
     fn is_free(&mut self, c: &Container, block: u64) -> bool {
+        if let Some((s, n)) = self.queued.range(..=block).next_back() {
+            if block - s < *n {
+                return true;
+            }
+        }
         let chunk = block / self.per_chunk;
         let bit = (block % self.per_chunk) as usize;
         match self.chunks.get(chunk as usize) {
