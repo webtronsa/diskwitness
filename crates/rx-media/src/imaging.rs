@@ -8,7 +8,7 @@
 use crate::{BlockSource, SECTOR};
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -66,18 +66,31 @@ pub fn image(
     opts: &ImagingOptions,
     mut progress: impl FnMut(&ImageMap),
 ) -> anyhow::Result<ImageMap> {
+    let fresh = || ImageMap {
+        source: src.describe(),
+        size: src.size(),
+        ..Default::default()
+    };
     let mut map: ImageMap = match std::fs::read(map_path) {
         Ok(b) => serde_json::from_slice(&b)?,
-        Err(_) => ImageMap {
-            source: src.describe(),
-            size: src.size(),
-            ..Default::default()
-        },
+        Err(_) => fresh(),
     };
     anyhow::ensure!(
         map.size == src.size(),
         "map file belongs to a source of a different size"
     );
+    if map.next_offset > 0 {
+        if std::fs::metadata(dest).map_or(0, |m| m.len()) != map.size {
+            // The image it describes is gone: going on would leave zeros.
+            map = fresh();
+        } else {
+            anyhow::ensure!(
+                same_start(src, dest, &map),
+                "{} already holds part of a different drive; choose another file name",
+                dest.display()
+            );
+        }
+    }
 
     let mut out = OpenOptions::new()
         .create(true)
@@ -131,6 +144,23 @@ pub fn image(
     }
     out.flush()?;
     Ok(map)
+}
+
+/// Does the image begin with the same data as the source? The first sectors
+/// hold a disk's identity. An unreadable start settles nothing.
+fn same_start(src: &dyn BlockSource, dest: &Path, map: &ImageMap) -> bool {
+    let n = map.next_offset.min(4096);
+    if map.bad.iter().any(|r| r.0 < n) {
+        return true;
+    }
+    let (mut a, mut b) = (vec![0; n as usize], vec![0; n as usize]);
+    if src.read_at(0, &mut a).is_err() {
+        return true;
+    }
+    std::fs::File::open(dest)
+        .and_then(|mut f| f.read_exact(&mut b))
+        .is_ok()
+        && a == b
 }
 
 fn write_at(f: &mut std::fs::File, off: u64, data: &[u8]) -> std::io::Result<()> {
@@ -195,5 +225,27 @@ mod tests {
         assert_eq!(&out[..1024], &data[..1024]);
         assert!(out[1024..1536].iter().all(|&b| b == 0));
         assert_eq!(&out[1536..], &data[1536..]);
+    }
+
+    #[test]
+    fn stale_progress_is_not_trusted() {
+        let mem = |x: u8| MemSource {
+            name: "x".into(),
+            data: vec![x; 8192],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (img, map) = (dir.path().join("a.img"), dir.path().join("a.map"));
+        let opts = ImagingOptions {
+            block_size: 4096,
+            ..Default::default()
+        };
+        image(&mem(7), &img, &map, &opts, |_| {}).unwrap();
+        // The image was deleted, but not the record of it.
+        std::fs::remove_file(&img).unwrap();
+        image(&mem(7), &img, &map, &opts, |_| {}).unwrap();
+        assert_eq!(std::fs::read(&img).unwrap(), vec![7; 8192]);
+        // Another drive of the same size, into the same file.
+        assert!(image(&mem(8), &img, &map, &opts, |_| {}).is_err());
+        assert_eq!(std::fs::read(&img).unwrap(), vec![7; 8192]);
     }
 }

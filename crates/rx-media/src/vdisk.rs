@@ -507,7 +507,8 @@ fn vhd(f: Reader) -> io::Result<Option<VirtualDisk>> {
 
 // ------------------------------------------------------------ VHDX
 
-fn crc32c(b: &[u8], skip: std::ops::Range<usize>) -> u32 {
+/// CRC-32C of `b`, with the bytes in `skip` counted as zeros.
+pub fn crc32c(b: &[u8], skip: std::ops::Range<usize>) -> u32 {
     static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
     let t = TABLE.get_or_init(|| {
         std::array::from_fn(|i| {

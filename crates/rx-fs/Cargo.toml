@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
+flate2.workspace = true
+ruzstd.workspace = true
 walkdir.workspace = true
 rx-media.workspace = true
 rx-partition.workspace = true
