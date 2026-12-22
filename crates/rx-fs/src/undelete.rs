@@ -130,16 +130,42 @@ pub struct ScanResult {
     pub cancelled: bool,
 }
 
+/// Filesystems the undelete engines understand. Wider than [`FsKind`], which
+/// covers only the ones identified by a boot sector.
+enum Volume {
+    Boot(FsKind),
+    Ext,
+}
+
+impl Volume {
+    fn detect(vol: &dyn BlockSource) -> Option<Self> {
+        if let Some(i) = vol.read_vec(0, 512).ok().as_deref().and_then(identify) {
+            return Some(Volume::Boot(i.kind));
+        }
+        crate::ext4::detect(vol).then_some(Volume::Ext)
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Volume::Boot(k) => format!("{k:?}").to_uppercase(),
+            Volume::Ext => "EXT4".into(),
+        }
+    }
+}
+
 fn scan_volume(
     vol: &dyn BlockSource,
-    kind: &FsKind,
+    kind: &Volume,
     opts: &Options,
     progress: Progress,
 ) -> anyhow::Result<(String, Vec<Entry>)> {
     match kind {
-        FsKind::Ntfs => crate::ntfs::scan(vol, opts, progress),
-        FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32 => crate::fat::scan(vol, opts, progress),
-        FsKind::ExFat => crate::exfat::scan(vol, opts, progress),
+        Volume::Boot(FsKind::Ntfs) => crate::ntfs::scan(vol, opts, progress),
+        Volume::Boot(FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32) => {
+            crate::fat::scan(vol, opts, progress)
+        }
+        Volume::Boot(FsKind::ExFat) => crate::exfat::scan(vol, opts, progress),
+        Volume::Ext => crate::ext4::scan(vol, opts, progress),
     }
 }
 
@@ -156,6 +182,9 @@ pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) ->
             targets.push((p.offset(), p.len()));
         }
     }
+    if targets.is_empty() && Volume::detect(src).is_some() {
+        targets.push((0, src.size()));
+    }
     for (offset, length) in targets {
         if opts.cancelled() {
             out.cancelled = true;
@@ -166,16 +195,17 @@ pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) ->
             start: offset,
             len: length.min(src.size().saturating_sub(offset)),
         };
-        let Some(info) = vol.read_vec(0, 512).ok().as_deref().and_then(identify) else {
+        let Some(kind) = Volume::detect(&vol) else {
             continue;
         };
-        let fs = format!("{:?}", info.kind).to_uppercase();
-        match scan_volume(&vol, &info.kind, opts, progress) {
+        let fs = kind.name();
+        match scan_volume(&vol, &kind, opts, progress) {
             Ok((label, mut entries)) => {
                 out.volumes.push(VolumeScan {
                     offset,
                     length,
-                    fs,
+                    // The engine knows the exact version (EXT3, HFSX…).
+                    fs: entries.first().map_or(fs, |e| e.fs.to_string()),
                     label,
                     error: None,
                     files: entries.len(),

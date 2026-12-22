@@ -9,15 +9,20 @@ trap 'sudo umount "$WORK/mnt" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/mnt"
 fail=0
 
-for fs in ntfs fat32 exfat; do
+for fs in ntfs fat32 exfat ext4 ext3; do
   img="$WORK/$fs.img"
   truncate -s 96M "$img"
   case $fs in
     ntfs)  mkntfs -F -Q -L DWTEST "$img" >/dev/null; mopt="-t ntfs-3g" ;;
     fat32) mkfs.vfat -F 32 -n DWTEST "$img" >/dev/null; mopt="-t vfat" ;;
+    ext4)  mkfs.ext4 -q -L DWTEST "$img"; mopt="-t ext4" ;;
+    ext3)  mkfs.ext3 -q -L DWTEST "$img"; mopt="-t ext3" ;;
     exfat) mkfs.exfat -L DWTEST "$img" >/dev/null; mopt="-t exfat" ;;
   esac
-  sudo mount $mopt -o loop,uid=$(id -u),gid=$(id -g) "$img" "$WORK/mnt"
+  case $fs in
+    ext*) sudo mount $mopt -o loop "$img" "$WORK/mnt"; sudo chown "$(id -u):$(id -g)" "$WORK/mnt" ;;
+    *)    sudo mount $mopt -o loop,uid=$(id -u),gid=$(id -g) "$img" "$WORK/mnt" ;;
+  esac
   m="$WORK/mnt"
   mkdir -p "$m/Photos/2024" "$m/Docs/Reports"
   head -c 300      /dev/urandom > "$m/tiny note.txt"              # NTFS: resident in the MFT

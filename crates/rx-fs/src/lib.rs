@@ -3,6 +3,7 @@
 
 pub mod bootsector;
 pub mod exfat;
+pub mod ext4;
 pub mod fat;
 pub mod ntfs;
 pub mod recyclebin;
