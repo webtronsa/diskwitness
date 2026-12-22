@@ -28,7 +28,7 @@ Phases are not tied to dates; each ships only when its gate passes (golden image
 - [x] ext2/3/4 deleted files from the journal
 - [x] HFS+ deleted files from the journal and catalog slack
 - [x] APFS deleted files from superseded tree nodes
-- [ ] Put a lost partition back into the table
+- [ ] Put a lost partition back into the table (built, waiting for the Mac test; ships in 0.5.0)
 - [ ] Flash fake-capacity test
 - [ ] XFS, Btrfs, ReFS, ISO/UDF
 - [ ] VMDK, VHD/VHDX, QCOW2, VDI
