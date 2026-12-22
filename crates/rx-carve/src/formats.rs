@@ -267,6 +267,37 @@ impl Carver for Zip {
         }
         more(eof)
     }
+    fn ext_of(&self, src: &dyn BlockSource, off: u64, len: u64) -> &'static str {
+        let head = src.read_vec(off, 160).unwrap_or_default();
+        // OpenDocument files and e-books say what they are at the start.
+        if head.get(30..38) == Some(b"mimetype") {
+            for (kind, ext) in [
+                (&b"opendocument.text"[..], "odt"),
+                (b"opendocument.spreadsheet", "ods"),
+                (b"opendocument.presentation", "odp"),
+                (b"epub+zip", "epub"),
+            ] {
+                if memmem::find(&head, kind).is_some() {
+                    return ext;
+                }
+            }
+        }
+        // Others are known by the list of files at the end.
+        let n = len.min(4 * MB);
+        let list = src.read_vec(off + len - n, n as usize).unwrap_or_default();
+        for (name, ext) in [
+            (&b"word/document"[..], "docx"),
+            (b"xl/workbook", "xlsx"),
+            (b"ppt/presentation", "pptx"),
+            (b"AndroidManifest.xml", "apk"),
+            (b"META-INF/MANIFEST.MF", "jar"),
+        ] {
+            if memmem::find(&list, name).is_some() {
+                return ext;
+            }
+        }
+        "zip"
+    }
 }
 
 // ---------------------------------------------------------------- PDF
@@ -454,6 +485,17 @@ impl Carver for Pe {
         }
         (end <= self.max_len() && off + end <= src.size()).then_some(end)
     }
+    fn ext_of(&self, src: &dyn BlockSource, off: u64, _: u64) -> &'static str {
+        let flags = src
+            .read_vec(off, 64)
+            .and_then(|d| src.read_vec(off + le32(&d, 60) as u64, 24))
+            .map_or(0, |nt| le16(&nt, 22));
+        if flags & 0x2000 != 0 {
+            "dll"
+        } else {
+            "exe"
+        }
+    }
 }
 
 // ---------------------------------------------------------------- MP4 / MOV / HEIC / 3GP
@@ -515,6 +557,17 @@ impl Carver for Mp4 {
         }
         (has_media && p > 8).then_some(p)
     }
+    fn ext_of(&self, src: &dyn BlockSource, off: u64, _: u64) -> &'static str {
+        match src.read_vec(off + 8, 4).unwrap_or_default().as_slice() {
+            b"qt  " => "mov",
+            b"heic" | b"heix" | b"mif1" | b"msf1" | b"heim" | b"heis" => "heic",
+            b"avif" => "avif",
+            b"crx " => "cr3",
+            b"M4A " | b"M4B " => "m4a",
+            b"3gp4" | b"3gp5" | b"3gp6" | b"3g2a" => "3gp",
+            _ => "mp4",
+        }
+    }
 }
 
 // ---------------------------------------------------------------- RIFF (WAV/AVI/WEBP)
@@ -542,6 +595,15 @@ impl Carver for Riff {
         }
         let len = le32(&h, 4) as u64 + 8;
         (len > 12 && off + len <= src.size()).then_some(len)
+    }
+    fn ext_of(&self, src: &dyn BlockSource, off: u64, _: u64) -> &'static str {
+        match src.read_vec(off + 8, 4).unwrap_or_default().as_slice() {
+            b"WAVE" => "wav",
+            b"AVI " => "avi",
+            b"WEBP" => "webp",
+            b"RMID" => "rmi",
+            _ => "ani",
+        }
     }
 }
 

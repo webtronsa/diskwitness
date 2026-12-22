@@ -160,6 +160,19 @@ jobs:
           tests/pdf-text.sh
       - run: tests/ai-helper.sh
 
+  carve:
+    name: deep scan round-trip (real files of every kind)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg imagemagick p7zip-full rar libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui sqlite3
+      - run: cargo build -p diskwitness
+      - run: tests/carve-roundtrip.sh
+
   refs:
     # Only Windows can make these.
     name: undelete round-trip (ReFS, ${{ matrix.os }})

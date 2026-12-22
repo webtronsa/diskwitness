@@ -259,7 +259,7 @@ PAGES.home = {
     root.innerHTML = `
       <div class="hero">
         <div><h2>What happened to your data?</h2><p>Stop using the affected drive now: every new file can overwrite what you want back. Save recovered files to a different drive.</p></div>
-        <div class="hero-stats"><div class="hero-stat"><b>${S.carvers.length || 11}</b><span>file families</span></div><div class="hero-stat"><b>100%</b><span>read-only</span></div><div class="hero-stat"><b>Local</b><span>nothing uploaded</span></div></div>
+        <div class="hero-stats"><div class="hero-stat"><b>${S.carvers.length || 25}</b><span>file families</span></div><div class="hero-stat"><b>100%</b><span>read-only</span></div><div class="hero-stat"><b>Local</b><span>nothing uploaded</span></div></div>
       </div>
       <div class="grid-3" style="margin-top:20px">
         ${sc.map(([id, i, c, t, d]) => `<button class="scenario" data-go="${id}"><div class="tile ${c}">${ico(i)}</div><h3>${t}</h3><p>${d}</p>${ico("chev", "ico go")}</button>`).join("")}
@@ -533,12 +533,12 @@ PAGES.carve = {
   render(root) {
     const out = folderField("Save recovered files to", "Choose a folder on a different drive");
     const groups = [
-      ["Photos", ["jpg", "png", "gif", "bmp"]],
-      ["Documents", ["zip", "pdf", "sqlite"]],
-      ["Video & audio", ["mp4", "riff"]],
-      ["Other", ["7z", "exe"]],
+      ["Photos", ["jpg", "png", "tif", "raf", "psd", "gif", "bmp"]],
+      ["Documents", ["zip", "ole", "pdf", "rtf", "pst", "vcf"]],
+      ["Video & audio", ["mp4", "mp3", "riff", "mkv", "wmv", "ogg"]],
+      ["Other", ["rar", "7z", "sqlite", "exe", "evtx", "hive"]],
     ];
-    const label = { jpg: "JPEG", png: "PNG", gif: "GIF", bmp: "BMP", zip: "Office / ZIP", pdf: "PDF", sqlite: "SQLite", mp4: "MP4 / MOV / HEIC", riff: "WAV / AVI / WEBP", "7z": "7-Zip", exe: "EXE / DLL" };
+    const label = { jpg: "JPEG", png: "PNG", gif: "GIF", bmp: "BMP", zip: "Office / ZIP", pdf: "PDF", sqlite: "SQLite", mp4: "MP4 / MOV / HEIC", riff: "WAV / AVI / WEBP", "7z": "7-Zip", exe: "EXE / DLL", tif: "Camera RAW / TIFF", raf: "Fujifilm RAW", psd: "Photoshop", ole: "Office 97-2003 / MSG", rtf: "Rich text", pst: "Outlook mailbox", vcf: "Contacts / calendar", mp3: "MP3", mkv: "MKV / WebM", wmv: "Windows Media", ogg: "OGG", rar: "RAR", evtx: "Event logs", hive: "Registry" };
     const on = new Set(Object.keys(label));
     root.innerHTML = `
       <div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Where were the files?</div><p class="card-sub">Choose the drive, partition or disk image to scan.</p><div data-src></div></div>
@@ -597,7 +597,12 @@ function resultsTable(container, outDir) {
   $("[data-open]", el).onclick = () => call("open_path", { path: outDir });
   const rows = [], counts = {};
   let filter = "all";
-  const color = { jpg: "blue", png: "blue", gif: "blue", bmp: "blue", zip: "violet", pdf: "red", sqlite: "amber", mp4: "green", riff: "green", "7z": "violet", exe: "" };
+  const color = {};
+  for (const [c, exts] of [
+    ["blue", "jpg png gif bmp tif cr2 cr3 nef arw dng orf rw2 pef raf psd psb heic avif webp docx doc odt rtf"],
+    ["green", "mp4 mov m4a 3gp mkv webm wmv wma avi wav mp3 ogg opus ogv xlsx xls ods"],
+    ["red", "pdf"], ["amber", "sqlite pst ost msg pptx ppt odp vcf ics"], ["violet", "zip rar 7z jar apk epub"],
+  ]) for (const e of exts.split(" ")) color[e] = c;
   const rowHtml = (f) => `<tr><td><span class="pill ${color[f.ext] || ""}">${esc(f.ext.toUpperCase())}</span></td><td><span class="primary-cell">${esc(f.name)}</span><div class="muted small">${esc(f.format)}</div></td><td class="num">${bytes(f.len)}</td><td class="num mono">${hex(f.offset)}</td><td class="mono muted ellipsis" style="max-width:220px" title="${f.sha256}">${f.sha256.slice(0, 16)}…</td></tr>`;
   const body = $("[data-body]", el);
   const renderFilter = () => {
@@ -1457,7 +1462,7 @@ async function mockInvoke(cmd) {
   await new Promise((r) => setTimeout(r, 250));
   const M = {
     system_info: { is_admin: false, os: "windows", version: "0.5.0" },
-    list_carvers: new Array(11).fill(0),
+    list_carvers: new Array(25).fill(0),
     find_partitions: [
       { offset: 1048576, len: 104857600, fs: "FAT32", label: "SYSTEM", status: "in_table", conflict: false, restorable: false, note: "" },
       { offset: 122683392, len: 499900000256, fs: "NTFS", label: "", status: "lost", conflict: false, restorable: true, note: "" },
