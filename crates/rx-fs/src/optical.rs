@@ -192,7 +192,7 @@ fn session(src: &dyn BlockSource, at: u64) -> Option<(Tree, Option<Tree>, String
     let mut long = None;
     let mut label = String::new();
     for n in at..at + 32 {
-        let b = src.read_vec(n * SECTOR, SECTOR as usize).ok()?;
+        let b = src.read_full(n * SECTOR, SECTOR as usize).ok()?;
         if b.len() < SECTOR as usize || &b[1..6] != b"CD001" || b[0] == 255 {
             break;
         }
@@ -486,7 +486,7 @@ impl<'a> Udf<'a> {
         let mut areas: Vec<(u16, u64, u64, u32, u32)> = Vec::new();
         let mut set = None;
         for n in at..at + (len / block).min(256) {
-            let b = src.read_vec(n * block, block as usize).ok()?;
+            let b = src.read_full(n * block, block as usize).ok()?;
             if tagged(&b, 5) && b.len() >= 512 {
                 areas.push((
                     le16(&b, 22),
@@ -559,7 +559,7 @@ impl<'a> Udf<'a> {
         // The file, then its mirror.
         [40, 44].into_iter().find_map(|o| {
             let at = (p.start + le32(m, o) as u64) * self.block;
-            let b = self.src.read_vec(at, self.block as usize).ok()?;
+            let b = self.src.read_full(at, self.block as usize).ok()?;
             let place = |_, pos: u32| Some((p.start + pos as u64) * self.block);
             let n = self.node(&b, &place)?;
             let runs: Vec<_> = n
@@ -799,7 +799,7 @@ impl<'a> Udf<'a> {
             if r.sparse {
                 out.resize(out.len() + r.len as usize, 0);
             } else {
-                out.extend(self.src.read_vec(r.offset, r.len as usize).ok()?);
+                out.extend(self.src.read_full(r.offset, r.len as usize).ok()?);
             }
         }
         out.truncate(n.size as usize);

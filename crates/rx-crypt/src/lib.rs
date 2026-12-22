@@ -31,7 +31,7 @@ pub struct Locked {
 
 fn areas(src: &FileSource) -> Vec<(u64, u64)> {
     let is = |o: u64| {
-        src.read_vec(o, 512)
+        src.read_full(o, 512)
             .is_ok_and(|h| bitlocker::detect(&h) || luks::detect(&h))
     };
     if is(0) {
@@ -57,7 +57,7 @@ pub fn find(path: &Path) -> Result<Vec<Locked>> {
                 start: offset,
                 len: length,
             };
-            let linux = vol.read_vec(0, 512).is_ok_and(|h| luks::detect(&h));
+            let linux = vol.read_full(0, 512).is_ok_and(|h| luks::detect(&h));
             let mut l = Locked {
                 kind: if linux { "LUKS" } else { "BitLocker" },
                 offset,
@@ -106,7 +106,7 @@ pub fn unlock(path: &Path, secret: Option<&Secret>) -> Result<Vec<(u64, Result<(
                 len,
             };
             let open = || -> Result<Arc<dyn Decrypt>> {
-                if vol.read_vec(0, 512).is_ok_and(|h| luks::detect(&h)) {
+                if vol.read_full(0, 512).is_ok_and(|h| luks::detect(&h)) {
                     return Ok(Arc::new(luks::Volume::open(&vol)?.unlock(&vol, secret)?));
                 }
                 Ok(Arc::new(bitlocker::Volume::open(&vol)?.unlock(secret)?))

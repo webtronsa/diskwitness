@@ -118,9 +118,12 @@ fn settings(src: &dyn BlockSource, at: u64) -> Option<(String, String)> {
     }
     // The space is used in turn, so the text may go on at its start.
     let first = len.min(size - from);
-    let mut t = src.read_vec(at + area + from, first as usize).ok()?;
+    let mut t = src.read_full(at + area + from, first as usize).ok()?;
     if first < len {
-        t.extend(src.read_vec(at + area + 512, (len - first) as usize).ok()?);
+        t.extend(
+            src.read_full(at + area + 512, (len - first) as usize)
+                .ok()?,
+        );
     }
     Some((String::from_utf8_lossy(&t).into_owned(), id))
 }

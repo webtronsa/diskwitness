@@ -26,7 +26,7 @@ fn be64(b: &[u8], o: usize) -> u64 {
 }
 
 pub fn detect(src: &dyn BlockSource) -> bool {
-    src.read_vec(1024, 512).is_ok_and(|h| {
+    src.read_full(1024, 512).is_ok_and(|h| {
         (h[0..4] == *b"H+\0\x04" || h[0..4] == *b"HX\0\x05")
             && (512..=1 << 20).contains(&be32(&h, 40))
             && be32(&h, 40).is_power_of_two()
@@ -102,7 +102,7 @@ impl Vol<'_> {
                 let take = (base + rl - pos).min((len - out.len()) as u64) as usize;
                 out.extend(
                     self.src
-                        .read_vec(s as u64 * self.bs + (pos - base), take)
+                        .read_full(s as u64 * self.bs + (pos - base), take)
                         .ok()?,
                 );
             }
@@ -243,7 +243,7 @@ pub fn scan(
     opts: &Options,
     progress: Progress,
 ) -> Result<(String, Vec<Entry>)> {
-    let h = src.read_vec(1024, 512)?;
+    let h = src.read_full(1024, 512)?;
     let fs_name = match &h[0..2] {
         b"H+" => "HFS+",
         b"HX" => "HFSX",
@@ -356,15 +356,15 @@ pub fn scan(
     // ---- journal: node images at any sector boundary
     let jib = be32(&h, 12);
     if be32(&h, 4) & 0x2000 != 0 && jib != 0 {
-        if let Ok(j) = src.read_vec(jib as u64 * vol.bs, 52) {
+        if let Ok(j) = src.read_full(jib as u64 * vol.bs, 52) {
             let (joff, jsize) = (be64(&j, 36), be64(&j, 44));
-            if be32(&j, 0) & 1 != 0 && joff + jsize <= src.size() {
+            if be32(&j, 0) & 1 != 0 && joff.checked_add(jsize).is_some_and(|e| e <= src.size()) {
                 const CHUNK: u64 = 4 << 20;
                 let mut at = 0;
                 while at < jsize && !opts.cancelled() {
                     progress("hfs+ journal", at, jsize);
                     let len = (CHUNK + MAX_NODE as u64).min(jsize - at) as usize;
-                    if let Ok(b) = src.read_vec(joff + at, len) {
+                    if let Ok(b) = src.read_full(joff + at, len) {
                         for o in (0..len.min(CHUNK as usize)).step_by(512) {
                             if o + 14 > b.len() || b[o + 8] != 0xFF || b[o + 9] != 1 {
                                 continue;

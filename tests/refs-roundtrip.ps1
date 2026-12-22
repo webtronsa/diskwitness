@@ -32,7 +32,9 @@ foreach ($case in @(@{ name = '4K'; cluster = 4096; sums = $false }, @{ name = '
   $gone = @{}; $stay = @{}
   Get-ChildItem R:\ -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring(3); $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
-    if ($rel -match '^(tiny|Photos|Docs\\Reports|Many\\.*5\.txt)') { $gone[$rel] = $h } else { $stay[$rel] = $h }
+    if ($rel -match '^(tiny|Photos|Docs\\Reports|Many\\.*5\.txt)') {
+      $gone[$rel] = $h; New-Item -ItemType Directory -Force (Split-Path "$work\orig\$rel") | Out-Null; Copy-Item -LiteralPath $_.FullName "$work\orig\$rel"
+    } else { $stay[$rel] = $h }
   }
   Remove-Item R:\tiny.txt; Remove-Item 'R:\Many\*5.txt'
   cmd /c rd /s /q R:\Photos; cmd /c rd /s /q R:\Docs\Reports
@@ -43,18 +45,22 @@ foreach ($case in @(@{ name = '4K'; cluster = 4096; sums = $false }, @{ name = '
   & $bin undelete $v --out "$work\out" 2>"$work\err.txt" | Select-Object -Last 4
   if ($LASTEXITCODE) { Get-Content "$work\err.txt" }
   $bad = @($gone.Keys | Where-Object { -not (Test-Path -LiteralPath "$work\out\$_") -or (Get-FileHash -LiteralPath "$work\out\$_").Hash -ne $gone[$_] })
-  Test-That "${n}: all $($gone.Count) deleted files recovered intact" ($bad.Count -eq 0 -and $gone.Count -gt 30)
-  foreach ($f in $bad | Select-Object -First 4) {
+  # Windows sometimes reuses the space of a deleted file at once. Such a file
+  # is excused only when the volume itself no longer holds it, and at most two.
+  $excused = 0
+  foreach ($f in $bad) {
     $o = Get-Item -LiteralPath "$work\out\$f" -ErrorAction SilentlyContinue
     if ($o) { "  ${f}: came back with $($o.Length) bytes and other contents" } else { "  ${f}: not listed" }
-    python tests\refs-missing.py $v (Split-Path $f -Leaf)
+    python tests\refs-missing.py $v "$work\orig\$f" $(if ($o) { $o.FullName } else { '-' })
+    if ($LASTEXITCODE -eq 3) { "  ${f}: overwritten by Windows"; $excused++ }
   }
+  Test-That "${n}: all $($gone.Count) deleted files recovered intact, except $excused overwritten" ($bad.Count -eq $excused -and $excused -le 2 -and $gone.Count -gt 30)
   $extra = @(Get-ChildItem "$work\out" -Recurse -File | ForEach-Object { $_.FullName.Substring("$work\out\".Length) } | Where-Object { -not $gone.ContainsKey($_) -and $_ -notmatch 'diskwitness-report|System Volume|\$Orphan' })
   Test-That "${n}: live and renamed files not listed" ($extra.Count -eq 0); $extra | Select-Object -First 8
   & $bin undelete $v --all --out "$work\all" 2>"$work\err.txt" | Out-Null
   $bad = @($stay.Keys | Where-Object { -not (Test-Path -LiteralPath "$work\all\$_") -or (Get-FileHash -LiteralPath "$work\all\$_").Hash -ne $stay[$_] })
   Test-That "${n}: all $($stay.Count) live files read back" ($bad.Count -eq 0 -and $stay.Count -gt 250); $bad | Select-Object -First 8
   Test-That "${n}: volume unchanged" ((Get-FileHash $v).Hash -eq $before)
-  Remove-Item $v, "$work\out", "$work\all" -Recurse -Force
+  Remove-Item $v, "$work\out", "$work\all", "$work\orig" -Recurse -Force
 }
 exit $script:fail

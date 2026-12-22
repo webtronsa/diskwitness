@@ -39,7 +39,11 @@ head -c 8192 /dev/urandom >> disk.img
 for f in in/*; do
   s=$(sha256sum < "$f" | cut -d' ' -f1); e=${f##*.}
   hit=$(grep "^$s" found | head -1 | sed 's/.*\.//' || true)
-  if [ "$hit" = "$e" ]; then ok "$(basename "$f")"; elif [ -n "$hit" ]; then bad "$(basename "$f"): found as .$hit"; else bad "$(basename "$f"): not found whole ($(stat -c %s "$f") bytes)"; fi
+  if [ "$hit" = "$e" ]; then ok "$(basename "$f")"; elif [ -n "$hit" ]; then bad "$(basename "$f"): found as .$hit"; else bad "$(basename "$f"): not found whole ($(stat -c %s "$f") bytes)"
+    # What came back instead, and what the file says about itself.
+    ls -l out | grep "\.$e" || true; head -c 80 "$f" | xxd
+    if [ "$e" = vmdk ]; then qemu-img info "$f" | head -12; tail -c 1100 "$f" | xxd | tail -34; fi
+  fi
 done
 echo "$(ls in | wc -l) files, $(wc -l < found) found"
 [ "$(ls in | wc -l)" -ge 42 ] || bad "too few kinds made"

@@ -31,7 +31,7 @@ fn be32(b: &[u8], o: usize) -> u32 {
 
 /// Does this volume have an ext2/3/4 superblock?
 pub fn detect(src: &dyn BlockSource) -> bool {
-    src.read_vec(1024, 1024).is_ok_and(|s| {
+    src.read_full(1024, 1024).is_ok_and(|s| {
         le16(&s, 56) == 0xEF53 && le32(&s, 24) <= 6 && le32(&s, 40) != 0 && le32(&s, 32) != 0
     })
 }
@@ -130,7 +130,7 @@ impl Ext<'_> {
         if n == 0 || n >= self.blocks {
             return None;
         }
-        self.src.read_vec(n * self.bs, self.bs as usize).ok()
+        self.src.read_full(n * self.bs, self.bs as usize).ok()
     }
 
     fn copy(&self, c: &JCopy) -> Option<Vec<u8>> {
@@ -554,7 +554,7 @@ fn folder_path(names: &Names, mut dir: u32, seq: u32) -> String {
 // --------------------------------------------------------------------- scan
 
 fn open(src: &dyn BlockSource) -> Result<(Ext<'_>, Vec<u8>)> {
-    let sb = src.read_vec(1024, 1024)?;
+    let sb = src.read_full(1024, 1024)?;
     if le16(&sb, 56) != 0xEF53 {
         bail!("not an ext2/3/4 superblock");
     }
@@ -604,7 +604,7 @@ fn open(src: &dyn BlockSource) -> Result<(Ext<'_>, Vec<u8>)> {
             first_block + 1 + k
         };
         if cached.0 != at {
-            cached = (at, src.read_vec(at * bs, bs as usize)?);
+            cached = (at, src.read_full(at * bs, bs as usize)?);
         }
         let d = &cached.1[(g % per) as usize * desc..][..desc];
         let hi = |o: usize| {

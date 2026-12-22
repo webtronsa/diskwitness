@@ -65,7 +65,7 @@ struct Vol<'a> {
 }
 
 fn open(src: &dyn BlockSource) -> Option<Vol<'_>> {
-    let s = src.read_vec(0, 512).ok()?;
+    let s = src.read_full(0, 512).ok()?;
     if !s.starts_with(b"XFSB") {
         return None;
     }
@@ -194,7 +194,7 @@ impl Vol<'_> {
     }
 
     fn read(&self, block: u64, len: usize) -> Option<Vec<u8>> {
-        self.src.read_vec(block.checked_mul(self.bs)?, len).ok()
+        self.src.read_full(block.checked_mul(self.bs)?, len).ok()
     }
 
     fn inode_at(&self, ino: u64) -> Option<u64> {
@@ -688,7 +688,7 @@ impl Vol<'_> {
             while len > 0 {
                 at %= size;
                 let n = (len as u64).min(size - at) as usize;
-                v.extend(self.src.read_vec(start + at, n).ok()?);
+                v.extend(self.src.read_full(start + at, n).ok()?);
                 at += n as u64;
                 len -= n;
             }
@@ -738,7 +738,7 @@ impl Vol<'_> {
             .last()
             .and_then(|r| {
                 let start = self.linear(self.log.0)? * self.bs;
-                self.src.read_vec(start + r.1, 512).ok()
+                self.src.read_full(start + r.1, 512).ok()
             })
             .map_or(u64::MAX, |h| be64(&h, 24));
         let mut begun: HashMap<u32, u64> = HashMap::new();
@@ -1021,7 +1021,7 @@ pub fn scan(
     let mut free = Vec::new();
     let mut live: HashMap<u64, (u32, bool)> = HashMap::new();
     let mut live_files: Vec<(u64, Core, Fork)> = Vec::new();
-    let sector = be16(&src.read_vec(0, 512)?, 102).max(512) as u64;
+    let sector = be16(&src.read_full(0, 512)?, 102).max(512) as u64;
     let mut read_any = false;
     for ag in 0..vol.agcount {
         if opts.cancelled() {
@@ -1029,7 +1029,7 @@ pub fn scan(
         }
         progress("xfs inodes", ag, vol.agcount);
         let base = ag * vol.agblocks;
-        let at = |n: u64| src.read_vec(base * vol.bs + n * sector, 512).ok();
+        let at = |n: u64| src.read_full(base * vol.bs + n * sector, 512).ok();
         if let Some(f) = at(1).filter(|f| f.starts_with(b"XAGF")) {
             vol.leaves(ag, be32(&f, 16), be32(&f, 28), (8, 8), &mut |b| {
                 for r in b.as_chunks::<8>().0 {
@@ -1057,7 +1057,7 @@ pub fn scan(
             let whole = vol
                 .inode_at(first)
                 .filter(|_| holes == 0)
-                .and_then(|p| src.read_vec(p, 64 * vol.inode).ok());
+                .and_then(|p| src.read_full(p, 64 * vol.inode).ok());
             for k in 0..64u64 {
                 if holes >> (k / 4) & 1 != 0 {
                     continue;
@@ -1065,7 +1065,7 @@ pub fn scan(
                 let ino = first + k;
                 let b = match &whole {
                     Some(w) => w[k as usize * vol.inode..][..vol.inode].to_vec(),
-                    None => match vol.inode_at(ino).map(|p| src.read_vec(p, vol.inode)) {
+                    None => match vol.inode_at(ino).map(|p| src.read_full(p, vol.inode)) {
                         Some(Ok(b)) => b,
                         _ => continue,
                     },
@@ -1185,7 +1185,7 @@ pub fn scan(
         let disk = (!live.contains_key(&ino))
             .then(|| vol.inode_at(ino))
             .flatten()
-            .and_then(|p| src.read_vec(p, vol.inode).ok())
+            .and_then(|p| src.read_full(p, vol.inode).ok())
             .and_then(|b| Some((core(&b, false)?, vol.disk_fork(&b))))
             .filter(|(c, _)| c.gen == gen && c.mode & 0xF000 == FILE && c.size > 0);
         let known = s.core.clone().or(disk.as_ref().map(|d| d.0.clone()));

@@ -178,7 +178,7 @@ fn guid(b: &[u8]) -> String {
 
 impl Volume {
     pub fn open(vol: &dyn BlockSource) -> Result<Self> {
-        let head = vol.read_vec(0, 512)?;
+        let head = vol.read_full(0, 512)?;
         let sector = u16_at(&head, 11) as u64;
         if !matches!(sector, 512 | 1024 | 2048 | 4096) {
             bail!("unsupported sector size {sector}");

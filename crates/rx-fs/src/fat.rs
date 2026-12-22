@@ -149,7 +149,7 @@ pub fn scan(
     opts: &Options,
     progress: Progress,
 ) -> Result<(String, Vec<Entry>)> {
-    let b = src.read_vec(0, 512)?;
+    let b = src.read_full(0, 512)?;
     let bps = le16(&b, 11) as u64;
     let spc = b[13] as u64;
     let reserved = le16(&b, 14) as u64;

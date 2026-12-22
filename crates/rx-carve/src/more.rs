@@ -703,7 +703,7 @@ impl Matroska {
         (v != (1u64 << (7 * n)) - 1).then_some((n as u64, v))
     }
     fn find(src: &dyn BlockSource, off: u64) -> Option<u64> {
-        let b = src.read_vec(off, 16).ok()?;
+        let b = src.read_full(off, 16).ok()?;
         let (n, v) = Self::size(&b[4..])?;
         let mut p = 4 + n + v;
         if v > 4096 {
@@ -711,7 +711,7 @@ impl Matroska {
         }
         // Filler may come before the body.
         for _ in 0..4 {
-            let b = src.read_vec(off + p, 16).ok()?;
+            let b = src.read_full(off + p, 16).ok()?;
             if b.starts_with(&[0x18, 0x53, 0x80, 0x67]) {
                 let (n, v) = Self::size(&b[4..])?;
                 return p.checked_add(4 + n + v);

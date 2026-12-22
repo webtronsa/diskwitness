@@ -7,7 +7,7 @@ head -c 3000 /dev/urandom > src/Docs/deep/a.bin; echo hello > src/hello.txt; hea
 fill() { sudo cp -r src/. mnt/; for i in $(seq 1 25); do echo "text $i" | sudo tee "mnt/Docs/gone $i.txt" >/dev/null; done; sync; sudo sh -c 'rm mnt/Docs/gone*1*.txt mnt/hello.txt'; sudo umount mnt; }
 vol() { truncate -s "$2" "$O/volumes/$1.img"; if ! "${@:3}" "$O/volumes/$1.img" >log 2>&1; then echo "SKIP $1:"; cat log; rm "$O/volumes/$1.img"; fi; }
 vol ntfs 4M mkntfs -F -Q; sudo mount -t ntfs-3g -o loop "$O/volumes/ntfs.img" mnt && fill
-vol fat16 5M mkfs.vfat -F 16; sudo mount -o loop "$O/volumes/fat16.img" mnt && fill
+vol fat16 5M mkfs.vfat -F 16 -s 1; sudo mount -o loop "$O/volumes/fat16.img" mnt && fill
 vol fat12 1M mkfs.vfat -F 12; sudo mount -o loop "$O/volumes/fat12.img" mnt && fill
 vol exfat 4M mkfs.exfat; if sudo mount -t exfat -o loop "$O/volumes/exfat.img" mnt; then fill; fi
 vol ext4 4M mkfs.ext4 -q -F -O ^metadata_csum; sudo mount -o loop "$O/volumes/ext4.img" mnt && fill

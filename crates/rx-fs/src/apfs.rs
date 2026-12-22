@@ -28,7 +28,7 @@ const UF_COMPRESSED: u32 = 0x20;
 const UNCLAIMED: usize = usize::MAX;
 
 pub fn detect(src: &dyn BlockSource) -> bool {
-    src.read_vec(0, 4096)
+    src.read_full(0, 4096)
         .is_ok_and(|b| b[32..36] == *b"NXSB" && matches!(le32(&b, 36), 4096..=65536))
 }
 
@@ -69,7 +69,7 @@ impl Container<'_> {
         if n >= self.blocks {
             return None;
         }
-        self.src.read_vec(n * self.bs, self.bs as usize).ok()
+        self.src.read_full(n * self.bs, self.bs as usize).ok()
     }
     fn block(&self, n: u64) -> Option<Vec<u8>> {
         self.raw(n).filter(|b| checksum_ok(b))
@@ -354,7 +354,10 @@ impl Space {
         if size > 64 << 20 {
             return None;
         }
-        let sm = c.src.read_vec(paddr * c.bs, size.max(c.bs as usize)).ok()?;
+        let sm = c
+            .src
+            .read_full(paddr * c.bs, size.max(c.bs as usize))
+            .ok()?;
         let per_chunk = le32(&sm, 36) as u64;
         let (cibs, cabs) = (le32(&sm, 64) as usize, le32(&sm, 68) as usize);
         let list = le32(&sm, 80) as usize;
@@ -430,7 +433,7 @@ pub fn scan(
     opts: &Options,
     progress: Progress,
 ) -> Result<(String, Vec<Entry>)> {
-    let first = src.read_vec(0, 4096)?;
+    let first = src.read_full(0, 4096)?;
     let bs = le32(&first, 36) as u64;
     if first[32..36] != *b"NXSB" || !(4096..=65536).contains(&bs) || !bs.is_power_of_two() {
         bail!("not an APFS container");
@@ -441,7 +444,7 @@ pub fn scan(
         blocks: le64(&first, 40).min(src.size() / bs),
     };
     // Block 0 can lag behind: take the newest checkpoint.
-    let mut nx = src.read_vec(0, bs as usize)?;
+    let mut nx = src.read_full(0, bs as usize)?;
     let desc = (le32(&nx, 104) & 0x7FFF_FFFF).min(65536) as u64;
     let base = le64(&nx, 112);
     for b in (base..base.saturating_add(desc)).filter_map(|n| c.block(n)) {
@@ -532,7 +535,7 @@ pub fn scan(
         progress("apfs old records", n, c.blocks);
         let count = per.min(c.blocks - n);
         // A bad sector costs one block, not the whole chunk.
-        let chunk = src.read_vec(n * bs, (count * bs) as usize).ok();
+        let chunk = src.read_full(n * bs, (count * bs) as usize).ok();
         for i in 0..count {
             let single;
             let b: &[u8] = match &chunk {

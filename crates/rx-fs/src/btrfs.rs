@@ -33,7 +33,7 @@ fn le64(b: &[u8], o: usize) -> u64 {
 
 fn superblock(src: &dyn BlockSource) -> Option<Vec<u8>> {
     SUPERS.iter().find_map(|&at| {
-        let s = src.read_vec(at, 4096).ok()?;
+        let s = src.read_full(at, 4096).ok()?;
         let node = le32(&s, 148);
         (s.len() == 4096
             && s[64..72] == *b"_BHRfS_M"
@@ -111,7 +111,7 @@ impl Vol<'_> {
     fn block(&self, at: u64) -> Option<Vec<u8>> {
         let b = self
             .src
-            .read_vec(self.disk(at, self.node as u64)?, self.node)
+            .read_full(self.disk(at, self.node as u64)?, self.node)
             .ok()?;
         (self.valid(&b) && le64(&b, 48) == at).then_some(b)
     }

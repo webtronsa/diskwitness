@@ -250,7 +250,7 @@ impl Volume<'_> {
 /// their place calls for, how many hold something else, and the MFT's size.
 /// Used to judge whether a guessed RAID arrangement is right.
 pub(crate) fn mft_sample(src: &dyn BlockSource, samples: u64) -> Option<(u64, u64, u64)> {
-    let boot = src.read_vec(0, 512).ok()?;
+    let boot = src.read_full(0, 512).ok()?;
     let cluster = le16(&boot, 11) as u64 * (boot[13] as u64).max(1);
     let rs = boot[0x40] as i8;
     let rec_size = if rs > 0 {
@@ -262,7 +262,7 @@ pub(crate) fn mft_sample(src: &dyn BlockSource, samples: u64) -> Option<(u64, u6
         return None;
     }
     let at = le64(&boot, 0x30).checked_mul(cluster)?;
-    let mut r0 = src.read_vec(at, rec_size as usize).ok()?;
+    let mut r0 = src.read_full(at, rec_size as usize).ok()?;
     if !fixup(&mut r0) {
         return None;
     }
@@ -305,7 +305,7 @@ pub fn scan(
     opts: &Options,
     progress: Progress,
 ) -> Result<(String, Vec<Entry>)> {
-    let boot = src.read_vec(0, 512)?;
+    let boot = src.read_full(0, 512)?;
     if boot[3..11] != *b"NTFS    " {
         bail!("not an NTFS boot sector");
     }
@@ -330,7 +330,7 @@ pub fn scan(
 
     // $MFT's own record tells us where the rest of the MFT lives.
     let mut r0 = src
-        .read_vec(mft_lcn * cluster, rec_size as usize)
+        .read_full(mft_lcn * cluster, rec_size as usize)
         .context("reading $MFT record")?;
     if !fixup(&mut r0) {
         bail!("$MFT record 0 is damaged (try the $MFTMirr or a carving scan)");
@@ -348,7 +348,9 @@ pub fn scan(
             let len = r.len * cluster;
             if byte < len {
                 let lcn = r.lcn?;
-                let mut b = src.read_vec(lcn * cluster + byte, rec_size as usize).ok()?;
+                let mut b = src
+                    .read_full(lcn * cluster + byte, rec_size as usize)
+                    .ok()?;
                 return fixup(&mut b).then_some(b);
             }
             byte -= len;

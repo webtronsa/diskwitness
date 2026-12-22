@@ -140,7 +140,7 @@ impl Vol<'_> {
             }
             let at = if direct { a } else { self.block(a)? };
             let at = at.checked_mul(self.cluster)?;
-            out.extend(self.src.read_vec(at, self.cluster as usize).ok()?);
+            out.extend(self.src.read_full(at, self.cluster as usize).ok()?);
         }
         out.starts_with(b"MSB+").then_some(out)
     }
@@ -361,7 +361,7 @@ fn path(live: &Dirs, old: &Dirs, mut dir: u64, name: &str) -> String {
 }
 
 fn open(src: &dyn BlockSource) -> Result<(Vol<'_>, Vec<Place>)> {
-    let b = src.read_vec(0, 512)?;
+    let b = src.read_full(0, 512)?;
     let (major, minor) = (b[40], b[41]);
     if major != 3 {
         bail!("ReFS version {major}.{minor} is not supported, only version 3 (Windows Server 2016, Windows 10 and later)");
@@ -388,7 +388,7 @@ fn open(src: &dyn BlockSource) -> Result<(Vol<'_>, Vec<Place>)> {
     let mut checkpoints = Vec::new();
     for at in [30, last.saturating_sub(3), last.saturating_sub(2)] {
         let s = src
-            .read_vec(at * cluster, cluster as usize)
+            .read_full(at * cluster, cluster as usize)
             .unwrap_or_default();
         if !s.starts_with(b"SUPB") {
             continue;
@@ -398,7 +398,7 @@ fn open(src: &dyn BlockSource) -> Result<(Vol<'_>, Vec<Place>)> {
             let Some(at) = u64_(&s, list + i * 8).checked_mul(cluster) else {
                 continue;
             };
-            let c = src.read_vec(at, cluster as usize).unwrap_or_default();
+            let c = src.read_full(at, cluster as usize).unwrap_or_default();
             if c.starts_with(b"CHKP") {
                 checkpoints.push((u64_(&c, 16), c));
             }
@@ -531,6 +531,9 @@ pub fn scan(
             };
             for o in (0..b.len().min(CHUNK as usize)).step_by(vol.cluster as usize) {
                 let p = &b[o..(o + page).min(b.len())];
+                if p.len() < 0x58 {
+                    break;
+                }
                 let (clock, dir) = (u64_(p, 16), u64_(p, 0x48));
                 if !p.starts_with(b"MSB+") || dir < ROOT {
                     continue;

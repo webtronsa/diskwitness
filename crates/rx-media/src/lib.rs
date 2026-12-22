@@ -51,6 +51,17 @@ pub trait BlockSource: Send + Sync {
         self.read_at(offset, &mut v)?;
         Ok(v)
     }
+
+    /// Like `read_vec`, but an error if the source ends before `len` bytes.
+    /// For structures of a known size, so that code may index into them.
+    fn read_full(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        let v = self.read_vec(offset, len)?;
+        anyhow::ensure!(
+            v.len() == len,
+            "the source ends inside {len} bytes at {offset}"
+        );
+        Ok(v)
+    }
 }
 
 /// A file or raw device opened strictly read-only.
@@ -373,5 +384,7 @@ mod tests {
         };
         assert_eq!(s.read_vec(0, 3).unwrap(), vec![10, 11, 12]);
         assert!(s.read_vec(18, 5).unwrap().len() == 2);
+        assert!(s.read_full(18, 5).is_err());
+        assert_eq!(s.read_full(18, 2).unwrap().len(), 2);
     }
 }

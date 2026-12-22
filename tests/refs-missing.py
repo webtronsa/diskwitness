@@ -1,15 +1,24 @@
 """Why was a deleted file not found? Lists what is left of its record.
 
-usage: refs-missing.py <volume.vhdx> <name>...
-Prints one line per copy of the record. Exit code 3: no record of at least one
-of the files is left anywhere, so nothing could have found it."""
+usage: refs-missing.py <volume.vhdx> <original file> <what came back or ->
+Prints one line per copy of the record. Exit code 3: the record or part of the
+contents is no longer anywhere on the volume, so nothing could recover it."""
 import mmap, struct, sys
 
 f = open(sys.argv[1], "rb")
 m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
 u = lambda f, o: struct.unpack_from("<" + f, m, o)[0]
 lost = False
-for name in sys.argv[2:]:
+orig = open(sys.argv[2], "rb").read()
+name = sys.argv[2].replace("\\", "/").split("/")[-1]
+pieces = [orig[i:i + 4096] for i in range(0, len(orig), 4096)]
+left = [m.find(p) for p in pieces]
+print(f"  contents: {sum(a >= 0 for a in left)} of {len(left)} pieces still on the volume, first at {left[0]:#x}")
+lost |= min(left) < 0
+if sys.argv[3] != "-":
+    back = open(sys.argv[3], "rb").read()
+    print(f"  came back: {back[:48].hex()}, on the volume at {m.find(back[:4096]):#x}")
+for name in [name]:
     key, at, whole = b"\x30\0\1\0" + name.encode("utf-16le"), -1, 0
     n = 0
     while n < 40 and (at := m.find(key, at + 1)) >= 0:
