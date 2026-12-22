@@ -97,13 +97,15 @@ fn group(w: &mut std::vec::IntoIter<String>, depth: u32) -> Option<Node> {
 fn settings(src: &dyn BlockSource, at: u64) -> Option<(String, String)> {
     let b = src.read_vec(at, 2048).ok()?;
     let label = b
-        .chunks_exact(512)
+        .as_chunks::<512>()
+        .0
+        .iter()
         .position(|s| s.starts_with(b"LABELONE") && &s[24..32] == b"LVM2 001")?
         * 512;
     let head = b.get(label + le32(&b, label + 20) as usize..)?;
     let id = String::from_utf8_lossy(head.get(..32)?).into_owned();
     // Two lists of places, each ended by an empty one: data, then settings.
-    let mut places = head.get(40..)?.chunks_exact(16);
+    let mut places = head.get(40..)?.as_chunks::<16>().0.iter();
     places.find(|p| le64(p, 0) == 0)?;
     let area = places.next().map(|p| le64(p, 0)).filter(|&o| o > 0)?;
     let h = src.read_vec(at + area, 512).ok()?;

@@ -416,7 +416,7 @@ impl Volume {
         let mut b = vol.read_vec(s.at, len.next_multiple_of(512))?;
         ensure!(b.len() >= len, "damaged LUKS key slot");
         let mode = Mode::new(&s.cipher, &key)?;
-        for (i, sec) in b.chunks_exact_mut(512).enumerate() {
+        for (i, sec) in b.as_chunks_mut::<512>().0.iter_mut().enumerate() {
             mode.decrypt(i as u64, sec);
         }
         let master = merge(&b[..len], self.key_len, s.split);
