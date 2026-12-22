@@ -1,6 +1,6 @@
 //! Filesystem-level recovery of deleted files: names, folders, timestamps
-//! and the exact clusters a file used, read from NTFS, FAT12/16/32 and exFAT
-//! metadata. Read-only: everything here takes a [`BlockSource`].
+//! and the exact clusters a file used, read from NTFS, FAT12/16/32, exFAT,
+//! ext2/3/4, HFS+ and APFS metadata. Read-only: everything here takes a [`BlockSource`].
 //!
 //! Each engine reports how much of a deleted file's space is still
 //! unallocated ([`Entry::intact_percent`]). Unallocated is not proof the data
@@ -135,6 +135,8 @@ pub struct ScanResult {
 enum Volume {
     Boot(FsKind),
     Ext,
+    HfsPlus,
+    Apfs,
 }
 
 impl Volume {
@@ -142,13 +144,21 @@ impl Volume {
         if let Some(i) = vol.read_vec(0, 512).ok().as_deref().and_then(identify) {
             return Some(Volume::Boot(i.kind));
         }
-        crate::ext4::detect(vol).then_some(Volume::Ext)
+        if crate::apfs::detect(vol) {
+            Some(Volume::Apfs)
+        } else if crate::hfsplus::detect(vol) {
+            Some(Volume::HfsPlus)
+        } else {
+            crate::ext4::detect(vol).then_some(Volume::Ext)
+        }
     }
 
     fn name(&self) -> String {
         match self {
             Volume::Boot(k) => format!("{k:?}").to_uppercase(),
             Volume::Ext => "EXT4".into(),
+            Volume::HfsPlus => "HFS+".into(),
+            Volume::Apfs => "APFS".into(),
         }
     }
 }
@@ -166,6 +176,8 @@ fn scan_volume(
         }
         Volume::Boot(FsKind::ExFat) => crate::exfat::scan(vol, opts, progress),
         Volume::Ext => crate::ext4::scan(vol, opts, progress),
+        Volume::HfsPlus => crate::hfsplus::scan(vol, opts, progress),
+        Volume::Apfs => crate::apfs::scan(vol, opts, progress),
     }
 }
 

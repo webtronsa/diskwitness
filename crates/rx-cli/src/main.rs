@@ -53,7 +53,7 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Recover deleted files from NTFS, FAT12/16/32 or exFAT, keeping names and folders
+    /// Recover deleted files with names and folders: NTFS, FAT, exFAT, ext2/3/4, HFS+, APFS
     Undelete {
         /// Volume (\\.\C:, /dev/sdb1), whole disk or image
         source: PathBuf,
@@ -798,7 +798,7 @@ fn undelete(
     });
     eprintln!();
     if result.volumes.is_empty() {
-        bail!("no NTFS, FAT or exFAT filesystem found (try `carve` for a signature scan)");
+        bail!("no supported filesystem found: NTFS, FAT, exFAT, ext2/3/4, HFS+ or APFS (try `carve` for a signature scan)");
     }
     for v in &result.volumes {
         match &v.error {

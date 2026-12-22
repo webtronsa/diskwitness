@@ -46,7 +46,7 @@ jobs:
 
   filesystems:
     # Phase 1: deleted-file recovery on real NTFS, FAT32 and exFAT images.
-    name: undelete round-trip (NTFS, FAT32, exFAT)
+    name: undelete round-trip (NTFS, FAT32, exFAT, ext4, ext3)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,6 +67,17 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y jq ntfs-3g dosfstools exfatprogs
       - run: cargo build -p diskwitness
       - run: tests/repair-roundtrip.sh
+
+  mac-filesystems:
+    # Phase 2: deleted-file recovery on real HFS+ and APFS volumes.
+    name: Mac undelete round-trip (HFS+, APFS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p diskwitness
+      - run: tests/mac-roundtrip.sh
 
   read-only-guard:
     # Principle 1: recovery commands must never write to the source.
