@@ -108,3 +108,23 @@ img{transition:transform .28s cubic-bezier(.2,.75,.2,1),filter .28s ease;transfo
 .progress-log li::before{content:"";position:absolute;left:0;top:3px;width:18px;height:18px;border-radius:50%;border:2px solid currentColor;opacity:.5}
 .progress-log li.done::before{content:"✓";opacity:1;background:#2f9e6e;border-color:#2f9e6e;color:#fff;font-size:12px;line-height:18px;text-align:center}
 .progress-log li.doing::before{border-style:dashed;opacity:.9}
+
+/* Product comparison */
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.compare-section{padding:110px 0 20px}
+.cmp-wrap{position:relative;overflow-x:auto;border:1px solid #dbe5f1;border-radius:16px;background:#fff}
+.cmp{width:100%;min-width:860px;border-collapse:collapse;font-size:14px;line-height:1.4}
+.cmp th,.cmp td{padding:13px 14px;border-bottom:1px solid #e6edf6;text-align:center;vertical-align:middle}
+.cmp thead th{font:600 15px/1.25 var(--display);background:#f4f7fb}
+.cmp thead small{display:block;font:400 12px var(--sans);color:#5e6c7c;margin-top:4px}
+.cmp tr>th:first-child{text-align:left;position:sticky;left:0;background:#fff;width:27%;font-weight:500}
+.cmp thead tr>th:first-child{background:#f4f7fb}
+.cmp tr.cmp-group>th{background:#10243f;color:#fff;font:600 13px var(--display);padding:9px 14px}.cmp tr.cmp-group span{position:sticky;left:14px}
+.cmp td i{font-style:normal;font-weight:700;font-size:17px;display:block}
+.cmp td small{display:block;font-size:12px;color:#4d5b6c;margin-top:2px}
+.cmp-y i{color:#17734c}.cmp-p i{color:#9a5b00}.cmp-n i{color:#6b7787}
+.cmp .cmp-us{background:#edf4ff}.cmp thead .cmp-us{background:#1769d2;color:#fff}.cmp thead .cmp-us small{color:#e3eeff}
+.cmp .cmp-total th,.cmp .cmp-total td{border-bottom:0;border-top:2px solid #10243f}.cmp-total b{font:600 20px var(--display)}
+.cmp-key{display:flex;flex-wrap:wrap;gap:8px 24px;font-size:13px;margin:16px 0 0}.cmp-key i{font-style:normal;font-weight:700}
+.cmp-note{font-size:13px;line-height:1.7;color:#4d5b6c;max-width:900px;margin:12px 0 0}.cmp-note a{color:#1769d2;text-decoration:underline}
+@media(max-width:700px){.compare-section{padding:70px 0 10px}.cmp{min-width:760px;font-size:13px}.cmp tr>th:first-child{width:150px;min-width:150px}.cmp th,.cmp td{padding:11px 9px}.cmp tr.cmp-group>th{white-space:nowrap}}
