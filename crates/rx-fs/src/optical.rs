@@ -175,10 +175,10 @@ fn rock(src: &dyn BlockSource, first: &[u8]) -> Rock {
 fn tree(src: &dyn BlockSource, b: &[u8], joliet: bool) -> Option<Tree> {
     let r = record(&b[156..190])?;
     let block = le16(b, 128) as u64;
-    let first = src.read_vec(r.at * SECTOR, 34).ok()?;
+    let first = src.read_vec(r.at * SECTOR, 256).ok()?;
     // The first record of a folder is the folder itself. This also rules out
     // disc images stored as files on this disc.
-    let own = record(first.get(..34)?)?;
+    let own = record(first.get(..256)?)?;
     (block == SECTOR && r.len > 0 && own.at == r.at && own.flags & 2 != 0).then_some(Tree {
         root: r.at,
         len: r.len,
@@ -260,8 +260,8 @@ fn walk(src: &dyn BlockSource, t: Tree, opts: &Options) -> (Vec<Found>, bool) {
                 };
                 let path = join(&folder, &k.name.unwrap_or_else(plain));
                 if let Some(to) = k.moved_to {
-                    let own = src.read_vec(to * SECTOR, 34).unwrap_or_default();
-                    if let Some(o) = own.get(..34).and_then(record) {
+                    let own = src.read_vec(to * SECTOR, 256).unwrap_or_default();
+                    if let Some(o) = own.get(..256).and_then(record) {
                         todo.push((to, o.len, path));
                     }
                     continue;

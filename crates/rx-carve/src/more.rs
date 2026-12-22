@@ -848,13 +848,7 @@ carver!(
     "Virtual machine disks (VMDK/VHD/VHDX/QCOW2/VDI)",
     "vmdk",
     1 << 44,
-    [
-        b"KDMV",
-        b"vhdxfile",
-        b"conectix",
-        b"QFI\xfb",
-        b"<<< Oracle VM VirtualBox Disk Image >>>"
-    ]
+    [b"KDMV", b"vhdxfile", b"conectix", b"QFI\xfb", b"<<< "]
 );
 
 impl VmDisk {
@@ -911,6 +905,7 @@ impl VmDisk {
             }
         }
         let count = le64(h, 12).div_ceil(grain).div_ceil(tables);
+        let packed = le32(h, 8) & 0x10000 != 0;
         for o in [le64(h, 48), le64(h, 56)].into_iter().filter(|&o| o > 0) {
             let dir = Self::list(src, off.checked_add(o.checked_mul(512)?)?, count, 4)?;
             for t in dir.as_chunks::<4>().0.iter().map(|t| le32(t, 0)) {
@@ -920,7 +915,10 @@ impl VmDisk {
                 let g = Self::list(src, off + t * 512, tables, 4)?;
                 end = end.max(t + (tables * 4).div_ceil(512));
                 for g in g.as_chunks::<4>().0.iter().map(|g| le32(g, 0)) {
-                    if g > 1 {
+                    if g > 1 && packed {
+                        let m = get(src, off + g * 512, 12)?;
+                        end = end.max(g + (12 + le32(&m, 8)).div_ceil(512));
+                    } else if g > 1 {
                         end = end.max(g + grain);
                     }
                 }
@@ -1024,7 +1022,40 @@ impl VmDisk {
                 end = end.max(i as u64 * size / 2 + n as u64 + 1);
             }
         }
-        end.checked_mul(size)
+        let end = end.checked_mul(size)?;
+        // Compressed data at the end need not fill its last block.
+        match Self::qcow2_used(src, off, h, size) {
+            Some(u) if u <= end && u + size > end => Some(u),
+            _ => Some(end),
+        }
+    }
+
+    /// Where the last thing the main tables point to ends.
+    fn qcow2_used(src: &dyn BlockSource, off: u64, h: &[u8], size: u64) -> Option<u64> {
+        let be64 = |b: &[u8], o| be32(b, o) << 32 | be32(b, o + 4);
+        const PLACE: u64 = 0x00FF_FFFF_FFFF_FE00;
+        let bits = size.trailing_zeros();
+        let (at, count) = (be64(h, 40), be32(h, 36));
+        let top = Self::list(src, off.checked_add(at)?, count, 8)?;
+        let mut end = (at + count * 8).max(be64(h, 48) + be32(h, 56) * size);
+        for t in top.as_chunks::<8>().0 {
+            let t = be64(t, 0) & PLACE;
+            if t == 0 {
+                continue;
+            }
+            end = end.max(t + size);
+            let b = get(src, off.checked_add(t)?, size as usize)?;
+            for e in b.as_chunks::<8>().0.iter().map(|e| be64(e, 0)) {
+                if e >> 62 & 1 != 0 {
+                    let shift = 62 - (bits - 8);
+                    let sectors = (e >> shift & ((1 << (bits - 8)) - 1)) + 1;
+                    end = end.max(((e & ((1 << shift) - 1)) & !511) + sectors * 512);
+                } else if e & PLACE != 0 {
+                    end = end.max((e & PLACE) + size);
+                }
+            }
+        }
+        Some(end)
     }
 }
 
