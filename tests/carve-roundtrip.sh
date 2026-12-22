@@ -36,10 +36,20 @@ for f in in/*; do head -c 8192 /dev/urandom >> disk.img; cat "$f" >> disk.img; t
 head -c 8192 /dev/urandom >> disk.img
 "$BIN" carve disk.img out > log 2>&1 || { bad "scan"; tail -5 log; }
 (cd out && find . -type f ! -name 'diskwitness-report*' -exec sha256sum {} +) > found
+# Some programs pad a virtual disk with zeros after its last block. Nothing in
+# the file says how many, so only those may be missing, and the disk inside
+# must be the same.
+padded() {
+  local o n; for o in out/*.vmdk; do
+    n=$(stat -c %s "$o"); [ "$n" -lt "$(stat -c %s "$1")" ] && cmp -s -n "$n" "$o" "$1" \
+      && [ "$(tail -c +$((n + 1)) "$1" | tr -d '\0' | wc -c)" = 0 ] && qemu-img compare "$o" "$1" >/dev/null && return 0
+  done; return 1
+}
 for f in in/*; do
   s=$(sha256sum < "$f" | cut -d' ' -f1); e=${f##*.}
   hit=$(grep "^$s" found | head -1 | sed 's/.*\.//' || true)
-  if [ "$hit" = "$e" ]; then ok "$(basename "$f")"; elif [ -n "$hit" ]; then bad "$(basename "$f"): found as .$hit"; else bad "$(basename "$f"): not found whole ($(stat -c %s "$f") bytes)"
+  if [ "$hit" = "$e" ]; then ok "$(basename "$f")"; elif [ -n "$hit" ]; then bad "$(basename "$f"): found as .$hit"
+  elif [ "$e" = vmdk ] && padded "$f"; then ok "$(basename "$f") (without the zeros after its end)"; else bad "$(basename "$f"): not found whole ($(stat -c %s "$f") bytes)"
     # What came back instead, and what the file says about itself.
     ls -l out | grep "\.$e" || true; head -c 80 "$f" | xxd
     if [ "$e" = vmdk ]; then qemu-img info "$f" | head -12; tail -c 1100 "$f" | xxd | tail -34; fi
