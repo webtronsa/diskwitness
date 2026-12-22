@@ -11,6 +11,9 @@ use anyhow::{bail, Result};
 use rx_media::BlockSource;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+#[path = "refs_log.rs"]
+mod log;
+
 const ROOT: u64 = 0x600;
 /// Volumes up to this size are searched whole; on larger ones only the parts
 /// that hold records.
@@ -184,8 +187,9 @@ impl Vol<'_> {
         Some(out)
     }
 
-    fn file(&self, v: &[u8]) -> File {
-        let mut f = File {
+    /// Dates, attributes and size of a file.
+    fn head(&self, v: &[u8]) -> File {
+        File {
             created: u64_(v, 0x28),
             modified: u64_(v, 0x30),
             attributes: u32_(v, 0x48),
@@ -194,7 +198,11 @@ impl Vol<'_> {
             resident: None,
             runs: Vec::new(),
             found: false,
-        };
+        }
+    }
+
+    fn file(&self, v: &[u8]) -> File {
+        let mut f = self.head(v);
         self.walk(
             v,
             u32_(v, 0),
@@ -239,8 +247,10 @@ impl Vol<'_> {
             return;
         }
         for e in entries(b, head) {
+            let promised = u32_(b, e + 8) & log::PROMISED != 0;
             let run = Run {
-                address: u64_(b, e),
+                // Space promised before blocks were chosen is nowhere.
+                address: if promised { u64::MAX } else { u64_(b, e) },
                 vcn: u64_(b, e + 12),
                 count: u32_(b, e + 20) as u64,
             };
@@ -318,7 +328,7 @@ enum Item {
     Dir(String, u64),
 }
 
-fn item(k: &[u8], v: &[u8]) -> Option<Item> {
+fn name_of(k: &[u8]) -> Option<String> {
     if u16_(k, 0) != 0x30 || k.len() < 6 {
         return None;
     }
@@ -329,9 +339,11 @@ fn item(k: &[u8], v: &[u8]) -> Option<Item> {
         .map(|c| u16::from_le_bytes(*c))
         .collect();
     let name = String::from_utf16_lossy(&name);
-    if name.contains(['/', '\0']) || name == "." || name == ".." {
-        return None;
-    }
+    (!name.contains(['/', '\0']) && name != "." && name != "..").then_some(name)
+}
+
+fn item(k: &[u8], v: &[u8]) -> Option<Item> {
+    let name = name_of(k)?;
     match u16_(k, 2) {
         1 if v.len() > 0xA8 => Some(Item::File(name)),
         2 if v.len() >= 0x48 => Some(Item::Dir(name, u64_(v, 8))),
@@ -504,6 +516,17 @@ pub fn scan(
     let mut parts: Vec<u64> = if whole {
         (0..src.size().div_ceil(vol.per * vol.cluster)).collect()
     } else {
+        // The log is made near the start of the volume.
+        let step = vol.per * vol.cluster;
+        for n in 0..src.size().div_ceil(step).min(1024) {
+            let is_log = |at| {
+                src.read_vec(n * step + at, log::PAGE)
+                    .is_ok_and(|b| log::sequence(&b).is_some())
+            };
+            if is_log(0) || is_log(log::PAGE as u64) || is_log(vol.cluster) {
+                record_containers.insert(n);
+            }
+        }
         record_containers.into_iter().collect()
     };
     parts.sort_unstable();
@@ -515,6 +538,7 @@ pub fn scan(
     let mut old: HashMap<(u64, String, u64), (u64, Vec<u8>)> = HashMap::new();
     let mut loose = old.clone();
     let mut old_dirs = Dirs::new();
+    let mut log_pages = Vec::new();
     const CHUNK: u64 = 4 << 20;
     let size = vol.per * vol.cluster;
     for (n, part) in parts.iter().enumerate() {
@@ -529,6 +553,11 @@ pub fn scan(
             let Ok(b) = src.read_vec(at, len) else {
                 continue;
             };
+            for o in (0..b.len().min(CHUNK as usize)).step_by(log::PAGE) {
+                if let Some(order) = log::sequence(&b[o..]) {
+                    log_pages.push((order, at + o as u64));
+                }
+            }
             for o in (0..b.len().min(CHUNK as usize)).step_by(vol.cluster as usize) {
                 let p = &b[o..(o + page).min(b.len())];
                 if p.len() < 0x58 {
@@ -580,6 +609,20 @@ pub fn scan(
             }
         }
     }
+    // The log knows files as they were when they were deleted; a page may be
+    // from before their contents were written.
+    let (logged, folders) = log::replay(&vol, log_pages, &|| opts.cancelled());
+    for (id, dir, name) in folders {
+        old_dirs.entry(id).or_insert((dir, name, 0));
+    }
+    let logged: BTreeMap<(u64, String, u64), File> = logged
+        .into_iter()
+        .filter(|(dir, name, f)| !known.contains(&(*dir, name.as_str(), f.created)))
+        .map(|(dir, name, f)| ((dir, name, f.created), f))
+        .collect();
+    let ends: HashSet<(u64, u64)> = logged.values().map(|f| (f.created, f.size)).collect();
+    old.retain(|k, _| !logged.contains_key(k));
+    loose.retain(|k, v| !logged.contains_key(k) && !ends.contains(&(k.2, size_of_row(&v.1))));
     let proper: HashSet<(u64, u64)> = old.iter().map(|(k, v)| (k.2, size_of_row(&v.1))).collect();
     loose.retain(|k, v| !old.contains_key(k) && !proper.contains(&(k.2, size_of_row(&v.1))));
     let extra: HashSet<(u64, String, u64)> = loose.keys().cloned().collect();
@@ -593,10 +636,13 @@ pub fn scan(
         .collect();
     used.sort_unstable();
     let mut out = Vec::new();
-    let mut gone: Vec<_> = old.into_iter().collect();
+    let mut gone: Vec<_> = old
+        .into_iter()
+        .map(|(k, (_, v))| (k, vol.file(&v), false))
+        .chain(logged.into_iter().map(|(k, f)| (k, f, true)))
+        .collect();
     gone.sort_by(|a, b| a.0.cmp(&b.0));
-    for ((dir, name, created), (_, v)) in gone {
-        let f = vol.file(&v);
+    for ((dir, name, created), f, from_log) in gone {
         let extra = extra.contains(&(dir, name.clone(), created));
         if same.contains(&f.same()) {
             continue;
@@ -623,6 +669,16 @@ pub fn scan(
             }
             e.intact_percent = crate::undelete::percent(all - lost.min(all), all);
             e.chance = Chance::from_percent(e.intact_percent);
+        }
+        if !from_log && f.resident.is_none() && f.valid < f.size {
+            e.intact_percent = e
+                .intact_percent
+                .min(crate::undelete::percent(f.valid, f.size));
+            e.chance = Chance::from_percent(e.intact_percent);
+            e.note = Some(format!(
+                "this record is from when only {} of {} bytes were written; the rest comes back as zeros",
+                f.valid, f.size
+            ));
         }
         if extra && e.note.is_none() {
             e.note = Some("from a leftover record; check that the file opens".into());

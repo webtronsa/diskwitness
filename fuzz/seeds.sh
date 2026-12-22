@@ -16,6 +16,8 @@ vol hfs 4M mkfs.hfsplus
 genisoimage -quiet -J -R -o "$O/volumes/joliet.img" src 2>/dev/null; genisoimage -quiet -udf -o "$O/volumes/udf.img" src 2>/dev/null
 truncate -s 6M "$O/volumes/table.img"; printf 'label: gpt\nstart=2048, size=8192\n' | sfdisk -q "$O/volumes/table.img"; dd if="$O/volumes/fat12.img" of="$O/volumes/table.img" bs=1M seek=1 conv=notrunc status=none
 for i in 1 2 3 4; do head -c 400 /dev/urandom > "$O/filesystems/$i"; done
+# Found earlier: an HFS+ catalog that claims to be enormous.
+echo VVVVVVVVVVVVVVVVAUNEMDAxAbpMtsDUvyeQk/WbRSP/a7w///trtJcq9v9C9Ncy0lGD/VmkGbFCRt1GsWFy1tyerzCh9QnypcCa4QZ5A9ARq6VXmhnWukZC5Kc4 | base64 -d > "$O/filesystems/hfs-size"
 truncate -s 1M small.raw; dd if=src/Docs/deep/a.bin of=small.raw conv=notrunc status=none
 qemu-img convert -O vmdk small.raw "$O/containers/a"; qemu-img convert -O vmdk -o subformat=streamOptimized small.raw "$O/containers/b"
 qemu-img convert -O qcow2 -o cluster_size=4096 small.raw "$O/containers/c"; qemu-img convert -c -O qcow2 -o cluster_size=4096 small.raw "$O/containers/d"

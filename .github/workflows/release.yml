@@ -52,7 +52,7 @@ jobs:
         run: npm install -g @tauri-apps/cli@^2
       - name: Build the installers
         working-directory: crates/rx-gui
-        run: tauri build --bundles nsis,msi
+        run: tauri build --bundles "nsis,msi"
       - name: Collect the installers
         shell: bash
         run: |

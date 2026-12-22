@@ -200,9 +200,11 @@ fn tree(vol: &Vol, f: &Fork) -> Option<Tree> {
     if h[8] != 1 || !(512..=MAX_NODE).contains(&node) || !node.is_power_of_two() {
         return None;
     }
+    // A damaged size may claim far more nodes than there is room for.
+    let room: u64 = f.runs.iter().map(|r| r.1 as u64 * vol.bs).sum();
     Some(Tree {
         node,
-        nodes: f.size / node as u64,
+        nodes: f.size.min(room).min(vol.src.size()) / node as u64,
         first_leaf: be32(&h, 24),
     })
 }
@@ -458,10 +460,13 @@ pub fn scan(
             })
             .collect();
         let free = if deleted {
+            // Blocks past the end of the bitmap are never free.
+            let known = bitmap.as_ref().map_or(0, |m| m.len() as u64 * 8);
             f.runs
                 .iter()
-                .flat_map(|r| r.0..r.0 + r.1)
+                .flat_map(|r| r.0 as u64..(r.0 as u64 + r.1 as u64).min(known))
                 .take(need as usize)
+                .map(|b| b as u32)
                 .filter(|&b| is_free(b))
                 .count() as u64
         } else {
@@ -482,12 +487,12 @@ pub fn scan(
 /// Append overflow extents to a fork that needs them.
 fn extend(f: &mut Fork, more: Option<&BTreeMap<u32, Vec<Run>>>) {
     let Some(more) = more else { return };
-    let mut have: u32 = f.runs.iter().map(|r| r.1).sum();
-    while have < f.blocks {
-        let Some(r) = more.get(&have).filter(|r| !r.is_empty()) else {
+    let mut have: u64 = f.runs.iter().map(|r| r.1 as u64).sum();
+    while have < f.blocks as u64 {
+        let Some(r) = more.get(&(have as u32)).filter(|r| !r.is_empty()) else {
             break;
         };
-        have = have.saturating_add(r.iter().map(|x| x.1).sum());
+        have += r.iter().map(|x| x.1 as u64).sum::<u64>();
         f.runs.extend(r);
     }
 }
@@ -539,6 +544,28 @@ mod tests {
         assert!(vol.record(&b, 8).is_none());
         // Extent outside the volume.
         assert!(vol.record(&file_record(2, 30, "x", 5000, 900), 0).is_none());
+    }
+
+    #[test]
+    fn damaged_tree_size_is_limited() {
+        let mut data = vec![0u8; 8192];
+        data[8] = 1;
+        data[32..34].copy_from_slice(&4096u16.to_be_bytes());
+        let src = MemSource {
+            name: "v".into(),
+            data,
+        };
+        let vol = Vol {
+            src: &src,
+            bs: 4096,
+            total: 2,
+        };
+        let f = Fork {
+            size: u64::MAX,
+            blocks: 2,
+            runs: vec![(0, u32::MAX)],
+        };
+        assert_eq!(tree(&vol, &f).unwrap().nodes, 2);
     }
 
     #[test]

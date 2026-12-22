@@ -48,7 +48,7 @@ Each one is tested automatically: a real volume is created, files are written an
 | HFS+ | Older Macs | Works | Not macOS-compressed files yet |
 | XFS | Linux servers, NAS | Works | Recent deletions only |
 | Btrfs | Linux, NAS | Works | From older copies of its records; not volumes spread over several disks |
-| ReFS | Windows Server | Works | Version 3 (Server 2016 and later). On Server 2025, Windows can overwrite the records of a few files right after they are deleted; those are not listed |
+| ReFS | Windows Server | Works | Version 3 (Server 2016 and later). Deleted files are found in old records and in the log Windows keeps, which only goes back so far |
 | ISO 9660, UDF | CD, DVD, Blu-ray | Works | Files from earlier sessions of the disc. Windows wipes most names of files deleted from UDF, so those come back with their contents but often without a name |
 
 Volumes inside Linux LVM are found too, when they lie in one piece on one disk.
