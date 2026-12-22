@@ -56,10 +56,13 @@ pub trait BlockSource: Send + Sync {
     /// For structures of a known size, so that code may index into them.
     fn read_full(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
         let v = self.read_vec(offset, len)?;
-        anyhow::ensure!(
-            v.len() == len,
-            "the source ends inside {len} bytes at {offset}"
-        );
+        if v.len() < len {
+            return Err(MediaError::OutOfRange {
+                offset,
+                len,
+                size: self.size(),
+            });
+        }
         Ok(v)
     }
 }
