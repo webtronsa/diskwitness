@@ -27,6 +27,9 @@ impl Target {
         if rx_media::ewf::is_ewf(std::path::Path::new(path)) {
             bail!("{path} is an E01 evidence image and is never written to; repair a raw copy instead");
         }
+        if rx_media::raid::is_config(std::path::Path::new(path)) {
+            bail!("{path} describes a rebuilt array, which is read-only; save it as one image and repair that instead");
+        }
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)

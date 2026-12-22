@@ -9,6 +9,8 @@
 pub mod ewf;
 pub mod health;
 pub mod imaging;
+pub mod overlay;
+pub mod raid;
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -59,23 +61,46 @@ pub struct FileSource {
     size: u64,
     /// Raw devices only accept sector-aligned reads (Windows in particular).
     raw: bool,
-    /// Set when the file is an E01 evidence image: reads return the disk inside.
-    ewf: Option<ewf::EwfImage>,
+    inner: Inner,
+    /// Unlocked encrypted volumes, shown decrypted in place.
+    overlays: Vec<overlay::Overlay>,
+}
+
+/// What reads of the file return.
+enum Inner {
+    /// Its own bytes.
+    Plain,
+    /// The disk inside an E01 evidence image.
+    Ewf(ewf::EwfImage),
+    /// The array a `.dwraid` file describes.
+    Raid(raid::RaidSource),
 }
 
 /// Alignment used for reads from raw devices: covers 512e and 4Kn drives.
 const RAW_ALIGN: u64 = 4096;
 
 impl FileSource {
+    /// Open a disk, volume or image. Encrypted volumes unlocked earlier in this
+    /// process read as decrypted; see [`overlay`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let mut s = Self::open_raw(path)?;
+        s.overlays = overlay::for_path(&s.path);
+        Ok(s)
+    }
+
+    /// Open without decrypting anything: the bytes really on the disk. The
+    /// repair engine must use this, because that is what it writes back to.
+    pub fn open_raw(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let ewf = if ewf::is_ewf(&path) {
-            Some(
+        let inner = if ewf::is_ewf(&path) {
+            Inner::Ewf(
                 ewf::EwfImage::open(&path)
                     .map_err(|source| MediaError::Io { offset: 0, source })?,
             )
+        } else if raid::is_config(&path) {
+            Inner::Raid(raid::RaidConfig::load(&path)?.open()?)
         } else {
-            None
+            Inner::Plain
         };
         // read(true) only: no write, append, truncate or create flags.
         let mut file = OpenOptions::new()
@@ -86,22 +111,27 @@ impl FileSource {
                 source: e,
             })?;
         let raw = !file.metadata().map(|m| m.is_file()).unwrap_or(false);
-        let size = match &ewf {
-            Some(e) => e.size(),
-            None => Self::detect_size(&mut file)?,
+        let size = match &inner {
+            Inner::Ewf(e) => e.size(),
+            Inner::Raid(r) => r.size(),
+            Inner::Plain => Self::detect_size(&mut file)?,
         };
         Ok(Self {
             path,
             file: Mutex::new(file),
             size,
             raw,
-            ewf,
+            inner,
+            overlays: Vec::new(),
         })
     }
 
     /// The evidence image behind this source, if it is one.
     pub fn evidence(&self) -> Option<&ewf::EwfImage> {
-        self.ewf.as_ref()
+        match &self.inner {
+            Inner::Ewf(e) => Some(e),
+            _ => None,
+        }
     }
 
     fn detect_size(file: &mut File) -> Result<u64> {
@@ -139,8 +169,24 @@ impl BlockSource for FileSource {
                 size: self.size,
             });
         }
-        if let Some(e) = &self.ewf {
-            return BlockSource::read_at(e, offset, buf);
+        if !self.overlays.is_empty() {
+            return overlay::read(&self.overlays, offset, buf, &|o, b| self.read_base(o, b));
+        }
+        self.read_base(offset, buf)
+    }
+
+    fn describe(&self) -> String {
+        self.path.display().to_string()
+    }
+}
+
+impl FileSource {
+    /// Read below any decryption. The caller has checked the bounds.
+    fn read_base(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        match &self.inner {
+            Inner::Ewf(e) => return BlockSource::read_at(e, offset, buf),
+            Inner::Raid(r) => return r.read_at(offset, buf),
+            Inner::Plain => {}
         }
         let mut f = self.file.lock().expect("media lock poisoned");
         let aligned =
@@ -164,10 +210,6 @@ impl BlockSource for FileSource {
         let o = (offset - start) as usize;
         buf.copy_from_slice(&tmp[o..o + buf.len()]);
         Ok(())
-    }
-
-    fn describe(&self) -> String {
-        self.path.display().to_string()
     }
 }
 
