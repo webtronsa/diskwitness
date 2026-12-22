@@ -71,7 +71,7 @@ enum Inner {
     /// Its own bytes.
     Plain,
     /// The disk inside an E01 evidence image.
-    Ewf(ewf::EwfImage),
+    Ewf(Box<ewf::EwfImage>),
     /// The array a `.dwraid` file describes.
     Raid(raid::RaidSource),
 }
@@ -93,10 +93,9 @@ impl FileSource {
     pub fn open_raw(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let inner = if ewf::is_ewf(&path) {
-            Inner::Ewf(
-                ewf::EwfImage::open(&path)
-                    .map_err(|source| MediaError::Io { offset: 0, source })?,
-            )
+            let e = ewf::EwfImage::open(&path)
+                .map_err(|source| MediaError::Io { offset: 0, source })?;
+            Inner::Ewf(Box::new(e))
         } else if raid::is_config(&path) {
             Inner::Raid(raid::RaidConfig::load(&path)?.open()?)
         } else {
@@ -184,7 +183,7 @@ impl FileSource {
     /// Read below any decryption. The caller has checked the bounds.
     fn read_base(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         match &self.inner {
-            Inner::Ewf(e) => return BlockSource::read_at(e, offset, buf),
+            Inner::Ewf(e) => return BlockSource::read_at(e.as_ref(), offset, buf),
             Inner::Raid(r) => return r.read_at(offset, buf),
             Inner::Plain => {}
         }

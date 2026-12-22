@@ -725,7 +725,7 @@ mod tests {
     use crate::MemSource;
 
     fn noise(n: usize) -> Vec<u8> {
-        let mut x = 0x1234_5678_9ABC_DEFu64;
+        let mut x = 0x0123_4567_89AB_CDEF_u64;
         (0..n)
             .map(|_| {
                 x ^= x << 13;
