@@ -85,8 +85,8 @@ while read -r name level n chunk layout meta fs; do
       fi
     }
     whole "$d/all.dwraid" >/dev/null; size=$(stat -c %s "$WORK/out.img")
-    guess all "${all[@]}"
-    [ "$level" = 5 ] && guess one-missing "${all[@]:1}" --missing 1
+    guess worked-out "${all[@]}"
+    [ "$level" = 5 ] && guess worked-out-one-missing "${all[@]:1}" --missing 1
   fi
   check "$name: disks unchanged" "$before" "$(cat "$d"/*.img | sha256sum)"
   rm -rf "$d"

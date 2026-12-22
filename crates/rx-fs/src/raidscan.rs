@@ -258,14 +258,27 @@ pub fn guess(
         }
     }
     best.sort_by_key(|b| std::cmp::Reverse(b.0));
-    // Files settle what the filesystem's own structures leave open.
+    // Files settle what the filesystem's own structures leave open. Listing
+    // them means reading the file tables once per candidate, so big volumes,
+    // whose structures already say more, get fewer candidates.
     let top = best.first().map_or(0, |b| b.0);
     best.retain(|b| b.0 * 10 >= top * 9);
-    best.truncate(48);
     if best.len() > 1 {
-        for b in &mut best {
-            b.0 += files(&b.1) * 10;
+        let cost = tables(&best[0].1).max(4 << 20);
+        best.truncate(((2 << 30) / cost).clamp(2, 400) as usize);
+        let mut left = Vec::new();
+        let n = best.len() as u64;
+        for (i, mut b) in best.into_iter().enumerate() {
+            if !progress(total + i as u64, total + n) {
+                anyhow::bail!("stopped");
+            }
+            let f = files(&b.1);
+            if f >= 0 {
+                b.0 += f * 10;
+                left.push(b);
+            }
         }
+        best = left;
         best.sort_by_key(|b| std::cmp::Reverse(b.0));
     }
     let top = best.first().map_or(0, |b| b.0);
@@ -370,29 +383,9 @@ fn volume(v: &dyn BlockSource, head: &[u8]) -> i64 {
                     score += 20;
                 }
             }
-            // File records are numbered in order along the table.
-            let mft = b.key_cluster.saturating_mul(cluster);
-            let mut blank = 0;
-            for i in 0..4096u64 {
-                let Ok(r) = v.read_vec(mft.saturating_add(i * 1024), 512) else {
-                    break;
-                };
-                if r.len() < 512 {
-                    break;
-                }
-                if numbered(&r, i) {
-                    score += 1;
-                    blank = 0;
-                } else if r[..4] == *b"FILE" {
-                    // Wrong place, or the table's next piece is elsewhere.
-                    score -= 8;
-                    break;
-                } else {
-                    blank += 1;
-                    if blank > 32 || i == 0 {
-                        break;
-                    }
-                }
+            // File records are numbered in order along the whole table.
+            if let Some((good, bad, _)) = crate::ntfs::mft_sample(v, 600) {
+                score += good as i64 - 4 * bad as i64;
             }
         }
         Some(b) if matches!(b.kind, FsKind::Fat16 | FsKind::Fat32) => {
@@ -440,6 +433,40 @@ fn volume(v: &dyn BlockSource, head: &[u8]) -> i64 {
         None => {}
     }
     score
+}
+
+/// Rough size of the file tables [`files`] has to read.
+fn tables(src: &dyn BlockSource) -> u64 {
+    let one = |v: &dyn BlockSource| -> u64 {
+        let Ok(h) = v.read_vec(0, 2048) else { return 0 };
+        if h.len() < 2048 {
+            0
+        } else if h[3..11] == *b"NTFS    " {
+            crate::ntfs::mft_sample(v, 1).map_or(0, |m| m.2)
+        } else if h[1080..1082] == [0x53, 0xEF] {
+            let inode = u16::from_le_bytes([h[1024 + 88], h[1024 + 89]]) as u64;
+            le32(&h, 1024) * inode.max(128)
+        } else {
+            0
+        }
+    };
+    let whole = one(src);
+    if whole > 0 {
+        return whole;
+    }
+    rx_partition::read_table(src).map_or(0, |t| {
+        t.partitions
+            .iter()
+            .take(8)
+            .map(|p| {
+                one(&SliceSource {
+                    inner: src,
+                    start: p.offset(),
+                    len: p.len().min(src.size().saturating_sub(p.offset())),
+                })
+            })
+            .sum()
+    })
 }
 
 /// Files whose first and last bytes are what their type calls for, minus
@@ -492,7 +519,7 @@ fn files(src: &dyn BlockSource) -> i64 {
                     .is_some_and(|t| t.windows(tail.len()).any(|w| w == tail)));
         score += if ok { 1 } else { -1 };
         seen += 1;
-        if seen >= 500 {
+        if seen >= 500 || seen >= 24 && score < 0 {
             break;
         }
     }
@@ -524,9 +551,30 @@ mod tests {
         d[56..64].copy_from_slice(&2u64.to_le_bytes());
         d[510] = 0x55;
         d[511] = 0xAA;
+        d[0x40] = 0xF6; // 1024-byte records
         let rec = |d: &mut Vec<u8>, at: usize, n: u32| {
-            d[at..at + 4].copy_from_slice(b"FILE");
-            d[at + 44..at + 48].copy_from_slice(&n.to_le_bytes());
+            let r = &mut d[at..at + 1024];
+            r[..4].copy_from_slice(b"FILE");
+            r[4..6].copy_from_slice(&48u16.to_le_bytes()); // fixups: 3 words at 48
+            r[6..8].copy_from_slice(&3u16.to_le_bytes());
+            r[20..22].copy_from_slice(&56u16.to_le_bytes());
+            r[22] = 1;
+            r[44..48].copy_from_slice(&n.to_le_bytes());
+            // One non-resident $DATA: 512 clusters from cluster 16, 2 MiB.
+            let a = &mut r[56..];
+            a[..4].copy_from_slice(&0x80u32.to_le_bytes());
+            a[4..8].copy_from_slice(&72u32.to_le_bytes());
+            a[8] = 1;
+            a[24..32].copy_from_slice(&511u64.to_le_bytes());
+            a[32] = 64;
+            for o in [40, 48, 56] {
+                a[o..o + 8].copy_from_slice(&(2u64 << 20).to_le_bytes());
+            }
+            a[64..68].copy_from_slice(&[0x12, 0x00, 0x02, 0x10]);
+            a[72..76].copy_from_slice(&[0xFF; 4]);
+            for o in [48, 510, 1022] {
+                r[o..o + 2].copy_from_slice(&[7, 0]);
+            }
         };
         (0..4).for_each(|i| rec(&mut d, 8192 + i * 1024, i as u32));
         (0..2048).for_each(|i| rec(&mut d, 65536 + i * 1024, i as u32));

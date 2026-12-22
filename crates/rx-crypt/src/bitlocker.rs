@@ -157,7 +157,7 @@ impl Volume {
         let head = vol.read_vec(0, 512)?;
         let Some(at) = offsets_at(&head) else {
             if detect(&head) {
-                bail!("this kind of BitLocker volume (Windows Vista, or partly converted) is not supported yet");
+                bail!("this kind of BitLocker volume (Windows Vista, or encryption that was still in progress) is not supported yet");
             }
             bail!("this is not a BitLocker volume");
         };
