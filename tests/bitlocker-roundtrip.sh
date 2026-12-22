@@ -8,21 +8,30 @@ WORK=$(mktemp -d)
 trap 'sudo cryptsetup close dwbl 2>/dev/null || true; rm -rf "$WORK"' EXIT
 tar -C "$WORK" -xJf "$1"
 cd "$WORK"/bitlk-images
-ls -la; cat images.conf
+ls
 fail=0; opened=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
 for img in *.img; do
   name=${img%.img}
   echo "== $name"
-  # Settings for this image: KEY=value lines under [name], dashes as underscores.
-  conf=$(awk -v s="[${name//-/_}]" '$0==s{f=1;next} /^\[/{f=0} f' images.conf)
+  # Settings for this image: KEY=value lines under [name].
+  conf=$(awk -v s="[$name]" '$0==s{f=1;next} /^\[/{f=0} f' images.conf)
   get() { sed -n "s/^$1=//p" <<<"$conf" | head -1 | sed 's/^"\(.*\)"$/\1/'; }
   "$BIN" bitlocker "$img" || true
   before=$(sha256sum < "$img")
   sum=$(get SHA256SUM)
-  for kind in PW RP SCK; do
-    key=$(get $kind); [ -n "$key" ] || continue
-    if [ $kind = SCK ]; then f="$key"; [ -f "$f" ] || f=$(find . -name "$(basename "$key")" | head -1); else printf %s "$key" > "$WORK/key"; f="$WORK/key"; fi
+  # No known contents: kinds cryptsetup cannot open either.
+  [ -n "$sum" ] || { echo "NOTE $name: nothing to compare with"; xxd -l 512 "$img" | sed -n '1,4p;10,16p'; continue; }
+  for kind in PW RP BEK; do
+    if [ $kind = BEK ]; then
+      # Startup key files are named after the protector they belong to.
+      id=$(get SK_VMK_GUID); [ -n "$id" ] || continue
+      f=$(find . -iname "*.bek" | grep -iE "$id|$name\." | head -1)
+      [ -n "$f" ] || { find . -iname '*.bek'; check "$name: key file found" yes no; continue; }
+    else
+      key=$(get $kind); [ -n "$key" ] || continue
+      printf %s "$key" > "$WORK/key"; f="$WORK/key"
+    fi
     rm -f "$WORK/out"*
     if "$BIN" --unlock "$f" image "$img" "$WORK/out" > "$WORK/log" 2>&1; then
       check "$name with $kind" "$sum" "$(sha256sum < "$WORK/out" | cut -d' ' -f1)"
@@ -41,5 +50,5 @@ for img in *.img; do
   check "$name: image unchanged" "$before" "$(sha256sum < "$img")"
 done
 echo "$opened unlocks matched against known contents"
-[ "$opened" -ge 8 ] || { echo "FAIL too few volumes tested"; fail=1; }
+[ "$opened" -ge 26 ] || { echo "FAIL too few volumes tested"; fail=1; }
 exit $fail

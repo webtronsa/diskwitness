@@ -378,7 +378,7 @@ async fn read_hex(path: String, offset: u64, len: usize) -> CmdResult<Vec<u8>> {
 #[tauri::command]
 async fn find_partitions(app: AppHandle, path: String) -> CmdResult<Vec<rx_repair::lost::Volume>> {
     blocking(move || {
-        let src = FileSource::open(&path).map_err(err)?;
+        let src = FileSource::open_raw(&path).map_err(err)?;
         let total = src.size();
         let mut th = Throttle::new();
         Ok(rx_repair::lost::find(&src, |pos| {
@@ -437,6 +437,12 @@ struct CarveSummary {
 }
 
 fn guard_output(source: &str, out: &Path) -> CmdResult<()> {
+    if rx_media::raid::is_config(Path::new(source)) {
+        let c = rx_media::raid::RaidConfig::load(Path::new(source)).map_err(err)?;
+        for m in c.members.iter().flatten() {
+            guard_output(&m.path.display().to_string(), out)?;
+        }
+    }
     let s = source.to_ascii_uppercase();
     let o = std::path::absolute(out)
         .unwrap_or(out.to_path_buf())
@@ -1078,12 +1084,156 @@ async fn disk_health() -> CmdResult<Vec<rx_media::health::DiskHealth>> {
     blocking(|| Ok(rx_media::health::query())).await
 }
 
+// ------------------------------------------------- RAID and locked drives
+
+#[derive(Serialize)]
+struct RaidOption {
+    config: rx_media::raid::RaidConfig,
+    title: String,
+    level: &'static str,
+    layout: Option<&'static str>,
+    size: u64,
+    notes: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct RaidSearch {
+    /// Settings came from the disks themselves, not from trying combinations.
+    stored: bool,
+    options: Vec<RaidOption>,
+    problems: Vec<String>,
+}
+
+fn raid_option(
+    config: rx_media::raid::RaidConfig,
+    title: String,
+    notes: Vec<String>,
+) -> CmdResult<RaidOption> {
+    use rx_media::raid::Level;
+    Ok(RaidOption {
+        size: config.open().map_err(err)?.size(),
+        level: config.level.name(),
+        layout: matches!(config.level, Level::R5 | Level::R6).then(|| config.layout.name()),
+        config,
+        title,
+        notes,
+    })
+}
+
+/// Work out how disks fit together as a RAID array. Read-only.
+#[tauri::command]
+async fn raid_find(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    paths: Vec<String>,
+    missing: usize,
+    from_data: bool,
+) -> CmdResult<RaidSearch> {
+    let flag = c.fresh();
+    blocking(move || {
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let mut problems = Vec::new();
+        if !from_data {
+            let (found, p) = rx_fs::raidscan::find_md(&paths).map_err(err)?;
+            problems = p;
+            if !found.is_empty() || !problems.is_empty() {
+                let options = found
+                    .into_iter()
+                    .map(|f| raid_option(f.config, f.name, f.notes))
+                    .collect::<CmdResult<_>>()?;
+                return Ok(RaidSearch {
+                    stored: true,
+                    options,
+                    problems,
+                });
+            }
+        }
+        let mut th = Throttle::new();
+        let g = rx_fs::raidscan::guess(&paths, missing, |pos, total| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "raid",
+                        pos,
+                        total,
+                        found: 0,
+                        message: String::new(),
+                    },
+                );
+            }
+            !flag.load(Ordering::Relaxed)
+        })
+        .map_err(err)?;
+        Ok(RaidSearch {
+            stored: false,
+            options: g
+                .into_iter()
+                .map(|g| {
+                    let t = g.config.level.name().to_string();
+                    raid_option(g.config, t, vec![])
+                })
+                .collect::<CmdResult<_>>()?,
+            problems,
+        })
+    })
+    .await
+}
+
+/// Save an array description. It opens like a disk image afterwards.
+#[tauri::command]
+async fn raid_save(config: rx_media::raid::RaidConfig, out: String) -> CmdResult<()> {
+    blocking(move || config.save(Path::new(&out)).map_err(err)).await
+}
+
+#[tauri::command]
+async fn bitlocker_find(path: String) -> CmdResult<Vec<rx_crypt::Locked>> {
+    blocking(move || rx_crypt::find(Path::new(&path)).map_err(err)).await
+}
+
+#[derive(Serialize)]
+struct UnlockResult {
+    offset: u64,
+    error: Option<String>,
+}
+
+/// Unlock in memory, until the app closes. The secret is never stored, logged
+/// or sent back to the page.
+#[tauri::command]
+async fn bitlocker_unlock(
+    path: String,
+    secret: String,
+    key_file: Option<String>,
+) -> CmdResult<Vec<UnlockResult>> {
+    blocking(move || {
+        let secret = match key_file {
+            Some(f) => Some(rx_crypt::read_secret(std::fs::read(f).map_err(err)?)),
+            None if secret.is_empty() => None,
+            None => Some(rx_crypt::Secret::Text(secret)),
+        };
+        Ok(rx_crypt::unlock(Path::new(&path), secret.as_ref())
+            .map_err(err)?
+            .into_iter()
+            .map(|(offset, r)| UnlockResult {
+                offset,
+                error: r.err().map(err),
+            })
+            .collect())
+    })
+    .await
+}
+
+#[tauri::command]
+fn bitlocker_lock(path: String) -> usize {
+    rx_media::overlay::detach(Path::new(&path))
+}
+
 // ------------------------------------------------------------ safe repair
 
 #[tauri::command]
 async fn repair_check(source: String) -> CmdResult<Vec<rx_repair::Plan>> {
     blocking(move || {
-        let src = FileSource::open(&source).map_err(err)?;
+        let src = FileSource::open_raw(&source).map_err(err)?;
         Ok(rx_repair::diagnose(&src))
     })
     .await
@@ -1106,7 +1256,7 @@ async fn repair_apply(
     blocking(move || {
         let dir = PathBuf::from(&journal_dir);
         guard_output(&source, &dir)?;
-        let plans = rx_repair::diagnose(&FileSource::open(&source).map_err(err)?);
+        let plans = rx_repair::diagnose(&FileSource::open_raw(&source).map_err(err)?);
         let mut out = Vec::new();
         for id in ids {
             let Some(p) = plans.iter().find(|p| p.id == id) else {
@@ -1137,7 +1287,7 @@ async fn repair_apply(
 #[tauri::command]
 async fn partitions_plan(source: String, offsets: Vec<u64>) -> CmdResult<rx_repair::Plan> {
     blocking(move || {
-        let src = FileSource::open(&source).map_err(err)?;
+        let src = FileSource::open_raw(&source).map_err(err)?;
         rx_repair::lost::plan(&src, &offsets).map_err(err)
     })
     .await
@@ -1153,7 +1303,7 @@ async fn partitions_restore(
     blocking(move || {
         let dir = PathBuf::from(&journal_dir);
         guard_output(&source, &dir)?;
-        let src = FileSource::open(&source).map_err(err)?;
+        let src = FileSource::open_raw(&source).map_err(err)?;
         let plan = rx_repair::lost::plan(&src, &offsets).map_err(err)?;
         drop(src);
         let journal = rx_repair::apply(&source, &plan, &dir).map_err(err)?;
@@ -1618,6 +1768,11 @@ fn main() {
             fs_scan,
             fs_recover,
             disk_health,
+            raid_find,
+            raid_save,
+            bitlocker_find,
+            bitlocker_unlock,
+            bitlocker_lock,
             repair_check,
             repair_apply,
             partitions_plan,

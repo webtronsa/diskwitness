@@ -144,7 +144,7 @@ function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], a
     $$("[data-i]", container).forEach((b) => (b.onclick = () => { S.selected = items[+b.dataset.i]; render(list); onPick(S.selected); }));
     const add = $("[data-add]", container);
     if (add) add.onclick = async () => {
-      const f = await pickFile("Open disk image", [{ name: "Disk images", extensions: ["img", "dd", "raw", "bin", "iso", "001", "vhd", "E01", "e01"] }, { name: "All files", extensions: ["*"] }]);
+      const f = await pickFile("Open disk image", [{ name: "Disk images", extensions: ["img", "dd", "raw", "bin", "iso", "001", "vhd", "E01", "e01", "dwraid"] }, { name: "All files", extensions: ["*"] }]);
       if (!f) return;
       const src = { path: f, kind: "image", title: basename(f), detail: "Disk image file", size: 0 };
       S.extraSources = [src, ...S.extraSources.filter((x) => x.path !== f)];
@@ -186,6 +186,8 @@ const NAV = [
   { group: "Disk tools" },
   { id: "drives", label: "Drives & partitions", icon: "layers" },
   { id: "lost", label: "Lost partitions", icon: "radar" },
+  { id: "raid", label: "RAID arrays", icon: "layers" },
+  { id: "bitlocker", label: "BitLocker drives", icon: "lock" },
   { id: "image", label: "Disk imaging", icon: "copy" },
   { id: "health", label: "Drive health", icon: "bolt" },
   { id: "repair", label: "Repair", icon: "check" },
@@ -245,6 +247,8 @@ PAGES.home = {
       ["health", "bolt", "violet", "Is my drive failing?", "Read SMART and reliability counters and get a plain answer before you start."],
       ["image", "copy", "violet", "Failing drive", "Clone a dying disk once, skipping bad sectors, then recover from the copy."],
       ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
+      ["raid", "layers", "blue", "Broken RAID or NAS", "Rebuild an array from its disks or their images, even with a disk missing, then recover from it."],
+      ["bitlocker", "lock", "amber", "Locked by BitLocker", "Open a damaged BitLocker drive with your own password, recovery key or key file."],
       ["evidence", "key", "slate", "Investigate a drive", "Search every sector, build a timeline, compare hash lists, check E01 images and keep a case log."],
       ["drives", "layers", "slate", "Inspect a drive", "Partition map, filesystem details and a sector-level hex view."],
     ];
@@ -919,6 +923,100 @@ PAGES.lost = {
   },
 };
 
+// ============================================================ RAID
+PAGES.raid = {
+  title: "Rebuild a RAID array",
+  sub: "Puts an array back together from its disks or their images, in memory only. The disks are never written to.",
+  render(root) {
+    root.innerHTML = `<div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Add every disk of the array you have</div><p class="card-sub">In any order. If a disk is failing, image it first and add the image.</p>
+      <div data-src></div><div data-list class="mt"></div>
+      <div class="grid-2 mt"><div class="field"><label class="label" for="raid-miss">Disks you don't have</label><select class="input" id="raid-miss"><option value="0">None, all disks are here</option><option value="1">1 missing</option><option value="2">2 missing (RAID 6 only)</option></select></div>
+      <div class="field"><label class="label">&nbsp;</label><label class="row small muted" style="gap:6px"><input type="checkbox" data-raw> Ignore settings stored on the disks</label></div></div>
+      <div class="row mt"><div class="muted small grow">Linux and most NAS arrays store their settings. For others, DiskWitness tries every order, up to 7 disks.</div><button class="btn primary lg" data-start disabled>${ico("radar")} Work out the array</button></div></div><div data-run class="mt"></div>`;
+    const disks = [];
+    const start = $("[data-start]", root);
+    const list = () => {
+      start.disabled = disks.length < 1;
+      $("[data-list]", root).innerHTML = disks.map((d, i) => `<div class="row" style="margin-top:6px">${ico(sourceIcon(d))}<div class="grow ellipsis" title="${esc(d.path)}">${esc(d.title)} <span class="muted small">${esc(d.path)}</span></div><button class="btn sm" data-rm="${i}" aria-label="Remove ${esc(d.title)}">Remove</button></div>`).join("");
+      $$("[data-rm]", root).forEach((b) => (b.onclick = () => { disks.splice(+b.dataset.rm, 1); list(); }));
+    };
+    drivePicker($("[data-src]", root), { kinds: ["disk", "image"], onPick: (s) => { if (!disks.some((d) => d.path === s.path)) disks.push(s); list(); } });
+    start.onclick = () => runTask(async () => {
+      const run = $("[data-run]", root);
+      run.innerHTML = "";
+      start.disabled = true;
+      const pc = progressCard({ title: "Working out how the disks fit together", labels: ["Combinations tried"] });
+      run.appendChild(pc.el);
+      progressSink = (p) => p.task === "raid" && pc.set((p.pos / p.total) * 100, "Trying disk orders and layouts…", [`${num(p.pos)} / ${num(p.total)}`]);
+      let r;
+      try { r = await call("raid_find", { paths: disks.map((d) => d.path), missing: +$("#raid-miss", root).value, fromData: $("[data-raw]", root).checked }); } catch { r = null; }
+      progressSink = null;
+      pc.el.remove();
+      start.disabled = false;
+      if (!r) return;
+      run.innerHTML = r.problems.map((p) => `<div class="callout warn">${ico("alert")}<div>${esc(p)}</div></div>`).join("")
+        + (!r.options.length ? `<div class="card mt"><div class="empty">${ico("layers")}<h3>No array found</h3><div>Check that every disk is added and the number of missing disks is right. ${r.stored ? "You can also ignore the stored settings." : "This works best with Windows and Linux filesystems."}</div></div></div>`
+          : `${r.stored ? "" : `<div class="callout ${r.options.length > 1 ? "warn" : "good"}">${ico(r.options.length > 1 ? "alert" : "check")}<div>${r.options.length > 1 ? `<b>${r.options.length} arrangements fit equally well.</b> Save one, look at the files, and try the next if they don't open.` : "<b>One arrangement fits the data.</b> Open a few recovered files to confirm it before relying on it."}</div></div>`}
+          ${r.options.slice(0, 12).map((o, i) => `<div class="card card-pad mt"><div class="row"><div class="grow"><div class="card-title">${esc(o.title)}</div><p class="card-sub">${[bytes(o.size), o.level, o.config.chunk && o.config.level !== "1" ? `${o.config.chunk / 1024} KiB chunks` : "", o.layout].filter(Boolean).map(esc).join(" · ")}</p></div><button class="btn primary" data-use="${i}">${ico("check")} Save and use</button></div>
+            ${o.config.members.map((m, k) => `<div class="small">Disk ${k + 1}: ${m ? esc(m.path) : '<span class="pill amber">missing, rebuilt from the others</span>'}</div>`).join("")}
+            ${o.notes.map((n) => `<div class="muted small">${esc(n)}</div>`).join("")}</div>`).join("")}`);
+      $$("[data-use]", run).forEach((b) => (b.onclick = async () => {
+        const o = r.options[+b.dataset.use];
+        const f = await dialog.save({ title: "Save array description", defaultPath: "array.dwraid", filters: [{ name: "DiskWitness array", extensions: ["dwraid"] }] });
+        if (!f) return;
+        try { await call("raid_save", { config: o.config, out: f }); } catch { return; }
+        const src = { path: f, kind: "image", title: basename(f), detail: o.title, size: o.size };
+        S.extraSources = [src, ...S.extraSources.filter((x) => x.path !== f)];
+        S.selected = src;
+        toast("Array saved. It is now listed with your drives on every page.", "ok");
+        go("undelete");
+      }));
+    });
+  },
+};
+
+// ============================================================ BITLOCKER
+PAGES.bitlocker = {
+  title: "Open a BitLocker drive",
+  sub: "Unlocks a drive with your own password, recovery key or key file, so the other tools can read it. Nothing is written to the drive.",
+  render(root) {
+    root.innerHTML = `<div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Choose the locked drive or image</div><p class="card-sub">Pick the whole disk, not a drive letter.</p><div data-src></div></div><div data-run class="mt"></div>`;
+    const run = $("[data-run]", root);
+    drivePicker($("[data-src]", root), { kinds: ["disk", "image"], onPick: show });
+    async function show(src) {
+      run.innerHTML = "";
+      let v;
+      try { v = await call("bitlocker_find", { path: src.path }); } catch { return; }
+      if (!v.length) { run.innerHTML = `<div class="card"><div class="empty">${ico("lock")}<h3>No BitLocker volume here</h3><div>If you expected one, its header may be damaged.</div></div></div>`; return; }
+      const names = { suspended: "Protection is suspended, no key needed", tpm: "TPM chip (needs the original computer)", tpm_pin: "TPM chip and PIN (needs the original computer)", key_file: "Key file (.BEK)", recovery_key: "48-digit recovery key", password: "Password", other: "Another method" };
+      run.innerHTML = `${v.map((x) => `<div class="card card-pad mt"><div class="card-title">${esc(x.label || "BitLocker volume")}</div><p class="card-sub">${[bytes(x.length), x.method].filter(Boolean).map(esc).join(" · ")}</p>
+          ${x.error ? `<div class="callout bad">${ico("alert")}<div>${esc(x.error)}</div></div>` : x.protectors.map((p) => `<span class="pill">${esc(names[p] || p)}</span> `).join("")}
+          ${x.recovery_ids.map((id) => `<div class="small" style="margin-top:8px">Recovery key ID: <span class="mono" style="overflow-wrap:anywhere">${esc(id)}</span></div>`).join("")}</div>`).join("")}
+        <div class="card card-pad mt"><div class="card-title"><span class="step-num">2</span>Unlock</div><p class="card-sub">Your key stays in this computer's memory until you lock the drive or close DiskWitness. Recovery keys are often saved at account.microsoft.com/devices/recoverykey.</p>
+          <div class="field"><label class="label" for="bl-key">Password or recovery key</label><input class="input" id="bl-key" type="password" autocomplete="off" spellcheck="false"></div>
+          <div class="row mt"><label class="row small muted" style="gap:6px"><input type="checkbox" data-see> Show</label><button class="btn" data-file>${ico("key")} Use a key file…</button><button class="btn" data-lock>Lock again</button><div class="grow"></div><button class="btn primary" data-go>${ico("lock")} Unlock</button></div><div data-res class="mt"></div></div>`;
+      const key = $("#bl-key", run), res = $("[data-res]", run), btn = $("[data-go]", run);
+      $("[data-see]", run).onchange = (e) => (key.type = e.target.checked ? "text" : "password");
+      const unlock = (keyFile) => runTask(async () => {
+        btn.disabled = true;
+        res.innerHTML = `<div class="muted small">Checking the key. This takes a few seconds on purpose.</div>`;
+        let r;
+        try { r = await call("bitlocker_unlock", { path: src.path, secret: keyFile ? "" : key.value, keyFile }); } catch { r = []; }
+        btn.disabled = false;
+        const ok = r.filter((x) => !x.error);
+        if (ok.length) key.value = "";
+        res.innerHTML = r.filter((x) => x.error).map((x) => `<div class="callout ${ok.length ? "warn" : "bad"}">${ico("alert")}<div>${esc(x.error)}</div></div>`).join("")
+          + (ok.length ? `<div class="callout good">${ico("check")}<div><b>Unlocked.</b> Every page now reads this drive decrypted. <a href="#" data-next>Find deleted files</a>. Repair still works on the locked drive itself.</div></div>` : "");
+        const n = $("[data-next]", res); if (n) n.onclick = (e) => { e.preventDefault(); S.selected = src; go("undelete"); };
+      });
+      btn.onclick = () => unlock(null);
+      key.onkeydown = (e) => { if (e.key === "Enter") unlock(null); };
+      $("[data-file]", run).onclick = async () => { const f = await pickFile("BitLocker key file", [{ name: "BitLocker key", extensions: ["BEK", "bek", "txt"] }]); if (f) unlock(f); };
+      $("[data-lock]", run).onclick = async () => { const n = await call("bitlocker_lock", { path: src.path }); res.innerHTML = ""; toast(n ? "Locked. The key is forgotten." : "This drive was not unlocked.", n ? "ok" : "info"); };
+    }
+  },
+};
+
 // ============================================================ IMAGING
 PAGES.image = {
   title: "Disk imaging",
@@ -1156,6 +1254,11 @@ async function mockInvoke(cmd) {
       { offset: 760000000000, len: 9000000000, fs: "exFAT", label: "", status: "covered", conflict: false, restorable: false, note: "Its space now belongs to partition 3 (Linux filesystem). Recover its files instead." } ],
     partitions_plan: { id: "lost-partitions", title: "Put back 1 lost partition(s)", problem: "The partition table does not list: NTFS, 499.9 GB. The volume(s) are still on the drive.", fix: "Add the volume(s) to the existing GPT. Only the partition table is written; the volumes and their files are not touched.", severity: "critical", writes: [{ offset: 1024, what: "primary GPT partition list", len: 16384, bytes_changed: 71 }, { offset: 512, what: "primary GPT header (LBA 1)", len: 512, bytes_changed: 8 }] },
     partitions_restore: "D:\\Undo\\diskwitness-repair-1782000000-lost-partitions.json",
+    raid_find: { stored: true, problems: [], options: [ { title: 'RAID 5 "nas:2"', level: "RAID 5", layout: "left-symmetric", size: 8001000000000, notes: ["disk 3 of 3 is missing"], config: { diskwitness_raid: 1, level: "5", chunk: 65536, layout: "left-symmetric", members: [ { path: "\\\\.\\PhysicalDrive1", offset: 0, size: 4000500000000 }, { path: "D:\\nas\\disk2.img", offset: 0, size: 4000500000000 }, null ] } } ] },
+    raid_save: null,
+    bitlocker_find: [ { offset: 122683392, length: 499900000256, label: "OFFICE-PC C: 2026/03/02", method: "XTS-AES-128", protectors: ["tpm", "recovery_key"], recovery_ids: ["1A2B3C4D-0000-4000-8000-1234567890AB"], error: null } ],
+    bitlocker_unlock: [ { offset: 122683392, error: null } ],
+    bitlocker_lock: 1,
     repair_check: [
       { id: "gpt-primary", title: "Restore the primary GPT from its backup", problem: "The primary GPT partition table at the start of the disk is missing or damaged, so Windows and macOS may show the disk as empty or uninitialised.", fix: "Rebuild it from the intact backup copy at the end of the disk (128 partition slot(s)). Partitions and files are not touched.", severity: "critical", writes: [{ offset: 512, what: "primary GPT header (LBA 1)", len: 512, bytes_changed: 92 }] },
       { id: "boot-ntfs@1048576", title: "Restore the NTFS boot sector of partition 2 “Data”", problem: "The NTFS boot sector of partition 2 “Data” (999.0 GB) is damaged, so Windows shows it as RAW and offers to format it. Do not format it.", fix: "Copy NTFS's own backup boot sector (the last sector of the volume) over the damaged one. The MFT and files are not touched.", severity: "critical", writes: [{ offset: 1048576, what: "NTFS boot sector of partition 2 “Data”", len: 512, bytes_changed: 498 }] },

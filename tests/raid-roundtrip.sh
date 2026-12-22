@@ -48,7 +48,7 @@ while read -r name level n chunk layout meta fs; do
   sudo cp "$WORK/lost.bin" "$WORK/mnt/Docs/lost.bin"; sync
   sudo rm "$WORK/mnt/Docs/lost.bin"; sync
   sudo umount "$WORK/mnt"
-  want=$(sudo sha256sum < "$MD")
+  want=$(sudo cat "$MD" | sha256sum)
   sudo mdadm --stop "$MD" 2>/dev/null
   for l in "${loops[@]}"; do sudo losetup -d "$l"; done
   before=$(cat "$d"/*.img | sha256sum)

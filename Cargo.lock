@@ -753,6 +753,7 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "rx-carve",
+ "rx-crypt",
  "rx-evidence",
  "rx-forensic",
  "rx-fs",
