@@ -98,6 +98,11 @@ enum Cmd {
         #[arg(long)]
         to: Option<String>,
     },
+    /// AI helper: runs on this computer, only advises, and is an optional 3.4 GB download
+    Ai {
+        #[command(subcommand)]
+        action: AiCmd,
+    },
     /// What was done on a computer: web history, downloads, USB drives, programs, opened files, photo details
     Activity {
         /// Disk, image, or a folder of copied files
@@ -416,6 +421,95 @@ static NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 fn outcome(s: String) {
     println!("{s}");
     NOTES.lock().unwrap().push(s);
+}
+
+#[derive(Subcommand)]
+enum AiCmd {
+    /// Download the AI helper. Choose a folder that is NOT on a drive you want to recover files from
+    Setup {
+        #[arg(long)]
+        folder: Option<PathBuf>,
+    },
+    /// Ask about results, or what to do next
+    Ask {
+        question: String,
+        /// Text file with results to explain, such as saved output of another command
+        #[arg(long)]
+        about: Option<PathBuf>,
+    },
+    /// Say what each recovered document in a folder is about, or find one
+    Sort {
+        folder: PathBuf,
+        /// Only show documents that fit this description
+        #[arg(long)]
+        find: Option<String>,
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
+}
+
+fn ai(action: AiCmd) -> Result<()> {
+    use rx_ai::{setup, Helper};
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let start = || {
+        eprintln!("starting the AI helper…");
+        Helper::start(&setup::folder()?, &stop)
+    };
+    match action {
+        AiCmd::Setup { folder } => {
+            let dir = folder.map_or_else(setup::folder, Ok)?;
+            let mut p = progress_line();
+            setup::install(&dir, |s, d, t| {
+                p(s, d, t);
+                true
+            })?;
+            eprintln!();
+            println!("AI helper ready in {}", dir.display());
+        }
+        AiCmd::Ask { question, about } => {
+            let facts = match about {
+                Some(p) => std::fs::read_to_string(p)?,
+                None => "Nothing has been scanned yet.".into(),
+            };
+            let a = start()?.explain(&facts, &question, &stop)?;
+            println!("{}", a.answer);
+            for s in a.next_steps {
+                println!("next: {}: {}", s.tool, s.why);
+            }
+        }
+        AiCmd::Sort { folder, find, csv } => {
+            let h = start()?;
+            let mut p = progress_line();
+            let r = h.sort(&folder, &stop, &mut p)?;
+            eprintln!();
+            let show: Vec<usize> = match &find {
+                Some(w) => h.find(&r.files, w, &stop, |_, _| {})?,
+                None => (0..r.files.len()).collect(),
+            };
+            for &i in &show {
+                let f = &r.files[i];
+                println!("{:<24} {}  {}", f.kind, f.path.display(), f.summary);
+            }
+            if show.is_empty() {
+                println!("nothing found");
+            }
+            if r.failed > 0 {
+                println!("{} document(s) could not be described", r.failed);
+            }
+            if let Some(out) = csv {
+                use std::io::Write;
+                let mut w = std::fs::File::create(out)?;
+                writeln!(w, "kind,file,ai_summary")?;
+                let c = rx_forensic::csv;
+                for &i in &show {
+                    let f = &r.files[i];
+                    let path = f.path.display().to_string();
+                    writeln!(w, "{},{},{}", c(&f.kind), c(&path), c(&f.summary))?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn progress_line() -> impl FnMut(&str, u64, u64) {
@@ -802,6 +896,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             }
             file_hash_note("timeline", &out)?;
         }
+        Cmd::Ai { action } => ai(action)?,
         Cmd::Activity { source, only, csv } => {
             use rx_forensic::activity::{collect, write_csv, Kind};
             unlock(&source)?;

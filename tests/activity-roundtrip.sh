@@ -55,8 +55,17 @@ if command -v google-chrome >/dev/null; then
   echo '<title>Witness page</title>hello' > "$W/www/real.html"
   (cd "$W/www" && exec python3 -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1) &
   sleep 1
-  timeout 40 google-chrome --headless=new --no-sandbox --no-first-run --user-data-dir="$W/prof" --remote-debugging-port=9333 http://127.0.0.1:8123/real.html >/dev/null 2>&1 &
-  sleep 12; pkill -TERM chrome || true; sleep 3
+  timeout 100 google-chrome --headless=new --no-sandbox --no-first-run --user-data-dir="$W/prof" --remote-debugging-port=9333 http://127.0.0.1:8123/real.html >/dev/null 2>&1 &
+  # SQLite itself says when Chrome has saved the visit, so a slow Chrome is not
+  # mistaken for a fault in the reader.
+  saved=0
+  for i in $(seq 40); do
+    sleep 2; rm -rf "$W/peek"; mkdir "$W/peek"; cp "$W"/prof/Default/History* "$W/peek/" 2>/dev/null || continue
+    saved=$(python3 -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute(\"select count(*) from visits v join urls u on u.id=v.url where u.url like '%real.html'\").fetchone()[0])" "$W/peek/History" 2>/dev/null || echo 0)
+    [ "$saved" -gt 0 ] && break
+  done
+  pkill -TERM chrome || true; sleep 3
+  [ "$saved" -gt 0 ] || { echo "FAIL Chrome itself never saved the visit"; fail=1; }
   mkdir -p "$W/mnt/Users/Cat/AppData/Local/Google/Chrome/User Data/Default"
   cp "$W"/prof/Default/History* "$W/mnt/Users/Cat/AppData/Local/Google/Chrome/User Data/Default/" || true
   real=1

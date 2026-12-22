@@ -137,6 +137,24 @@ jobs:
       - run: cargo build -p diskwitness
       - run: tests/activity-roundtrip.sh
 
+  ai:
+    # The real engine and model, on made-up documents and results.
+    name: AI helper (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p diskwitness
+      - run: tests/ai-helper.sh
+
   mac-filesystems:
     # Phase 2: deleted-file recovery on real HFS+ and APFS volumes.
     name: Mac undelete round-trip (HFS+, APFS)
