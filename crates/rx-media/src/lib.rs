@@ -11,6 +11,7 @@ pub mod health;
 pub mod imaging;
 pub mod overlay;
 pub mod raid;
+pub mod vdisk;
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -74,6 +75,8 @@ enum Inner {
     Ewf(Box<ewf::EwfImage>),
     /// The array a `.dwraid` file describes.
     Raid(raid::RaidSource),
+    /// The disk inside a virtual machine's disk file.
+    Virtual(Box<vdisk::VirtualDisk>),
 }
 
 /// Alignment used for reads from raw devices: covers 512e and 4Kn drives.
@@ -98,6 +101,8 @@ impl FileSource {
             Inner::Ewf(Box::new(e))
         } else if raid::is_config(&path) {
             Inner::Raid(raid::RaidConfig::load(&path)?.open()?)
+        } else if let Some(v) = Self::open_virtual(&path)? {
+            Inner::Virtual(Box::new(v))
         } else {
             Inner::Plain
         };
@@ -113,6 +118,7 @@ impl FileSource {
         let size = match &inner {
             Inner::Ewf(e) => e.size(),
             Inner::Raid(r) => r.size(),
+            Inner::Virtual(v) => v.size(),
             Inner::Plain => Self::detect_size(&mut file)?,
         };
         Ok(Self {
@@ -123,6 +129,13 @@ impl FileSource {
             inner,
             overlays: Vec::new(),
         })
+    }
+
+    fn open_virtual(path: &Path) -> Result<Option<vdisk::VirtualDisk>> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        vdisk::open(path).map_err(|source| MediaError::Io { offset: 0, source })
     }
 
     /// The evidence image behind this source, if it is one.
@@ -185,6 +198,11 @@ impl FileSource {
         match &self.inner {
             Inner::Ewf(e) => return BlockSource::read_at(e.as_ref(), offset, buf),
             Inner::Raid(r) => return r.read_at(offset, buf),
+            Inner::Virtual(v) => {
+                return v
+                    .read_at(offset, buf)
+                    .map_err(|source| MediaError::Io { offset, source })
+            }
             Inner::Plain => {}
         }
         let mut f = self.file.lock().expect("media lock poisoned");

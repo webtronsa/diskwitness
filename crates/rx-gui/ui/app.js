@@ -145,7 +145,7 @@ function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], a
     $$("[data-i]", container).forEach((b) => (b.onclick = () => { S.selected = items[+b.dataset.i]; render(list); onPick(S.selected); }));
     const add = $("[data-add]", container);
     if (add) add.onclick = async () => {
-      const f = await pickFile("Open disk image", [{ name: "Disk images", extensions: ["img", "dd", "raw", "bin", "iso", "001", "vhd", "E01", "e01", "dwraid"] }, { name: "All files", extensions: ["*"] }]);
+      const f = await pickFile("Open disk image", [{ name: "Disk images", extensions: ["img", "dd", "raw", "bin", "iso", "001", "vmdk", "vhd", "vhdx", "qcow2", "vdi", "E01", "e01", "dwraid"] }, { name: "All files", extensions: ["*"] }]);
       if (!f) return;
       const src = { path: f, kind: "image", title: basename(f), detail: "Disk image file", size: 0 };
       S.extraSources = [src, ...S.extraSources.filter((x) => x.path !== f)];

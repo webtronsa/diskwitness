@@ -30,6 +30,9 @@ impl Target {
         if rx_media::raid::is_config(std::path::Path::new(path)) {
             bail!("{path} describes a rebuilt array, which is read-only; save it as one image and repair that instead");
         }
+        if rx_media::vdisk::is_virtual(std::path::Path::new(path)) {
+            bail!("{path} is a virtual machine disk, which is read-only here; save it as a plain image and repair that instead");
+        }
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
