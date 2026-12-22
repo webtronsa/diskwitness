@@ -4,6 +4,7 @@
 //! carved files are not padded with trailing garbage.
 
 pub mod formats;
+mod more;
 
 use rx_media::BlockSource;
 use serde::Serialize;
@@ -41,6 +42,10 @@ pub trait Carver: Send + Sync {
                 Parse::NeedMore => win = (win * 4).min(avail),
             }
         }
+    }
+    /// The usual extension for this one: a ZIP may be a Word document.
+    fn ext_of(&self, _src: &dyn BlockSource, _off: u64, _len: u64) -> &'static str {
+        self.ext()
     }
     /// Parse `buf` (starting at the header). `eof` is true when `buf` is the
     /// largest window available.
@@ -83,7 +88,9 @@ impl Default for ScanOptions {
 }
 
 pub fn default_carvers() -> Vec<Box<dyn Carver>> {
-    formats::all()
+    let mut v = formats::all();
+    v.extend(more::all());
+    v
 }
 
 /// Scan a source for files. `on_hit` is called for each validated hit;
@@ -134,7 +141,7 @@ pub fn scan(
                         offset: pos + i,
                         len,
                         format: c.name(),
-                        ext: c.ext(),
+                        ext: c.ext_of(src, pos + i, len),
                     };
                     on_hit(&h);
                     hits.push(h);

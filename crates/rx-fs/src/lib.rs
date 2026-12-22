@@ -1,15 +1,22 @@
 //! Filesystem engines: deleted-file recovery for NTFS, FAT12/16/32, exFAT,
-//! ext2/3/4, HFS+ and APFS ([`undelete`]), the Recycle Bin parser and boot-sector identification.
+//! ReFS, ext2/3/4, XFS, Btrfs, HFS+, APFS and discs ([`undelete`]), the Recycle Bin parser and boot-sector identification.
 
 pub mod apfs;
 pub mod bootsector;
+pub mod btrfs;
 pub mod exfat;
 pub mod ext4;
 pub mod fat;
 pub mod hfsplus;
 pub mod ntfs;
+pub mod optical;
+pub mod packed;
+pub mod raidscan;
 pub mod recyclebin;
+pub mod refs;
 pub mod undelete;
+pub mod vss;
+pub mod xfs;
 
 /// Convert a Windows FILETIME (100 ns since 1601) to Unix seconds.
 pub fn filetime_to_unix(ft: u64) -> i64 {

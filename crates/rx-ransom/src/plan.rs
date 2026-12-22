@@ -54,8 +54,8 @@ pub fn recommend(r: &ScanReport, shadows: Option<usize>) -> Vec<Step> {
         )),
         Some(_) => s.push(step(
             "Shadow copies were deleted",
-            "Phase 2 will recover VSS store remnants from the disk image; until then, skip.",
-            None,
+            "None are left on this computer. If you have an older image of the drive, or its disk, look for snapshots in that.",
+            Some("diskwitness snapshots E:\\case\\disk0.img"),
         )),
         None => s.push(step(
             "Check Volume Shadow Copies",

@@ -8,13 +8,15 @@ members = [
     "crates/rx-fs",
     "crates/rx-ransom",
     "crates/rx-repair",
+    "crates/rx-crypt",
     "crates/rx-forensic",
+    "crates/rx-ai",
     "crates/rx-cli",
     "crates/rx-gui",
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -25,8 +27,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 sha1 = "0.10"
+aes = "0.8"
+base64 = "0.21"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 md-5 = "0.10"
 flate2 = "1"
+ruzstd = "0.8"
 aho-corasick = "1"
 blake3 = "1"
 hex = "0.4"
@@ -43,8 +50,22 @@ rx-carve = { path = "crates/rx-carve" }
 rx-fs = { path = "crates/rx-fs" }
 rx-ransom = { path = "crates/rx-ransom" }
 rx-forensic = { path = "crates/rx-forensic" }
+rx-ai = { path = "crates/rx-ai" }
+rx-crypt = { path = "crates/rx-crypt" }
 rx-repair = { path = "crates/rx-repair" }
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Key stretching takes about a million hashes; unoptimised that is minutes.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

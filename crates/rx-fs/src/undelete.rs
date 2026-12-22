@@ -1,12 +1,13 @@
 //! Filesystem-level recovery of deleted files: names, folders, timestamps
 //! and the exact clusters a file used, read from NTFS, FAT12/16/32, exFAT,
-//! ext2/3/4, HFS+ and APFS metadata. Read-only: everything here takes a [`BlockSource`].
+//! ReFS, ext2/3/4, XFS, Btrfs, HFS+ and APFS metadata. Read-only: everything here takes a [`BlockSource`].
 //!
 //! Each engine reports how much of a deleted file's space is still
 //! unallocated ([`Entry::intact_percent`]). Unallocated is not proof the data
 //! is untouched, but allocated space has almost certainly been reused.
 
 use crate::bootsector::{identify, FsKind};
+use crate::packed::Packed;
 use rx_media::{BlockSource, SliceSource};
 use serde::Serialize;
 use std::io::Write;
@@ -71,6 +72,9 @@ pub struct Entry {
     pub extents: Vec<Extent>,
     #[serde(skip)]
     pub resident: Option<Vec<u8>>,
+    /// Compressed data for some of the extents, which are marked sparse.
+    #[serde(skip)]
+    pub packed: Vec<Packed>,
 }
 
 impl Entry {
@@ -91,6 +95,7 @@ impl Entry {
             note: None,
             extents: vec![],
             resident: None,
+            packed: vec![],
         }
     }
 }
@@ -137,6 +142,10 @@ enum Volume {
     Ext,
     HfsPlus,
     Apfs,
+    Xfs,
+    Btrfs,
+    Refs,
+    Optical,
 }
 
 impl Volume {
@@ -144,12 +153,21 @@ impl Volume {
         if let Some(i) = vol.read_vec(0, 512).ok().as_deref().and_then(identify) {
             return Some(Volume::Boot(i.kind));
         }
-        if crate::apfs::detect(vol) {
+        if crate::refs::detect(vol) {
+            Some(Volume::Refs)
+        } else if crate::apfs::detect(vol) {
             Some(Volume::Apfs)
         } else if crate::hfsplus::detect(vol) {
             Some(Volume::HfsPlus)
+        } else if crate::xfs::detect(vol) {
+            Some(Volume::Xfs)
+        } else if crate::ext4::detect(vol) {
+            Some(Volume::Ext)
         } else {
-            crate::ext4::detect(vol).then_some(Volume::Ext)
+            // Last: spare Btrfs headers outlive a new format.
+            crate::btrfs::detect(vol)
+                .then_some(Volume::Btrfs)
+                .or_else(|| crate::optical::detect(vol).then_some(Volume::Optical))
         }
     }
 
@@ -159,6 +177,10 @@ impl Volume {
             Volume::Ext => "EXT4".into(),
             Volume::HfsPlus => "HFS+".into(),
             Volume::Apfs => "APFS".into(),
+            Volume::Xfs => "XFS".into(),
+            Volume::Btrfs => "Btrfs".into(),
+            Volume::Refs => "ReFS".into(),
+            Volume::Optical => "ISO/UDF".into(),
         }
     }
 }
@@ -178,6 +200,10 @@ fn scan_volume(
         Volume::Ext => crate::ext4::scan(vol, opts, progress),
         Volume::HfsPlus => crate::hfsplus::scan(vol, opts, progress),
         Volume::Apfs => crate::apfs::scan(vol, opts, progress),
+        Volume::Xfs => crate::xfs::scan(vol, opts, progress),
+        Volume::Btrfs => crate::btrfs::scan(vol, opts, progress),
+        Volume::Refs => crate::refs::scan(vol, opts, progress),
+        Volume::Optical => crate::optical::scan(vol, opts, progress),
     }
 }
 
@@ -189,9 +215,19 @@ pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) ->
     let head = src.read_vec(0, 512).ok();
     if head.as_deref().and_then(identify).is_some() {
         targets.push((0, src.size()));
-    } else if let Ok(t) = rx_partition::read_table(src) {
+    } else if let Ok(t) = rx_partition::volumes(src) {
         for p in t.partitions {
             targets.push((p.offset(), p.len()));
+        }
+    }
+    // Discs that a computer can start from have a partition table as well,
+    // which describes parts of the disc.
+    if !targets.is_empty() {
+        let disc = src
+            .read_vec(32768, 6)
+            .is_ok_and(|b| b.len() == 6 && &b[1..] == b"CD001");
+        if disc && Volume::detect(src).is_some_and(|v| matches!(v, Volume::Optical)) {
+            targets = vec![(0, src.size())];
         }
     }
     if targets.is_empty() && Volume::detect(src).is_some() {
@@ -251,11 +287,20 @@ pub fn recover(src: &dyn BlockSource, e: &Entry, out: &mut dyn Write) -> anyhow:
     }
     let mut left = e.size;
     let mut buf = vec![0u8; 1 << 20];
-    for x in &e.extents {
+    for (i, x) in e.extents.iter().enumerate() {
         let mut pos = 0u64;
+        let unpacked = match e.packed.binary_search_by_key(&i, |p| p.extent) {
+            Ok(k) => Some((e.packed[k].read(src, e.volume_offset)?, e.packed[k].skip)),
+            Err(_) => None,
+        };
         while pos < x.len && left > 0 {
             let n = (x.len - pos).min(left).min(buf.len() as u64) as usize;
-            if x.sparse {
+            if let Some((d, skip)) = &unpacked {
+                let from = (skip + pos) as usize;
+                let have = d.get(from..(from + n).min(d.len())).unwrap_or_default();
+                buf[..have.len()].copy_from_slice(have);
+                buf[have.len()..n].fill(0);
+            } else if x.sparse {
                 buf[..n].fill(0);
             } else {
                 src.read_at(e.volume_offset + x.offset + pos, &mut buf[..n])?;

@@ -1,7 +1,8 @@
 //! Keyword search over every byte of a source, so text in deleted and
 //! unallocated space is found too. Each word is matched as plain text and as
-//! UTF-16, the form Windows uses. Compressed or encrypted content (including
-//! the text inside .docx and .pdf files) is not decoded.
+//! UTF-16, the form Windows uses. [`documents`] then opens the PDFs, Office
+//! files and ZIP archives, whose text is compressed on the drive. Encrypted
+//! content is not decoded.
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use anyhow::{bail, Result};
@@ -28,6 +29,77 @@ pub struct Found {
     pub truncated: bool,
     /// Ranges that could not be read, so were not searched.
     pub unreadable: Vec<(u64, u64)>,
+    /// Documents and archives opened by [`documents`].
+    pub opened: usize,
+    /// Documents that hold no readable text: locked, scanned or damaged.
+    pub closed: Vec<String>,
+}
+
+/// Compressed kinds of document, up to `MAX_DOC` bytes each.
+const PACKED: [&str; 12] = [
+    "pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "odt", "ods", "odp", "epub", "zip",
+];
+const MAX_DOC: u64 = 256 << 20;
+
+/// Search the text inside documents and archives, live and deleted, and add
+/// what is found to `found`. The offset of such a hit is where its file starts.
+pub fn documents(
+    src: &dyn BlockSource,
+    words: &[String],
+    files: &[Entry],
+    limit: usize,
+    found: &mut Found,
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> Result<()> {
+    let words: Vec<&String> = words.iter().filter(|w| !w.trim().is_empty()).collect();
+    let ac = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .match_kind(MatchKind::Standard)
+        .build(&words)?;
+    let list: Vec<&Entry> = files
+        .iter()
+        .filter(|f| !f.is_dir && (1..=MAX_DOC).contains(&f.size))
+        .filter(|f| {
+            let ext = f.path.rsplit_once('.').map(|e| e.1.to_ascii_lowercase());
+            ext.is_some_and(|e| PACKED.contains(&&*e))
+        })
+        .collect();
+    for (i, f) in list.iter().enumerate() {
+        if !progress(i as u64, list.len() as u64) {
+            break;
+        }
+        let mut data = Vec::new();
+        // Whatever could be read is still worth searching.
+        let _ = rx_fs::undelete::recover(src, f, &mut data);
+        let parts = rx_ai::text::parts(&data);
+        if parts.is_empty() {
+            found.closed.push(f.path.clone());
+            continue;
+        }
+        found.opened += 1;
+        for (inner, text) in parts {
+            for m in ac.find_overlapping_iter(&text) {
+                if found.hits.len() >= limit {
+                    found.truncated = true;
+                    return Ok(());
+                }
+                let first = f.extents.iter().find(|x| !x.sparse);
+                found.hits.push(Hit {
+                    offset: f.volume_offset + first.map_or(0, |x| x.offset),
+                    word: words[m.pattern().as_usize()].clone(),
+                    encoding: "inside",
+                    context: context(text.as_bytes(), m.start(), m.end(), false),
+                    file: Some(if inner.is_empty() {
+                        f.path.clone()
+                    } else {
+                        format!("{} > {inner}", f.path)
+                    }),
+                    deleted: f.deleted,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Search `src`. `files` maps hits to files. `progress` returns false to stop.

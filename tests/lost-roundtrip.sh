@@ -87,3 +87,34 @@ make_disk mbr.img dos 4
 cp mbr.img c.img
 dd if=/dev/zero of=c.img bs=512 count=1 conv=notrunc status=none
 check erased-mbr c.img "$(table mbr.img)" 4 mbr.img
+
+# XFS and Btrfs refuse to be as small as the volumes above.
+truncate -s 600M big.img
+printf 'label: gpt\nstart=2048, size=655360\nstart=657408, size=262144\n' | sfdisk -q big.img
+i=0
+for fs in xfs btrfs; do
+  read -r start size < <(table big.img | jq -r ".[$i] | @tsv")
+  loop big.img $((start * 512)) $((size * 512))
+  if [ $fs = xfs ]; then sudo mkfs.xfs -q -L data "$LOOP"; else sudo mkfs.btrfs -q -L pool "$LOOP"; fi
+  sudo mount "$LOOP" mnt; head -c 3000000 /dev/urandom | sudo tee mnt/file.bin >/dev/null
+  sudo sha256sum mnt/file.bin | cut -d' ' -f1 > big.$i.sum; sudo umount mnt; unloop; i=$((i + 1))
+done
+T=$(table big.img)
+cp --sparse=always big.img d.img
+dd if=/dev/zero of=d.img bs=512 count=34 conv=notrunc status=none
+dd if=/dev/zero of=d.img bs=512 count=33 seek=$((600 * 2048 - 33)) conv=notrunc status=none
+cp --sparse=always d.img before.img
+"$BIN" find-partitions d.img | tee found.txt
+[ "$(grep -c LOST found.txt)" = 2 ] || die "xfs and btrfs: expected two lost volumes"
+"$BIN" repair partitions d.img --at all --journal j-big --yes
+[ "$(table d.img)" = "$T" ] || die "xfs and btrfs: table is $(table d.img), expected $T"
+for i in 0 1; do
+  read -r start size < <(table d.img | jq -r ".[$i] | @tsv")
+  loop d.img $((start * 512)) $((size * 512)) -r
+  sudo mount -o ro "$LOOP" mnt
+  [ "$(sudo sha256sum mnt/file.bin | cut -d' ' -f1)" = "$(cat big.$i.sum)" ] || die "xfs and btrfs: file $i"
+  sudo umount mnt; unloop
+done
+"$BIN" repair undo j-big/*.json --target d.img --yes
+cmp d.img before.img || die "xfs and btrfs: undo is not exact"
+echo "PASS: lost XFS and Btrfs partitions put back, files intact, undo exact"

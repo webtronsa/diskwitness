@@ -34,6 +34,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Activity traces of a real Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo build -p diskwitness
+          tests/activity-windows.ps1
       - name: Build release CLI
         run: cargo build --release -p diskwitness
       - uses: actions/upload-artifact@v4
@@ -76,21 +81,176 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y jq ntfs-3g dosfstools exfatprogs hfsprogs
+      - run: sudo apt-get update && sudo apt-get install -y jq ntfs-3g dosfstools exfatprogs hfsprogs xfsprogs btrfs-progs
       - run: cargo build -p diskwitness
       - run: tests/lost-roundtrip.sh
 
-  forensics:
-    # Evidence images made by libewf, an independent tool.
-    name: forensic tools (E01, search, timeline, hash sets, case log)
+  raid:
+    # Phase 3: arrays made by Linux md, rebuilt with disks missing.
+    name: RAID round-trip (md arrays 0, 1, 5, 6, 10, missing disks)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y ewf-tools xxd
+      - run: sudo apt-get update && sudo apt-get install -y mdadm ntfs-3g zip
+      - run: sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+      - run: cargo build -p diskwitness
+      - run: tests/raid-roundtrip.sh
+
+  bitlocker:
+    # Phase 3: volumes encrypted by Windows, from the cryptsetup project's
+    # test set, compared with their known contents.
+    name: BitLocker round-trip (Windows volumes, every cipher)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y cryptsetup-bin xz-utils
+      - run: git clone -q --depth 1 --branch v2.8.9 https://gitlab.com/cryptsetup/cryptsetup.git ../cryptsetup
+      - run: cargo build -p diskwitness
+      - run: tests/bitlocker-roundtrip.sh ../cryptsetup/tests/bitlk-images.tar.xz
+
+  discs:
+    name: discs round-trip (ISO 9660, Joliet, Rock Ridge, sessions, UDF)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y genisoimage xorriso udftools
+      # Writing UDF needs a part of Linux that is not always on offer.
+      - run: sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+      - run: cargo build -p diskwitness
+      - run: tests/disc-roundtrip.sh
+
+  luks:
+    name: LUKS and LVM round-trip (Linux encryption, logical volumes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y cryptsetup-bin lvm2
+      - run: cargo build -p diskwitness
+      - run: tests/luks-roundtrip.sh
+
+  forensics:
+    # Evidence images made by libewf, an independent tool.
+    name: forensic tools (E01, search, documents, surface scan, hash sets, case log)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y ewf-tools xxd zip dmsetup libreoffice-writer-nogui && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
       - run: cargo build -p diskwitness
       - run: tests/forensic-roundtrip.sh
+
+  activity:
+    # Browser history (with its write-ahead log) and photo details, live and
+    # deleted, on a real disk image. Photos are tagged by ExifTool.
+    name: activity traces (browser history, downloads, photos)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl ntfs-3g python3-pil
+      - run: cargo build -p diskwitness
+      - run: tests/activity-roundtrip.sh
+
+  ai:
+    # The real engine and model, on made-up documents and results.
+    name: AI helper (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p diskwitness
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ghostscript qpdf libreoffice-writer-nogui python3-reportlab
+          tests/pdf-text.sh
+      - run: tests/ai-helper.sh
+
+  carve:
+    name: deep scan round-trip (real files of every kind)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg imagemagick p7zip-full rar libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui sqlite3 qemu-utils
+      - run: cargo build -p diskwitness
+      - run: tests/carve-roundtrip.sh
+
+  refs:
+    # Only Windows can make these.
+    name: undelete round-trip (ReFS, UDF, shadow copies, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p diskwitness
+      - shell: pwsh
+        run: tests/refs-roundtrip.ps1
+      - shell: pwsh
+        if: always()
+        run: tests/udf-roundtrip.ps1
+      - shell: pwsh
+        if: always()
+        run: tests/vss-roundtrip.ps1
+
+  capacity:
+    name: fake flash-drive test (wrapping, lost and failing writes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y dmsetup dosfstools
+      - run: cargo build -p diskwitness
+      - run: tests/capacity-roundtrip.sh
+
+  linux-filesystems:
+    name: undelete round-trip (XFS, Btrfs, compression, subvolumes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y xfsprogs btrfs-progs
+      - run: cargo build -p diskwitness
+      - run: tests/linux-roundtrip.sh
+
+  virtual-disks:
+    name: virtual disks (VMDK, VHD, VHDX, QCOW2, VDI, snapshots)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y qemu-utils ntfs-3g
+      - run: cargo build -p diskwitness
+      - run: tests/vdisk-roundtrip.sh
 
   mac-filesystems:
     # Phase 2: deleted-file recovery on real HFS+ and APFS volumes.

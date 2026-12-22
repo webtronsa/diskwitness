@@ -93,12 +93,12 @@ pub(crate) struct Copy {
 }
 
 pub(crate) fn read_copy(src: &dyn BlockSource, lba: u64) -> Option<Copy> {
-    let header = parse(&src.read_vec(lba * SECTOR, 512).ok()?)?;
+    let header = parse(&src.read_full(lba * SECTOR, 512).ok()?)?;
     if header.my_lba != lba {
         return None;
     }
     let array = src
-        .read_vec(
+        .read_full(
             header.entries_lba * SECTOR,
             (header.array_sectors() * SECTOR) as usize,
         )

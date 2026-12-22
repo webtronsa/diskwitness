@@ -1,0 +1,44 @@
+name: Fuzz
+
+# Feeds damaged data to everything that reads disks and files.
+on:
+  pull_request:
+    paths: ["crates/**", "fuzz/**", ".github/workflows/fuzz.yml"]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [filesystems, containers, files]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo install cargo-fuzz --locked
+      - run: sudo apt-get update && sudo apt-get install -y ntfs-3g dosfstools exfatprogs hfsprogs e2fsprogs genisoimage udftools qemu-utils ewf-tools cryptsetup-bin zip
+      - name: Make small volumes and files to start from
+        run: fuzz/seeds.sh seeds
+      - name: Run
+        env:
+          SEED_IMAGES: ${{ github.workspace }}/seeds/volumes
+          SECONDS_EACH: ${{ github.event_name == 'pull_request' && 240 || 3000 }}
+        run: |
+          mkdir -p fuzz/corpus/${{ matrix.target }}
+          cargo fuzz run ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} seeds/${{ matrix.target }} -- \
+            -max_total_time=$SECONDS_EACH -max_len=1000000 -timeout=20 -rss_limit_mb=6000 -print_final_stats=1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts

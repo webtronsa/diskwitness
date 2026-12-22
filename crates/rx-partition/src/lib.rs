@@ -2,6 +2,8 @@
 //! backup header. All parsing is bounds-checked; damaged tables produce
 //! warnings, never panics.
 
+mod lvm;
+
 use rx_media::{BlockSource, SECTOR};
 use serde::Serialize;
 
@@ -9,6 +11,8 @@ use serde::Serialize;
 pub enum Scheme {
     Mbr,
     Gpt,
+    /// A logical volume inside a partition.
+    Lvm,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,6 +110,19 @@ pub fn gpt_type_name(guid: &str) -> &'static str {
         "7C3457EF-0000-11AA-AA11-00306543ECAC" => "Apple APFS",
         _ => "Unknown",
     }
+}
+
+/// The partition table, and the logical volumes inside Linux LVM partitions.
+pub fn volumes(src: &dyn BlockSource) -> anyhow::Result<Table> {
+    let mut t = read_table(src)?;
+    let mut places: Vec<u64> = t.partitions.iter().map(Partition::offset).collect();
+    if places.is_empty() {
+        places.push(0);
+    }
+    for at in places {
+        lvm::add(src, at, &mut t);
+    }
+    Ok(t)
 }
 
 pub fn read_table(src: &dyn BlockSource) -> anyhow::Result<Table> {

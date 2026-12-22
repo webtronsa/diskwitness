@@ -14,9 +14,11 @@
 //!    only where the disk still holds exactly what the repair wrote.
 
 pub mod boot;
+pub mod capacity;
 pub mod gpt;
 pub mod lost;
 mod target;
+pub use target::on_same_drive;
 
 use anyhow::{bail, Context, Result};
 use rx_media::BlockSource;
@@ -147,8 +149,31 @@ pub fn load_journal(path: &Path) -> Result<Journal> {
     Ok(j)
 }
 
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn new_journal_path(dir: &Path, id: &str) -> PathBuf {
+    let safe: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    dir.join(format!("diskwitness-repair-{}-{safe}.json", now_unix()))
+}
+
 /// Refuse to keep the journal on the disk being repaired.
 fn check_journal_location(target: &str, journal_dir: &Path) -> Result<()> {
+    if target::on_same_drive(target, journal_dir) {
+        bail!("the journal must be saved on a different drive from the one being repaired");
+    }
     let t = target.to_ascii_uppercase();
     let j = std::path::absolute(journal_dir)?
         .to_string_lossy()
@@ -190,26 +215,11 @@ pub fn apply(target_path: &str, plan: &Plan, journal_dir: &Path) -> Result<PathB
     }
 
     // 2. Journal first, flushed to another drive.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let safe_id: String = plan
-        .id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let path = journal_dir.join(format!("diskwitness-repair-{now}-{safe_id}.json"));
+    let path = new_journal_path(journal_dir, &plan.id);
     let mut j = Journal {
         format: JOURNAL_FORMAT.into(),
         tool_version: env!("CARGO_PKG_VERSION").into(),
-        created_unix: now,
+        created_unix: now_unix(),
         target: target_path.into(),
         target_size: t.size(),
         plan_id: plan.id.clone(),
@@ -287,6 +297,9 @@ pub fn undo(journal_path: &Path, target_override: Option<&str>) -> Result<UndoRe
             j.target_size
         );
     }
+    // A size test may have been cut off on a drive that garbles what it is
+    // given, so its blocks are put back whatever they hold now.
+    let any = j.plan_id == capacity::PLAN;
     // Check everything before writing anything.
     let mut todo = Vec::new();
     let mut already = 0;
@@ -298,7 +311,7 @@ pub fn undo(journal_path: &Path, target_override: Option<&str>) -> Result<UndoRe
         let now = sha(&t.read(w.offset, old.len())?);
         if now == w.old_sha256 {
             already += 1;
-        } else if now == w.new_sha256 {
+        } else if now == w.new_sha256 || any {
             todo.push((w, old));
         } else {
             bail!(
@@ -312,7 +325,7 @@ pub fn undo(journal_path: &Path, target_override: Option<&str>) -> Result<UndoRe
     }
     t.flush()?;
     for (w, old) in &todo {
-        if &t.read(w.offset, old.len())? != old {
+        if !any && &t.read(w.offset, old.len())? != old {
             bail!("{}: read-back after undo did not match", w.what);
         }
     }

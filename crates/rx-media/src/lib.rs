@@ -9,6 +9,10 @@
 pub mod ewf;
 pub mod health;
 pub mod imaging;
+pub mod overlay;
+pub mod raid;
+pub mod surface;
+pub mod vdisk;
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -47,6 +51,20 @@ pub trait BlockSource: Send + Sync {
         self.read_at(offset, &mut v)?;
         Ok(v)
     }
+
+    /// Like `read_vec`, but an error if the source ends before `len` bytes.
+    /// For structures of a known size, so that code may index into them.
+    fn read_full(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        let v = self.read_vec(offset, len)?;
+        if v.len() < len {
+            return Err(MediaError::OutOfRange {
+                offset,
+                len,
+                size: self.size(),
+            });
+        }
+        Ok(v)
+    }
 }
 
 /// A file or raw device opened strictly read-only.
@@ -59,23 +77,60 @@ pub struct FileSource {
     size: u64,
     /// Raw devices only accept sector-aligned reads (Windows in particular).
     raw: bool,
-    /// Set when the file is an E01 evidence image: reads return the disk inside.
-    ewf: Option<ewf::EwfImage>,
+    inner: Inner,
+    /// The last part of the drive that could not be read, start and end.
+    #[cfg(target_os = "linux")]
+    trouble: Mutex<(u64, u64)>,
+    /// Unlocked encrypted volumes, shown decrypted in place.
+    overlays: Vec<overlay::Overlay>,
+}
+
+/// What reads of the file return.
+enum Inner {
+    /// Its own bytes.
+    Plain,
+    /// The disk inside an E01 evidence image.
+    Ewf(Box<ewf::EwfImage>),
+    /// The array a `.dwraid` file describes.
+    Raid(raid::RaidSource),
+    /// The disk inside a virtual machine's disk file.
+    Virtual(Box<vdisk::VirtualDisk>),
 }
 
 /// Alignment used for reads from raw devices: covers 512e and 4Kn drives.
 const RAW_ALIGN: u64 = 4096;
 
 impl FileSource {
+    /// Open a disk, volume or image. Encrypted volumes unlocked earlier in this
+    /// process read as decrypted; see [`overlay`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let mut s = Self::open_raw(path)?;
+        s.overlays = overlay::for_path(&s.path);
+        Ok(s)
+    }
+
+    /// Open with exactly these volumes decrypted.
+    pub fn open_with(path: impl AsRef<Path>, mut overlays: Vec<overlay::Overlay>) -> Result<Self> {
+        let mut s = Self::open_raw(path)?;
+        overlays.sort_by_key(|o| o.start);
+        s.overlays = overlays;
+        Ok(s)
+    }
+
+    /// Open without decrypting anything: the bytes really on the disk. The
+    /// repair engine must use this, because that is what it writes back to.
+    pub fn open_raw(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let ewf = if ewf::is_ewf(&path) {
-            Some(
-                ewf::EwfImage::open(&path)
-                    .map_err(|source| MediaError::Io { offset: 0, source })?,
-            )
+        let inner = if ewf::is_ewf(&path) {
+            let e = ewf::EwfImage::open(&path)
+                .map_err(|source| MediaError::Io { offset: 0, source })?;
+            Inner::Ewf(Box::new(e))
+        } else if raid::is_config(&path) {
+            Inner::Raid(raid::RaidConfig::load(&path)?.open()?)
+        } else if let Some(v) = Self::open_virtual(&path)? {
+            Inner::Virtual(Box::new(v))
         } else {
-            None
+            Inner::Plain
         };
         // read(true) only: no write, append, truncate or create flags.
         let mut file = OpenOptions::new()
@@ -86,22 +141,37 @@ impl FileSource {
                 source: e,
             })?;
         let raw = !file.metadata().map(|m| m.is_file()).unwrap_or(false);
-        let size = match &ewf {
-            Some(e) => e.size(),
-            None => Self::detect_size(&mut file)?,
+        let size = match &inner {
+            Inner::Ewf(e) => e.size(),
+            Inner::Raid(r) => r.size(),
+            Inner::Virtual(v) => v.size(),
+            Inner::Plain => Self::detect_size(&mut file)?,
         };
         Ok(Self {
             path,
             file: Mutex::new(file),
             size,
             raw,
-            ewf,
+            inner,
+            #[cfg(target_os = "linux")]
+            trouble: Mutex::new((0, 0)),
+            overlays: Vec::new(),
         })
+    }
+
+    fn open_virtual(path: &Path) -> Result<Option<vdisk::VirtualDisk>> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        vdisk::open(path).map_err(|source| MediaError::Io { offset: 0, source })
     }
 
     /// The evidence image behind this source, if it is one.
     pub fn evidence(&self) -> Option<&ewf::EwfImage> {
-        self.ewf.as_ref()
+        match &self.inner {
+            Inner::Ewf(e) => Some(e),
+            _ => None,
+        }
     }
 
     fn detect_size(file: &mut File) -> Result<u64> {
@@ -139,16 +209,36 @@ impl BlockSource for FileSource {
                 size: self.size,
             });
         }
-        if let Some(e) = &self.ewf {
-            return BlockSource::read_at(e, offset, buf);
+        if !self.overlays.is_empty() {
+            return overlay::read(&self.overlays, offset, buf, &|o, b| self.read_base(o, b));
+        }
+        self.read_base(offset, buf)
+    }
+
+    fn describe(&self) -> String {
+        self.path.display().to_string()
+    }
+}
+
+impl FileSource {
+    /// Read below any decryption. The caller has checked the bounds.
+    fn read_base(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        match &self.inner {
+            Inner::Ewf(e) => return BlockSource::read_at(e.as_ref(), offset, buf),
+            Inner::Raid(r) => return r.read_at(offset, buf),
+            Inner::Virtual(v) => {
+                return v
+                    .read_at(offset, buf)
+                    .map_err(|source| MediaError::Io { offset, source })
+            }
+            Inner::Plain => {}
         }
         let mut f = self.file.lock().expect("media lock poisoned");
         let aligned =
             offset.is_multiple_of(RAW_ALIGN) && (buf.len() as u64).is_multiple_of(RAW_ALIGN);
         if !self.raw || aligned {
-            return f
-                .seek(SeekFrom::Start(offset))
-                .and_then(|_| f.read_exact(buf))
+            return self
+                .read_file(&mut f, offset, buf)
                 .map_err(|e| MediaError::Io { offset, source: e });
         }
         // Bounce through an aligned buffer.
@@ -158,17 +248,59 @@ impl BlockSource for FileSource {
             .saturating_mul(RAW_ALIGN)
             .min(self.size);
         let mut tmp = vec![0u8; (end - start) as usize];
-        f.seek(SeekFrom::Start(start))
-            .and_then(|_| f.read_exact(&mut tmp))
+        self.read_file(&mut f, start, &mut tmp)
             .map_err(|e| MediaError::Io { offset, source: e })?;
         let o = (offset - start) as usize;
         buf.copy_from_slice(&tmp[o..o + buf.len()]);
         Ok(())
     }
 
-    fn describe(&self) -> String {
-        self.path.display().to_string()
+    fn read_file(&self, f: &mut File, at: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        let mut usual = |buf: &mut [u8]| {
+            f.seek(SeekFrom::Start(at))?;
+            f.read_exact(buf)
+        };
+        // Linux reads drives through a cache in pieces of up to 1 MiB or more,
+        // and gives up on the whole piece for one bad sector. Near a bad spot,
+        // ask the drive itself, so that everything around it is still read.
+        #[cfg(target_os = "linux")]
+        if self.raw {
+            const SMALL: usize = 64 << 10;
+            let end = at + buf.len() as u64;
+            let mut t = self.trouble.lock().expect("media lock poisoned");
+            if buf.len() <= SMALL && at < t.1 && end > t.0 {
+                return read_direct(&self.path, at, buf);
+            }
+            return usual(buf).or_else(|e| {
+                // The piece that failed may be larger than what was asked for.
+                const PIECE: u64 = 4 << 20;
+                *t = (at - at % PIECE, end.next_multiple_of(PIECE));
+                if buf.len() <= SMALL {
+                    read_direct(&self.path, at, buf)
+                } else {
+                    Err(e)
+                }
+            });
+        }
+        usual(buf)
     }
+}
+
+/// Read from a drive without the system's cache.
+#[cfg(target_os = "linux")]
+fn read_direct(path: &Path, at: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(path)?;
+    // The memory must be aligned as well.
+    let mut b = vec![0u8; buf.len() + RAW_ALIGN as usize];
+    let skip = b.as_ptr().align_offset(RAW_ALIGN as usize);
+    let b = &mut b[skip..skip + buf.len()];
+    f.read_exact_at(b, at)?;
+    buf.copy_from_slice(b);
+    Ok(())
 }
 
 /// An in-memory source, used by tests and by decoded/decrypted layers.
@@ -255,5 +387,7 @@ mod tests {
         };
         assert_eq!(s.read_vec(0, 3).unwrap(), vec![10, 11, 12]);
         assert!(s.read_vec(18, 5).unwrap().len() == 2);
+        assert!(s.read_full(18, 5).is_err());
+        assert_eq!(s.read_full(18, 2).unwrap().len(), 2);
     }
 }

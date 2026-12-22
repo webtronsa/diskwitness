@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -101,6 +101,8 @@ struct SourceEntry {
     title: String,
     detail: String,
     size: u64,
+    /// A USB stick, memory card or other drive that is not built in.
+    removable: bool,
 }
 
 #[cfg(windows)]
@@ -139,6 +141,8 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                     title: s(&d, "Model"),
                     detail: format!("Disk {idx} · {} · {} partition(s)", s(&d, "InterfaceType"), n(&d, "Partitions")),
                     size: n(&d, "Size"),
+                    removable: s(&d, "InterfaceType") == "USB"
+                        || s(&d, "MediaType").contains("Removable"),
                 });
             }
             for d in wmi_json(
@@ -156,6 +160,7 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                     title: if label.is_empty() { format!("Local Disk ({id})") } else { format!("{label} ({id})") },
                     detail: format!("{} · {} free", s(&d, "FileSystem"), human(n(&d, "FreeSpace"))),
                     size: n(&d, "Size"),
+                    removable: false,
                 });
             }
         }
@@ -183,6 +188,7 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                         title: name.clone(),
                         detail: format!("/dev/{name}"),
                         size,
+                        removable: is_removable(&name),
                     });
                 }
             }
@@ -198,6 +204,7 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                         title: e.file_name().to_string_lossy().to_string(),
                         detail: "Mounted volume".into(),
                         size: 0,
+                        removable: false,
                     });
                 }
             }
@@ -217,9 +224,31 @@ fn is_whole_disk(n: &str) -> bool {
         digits_after("disk")
     } else {
         (n.len() == 3 && (n.starts_with("sd") || n.starts_with("vd")))
+            || digits_after("mmcblk")
             || n.strip_prefix("nvme")
                 .is_some_and(|r| r.contains('n') && !r.contains('p'))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn is_removable(name: &str) -> bool {
+    std::process::Command::new("diskutil")
+        .args(["info", name])
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+                let l = l.trim();
+                (l.starts_with("Device Location:") && l.ends_with("External"))
+                    || (l.starts_with("Removable Media:") && l.ends_with("Removable"))
+            })
+        })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_removable(name: &str) -> bool {
+    let sys = format!("/sys/block/{name}");
+    std::fs::read_to_string(format!("{sys}/removable")).is_ok_and(|s| s.trim() == "1")
+        || std::fs::canonicalize(&sys).is_ok_and(|p| p.to_string_lossy().contains("/usb"))
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -258,7 +287,9 @@ fn open_url(url: String) -> CmdResult<()> {
     let r = std::process::Command::new("rundll32")
         .args(["url.dll,FileProtocolHandler", &url])
         .spawn();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(&url).spawn();
     r.map(|_| ()).map_err(err)
 }
@@ -321,7 +352,7 @@ struct DiskView {
 async fn disk_info(path: String) -> CmdResult<DiskView> {
     blocking(move || {
         let src = FileSource::open(&path).map_err(err)?;
-        let t = rx_partition::read_table(&src).map_err(err)?;
+        let t = rx_partition::volumes(&src).map_err(err)?;
         let partitions = t
             .partitions
             .into_iter()
@@ -378,7 +409,7 @@ async fn read_hex(path: String, offset: u64, len: usize) -> CmdResult<Vec<u8>> {
 #[tauri::command]
 async fn find_partitions(app: AppHandle, path: String) -> CmdResult<Vec<rx_repair::lost::Volume>> {
     blocking(move || {
-        let src = FileSource::open(&path).map_err(err)?;
+        let src = FileSource::open_raw(&path).map_err(err)?;
         let total = src.size();
         let mut th = Throttle::new();
         Ok(rx_repair::lost::find(&src, |pos| {
@@ -437,6 +468,17 @@ struct CarveSummary {
 }
 
 fn guard_output(source: &str, out: &Path) -> CmdResult<()> {
+    if rx_media::raid::is_config(Path::new(source)) {
+        let c = rx_media::raid::RaidConfig::load(Path::new(source)).map_err(err)?;
+        for m in c.members.iter().flatten() {
+            guard_output(&m.path.display().to_string(), out)?;
+        }
+    }
+    if rx_repair::on_same_drive(source, out) {
+        return Err("The output folder is on the drive you are recovering from. Writing there could overwrite \
+             the files you want back. Choose a folder on another drive."
+            .into());
+    }
     let s = source.to_ascii_uppercase();
     let o = std::path::absolute(out)
         .unwrap_or(out.to_path_buf())
@@ -552,6 +594,84 @@ async fn start_carve(
 
 // ------------------------------------------------------------------ imaging
 
+#[derive(Serialize)]
+struct Imaged {
+    #[serde(flatten)]
+    map: rx_media::imaging::ImageMap,
+    e01: Option<rx_media::ewf::write::Created>,
+}
+
+/// Make an evidence image, then read it back and check it.
+fn make_e01(
+    app: &AppHandle,
+    src: &dyn BlockSource,
+    dest: &Path,
+    info: &rx_media::ewf::EwfInfo,
+    stop: &AtomicBool,
+) -> CmdResult<Option<rx_media::ewf::write::Created>> {
+    let mut th = Throttle::new();
+    let mut say = |pos, total, found, message: &str| {
+        if th.ready() {
+            emit(
+                app,
+                Progress {
+                    task: "image",
+                    pos,
+                    total,
+                    found,
+                    message: message.into(),
+                },
+            );
+        }
+    };
+    use rx_media::ewf::write::{create, SPLIT};
+    let made = create(src, dest, info, SPLIT, |d, bad| {
+        say(d, src.size(), bad, "");
+        !stop.load(Ordering::Relaxed)
+    })
+    .map_err(|e| format!("{e:#}"))?;
+    let Some(c) = made else {
+        return Ok(None);
+    };
+    let back = FileSource::open(dest).map_err(err)?;
+    let e = back.evidence().ok_or("The new image does not open.")?;
+    let v = e.verify(|d, t| say(d, t, 0, "check"));
+    if v.matches != Some(true) || v.md5 != c.md5 || !v.damaged.is_empty() {
+        return Err("The image was not written correctly. Do not rely on it.".into());
+    }
+    Ok(Some(c))
+}
+
+/// Read a whole drive once and time every part of it. Read-only.
+#[tauri::command]
+async fn surface_scan(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    source: String,
+) -> CmdResult<rx_media::surface::Surface> {
+    let flag = c.fresh();
+    blocking(move || {
+        let src = FileSource::open_raw(&source).map_err(err)?;
+        let mut th = Throttle::new();
+        Ok(rx_media::surface::scan(&src, |s| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "surface",
+                        pos: s.done,
+                        total: s.size,
+                        found: s.bad_bytes(),
+                        message: s.cells.iter().map(u8::to_string).collect(),
+                    },
+                );
+            }
+            !flag.load(Ordering::Relaxed)
+        }))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn start_image(
     app: AppHandle,
@@ -559,7 +679,9 @@ async fn start_image(
     case: State<'_, CaseState>,
     source: String,
     dest: String,
-) -> CmdResult<rx_media::imaging::ImageMap> {
+    limit: Option<u64>,
+    e01: Option<rx_media::ewf::EwfInfo>,
+) -> CmdResult<Imaged> {
     let flag = c.fresh();
     let case = case.0.clone();
     blocking(move || {
@@ -570,7 +692,43 @@ async fn start_image(
             "imaging started",
             &format!("{source} to {}", dest.display()),
         )?;
-        let src = FileSource::open(&source).map_err(err)?;
+        let whole = FileSource::open(&source).map_err(err)?;
+        let src = rx_media::SliceSource {
+            len: limit.unwrap_or(u64::MAX).min(whole.size()),
+            start: 0,
+            inner: &whole,
+        };
+        if let Some(info) = &e01 {
+            let c = make_e01(&app, &src, &dest, info, &flag)?;
+            let note = match &c {
+                Some(c) => format!(
+                    "{} file(s), MD5 {}, SHA-1 {}, read back and verified; {} unreadable bytes",
+                    c.files.len(),
+                    c.md5,
+                    c.sha1,
+                    c.bad.iter().map(|b| b.1).sum::<u64>()
+                ),
+                None => "stopped, unfinished files removed".into(),
+            };
+            case_log(
+                &case,
+                "imaging finished",
+                &format!("{}: {note}", dest.display()),
+            )?;
+            let bad = c.as_ref().map(|c| c.bad.clone()).unwrap_or_default();
+            let lost: u64 = bad.iter().map(|b| b.1).sum();
+            let done = if c.is_some() { src.len } else { 0 };
+            return Ok(Imaged {
+                map: rx_media::imaging::ImageMap {
+                    source: whole.describe(),
+                    size: src.len,
+                    next_offset: done,
+                    good_bytes: done.saturating_sub(lost),
+                    bad,
+                },
+                e01: c,
+            });
+        }
         let map = PathBuf::from(format!("{}.map.json", dest.display()));
         let opts = rx_media::imaging::ImagingOptions {
             cancel: Some(flag),
@@ -610,7 +768,7 @@ async fn start_image(
                 ),
             )?;
         }
-        Ok(m)
+        Ok(Imaged { map: m, e01: None })
     })
     .await
 }
@@ -1078,12 +1236,178 @@ async fn disk_health() -> CmdResult<Vec<rx_media::health::DiskHealth>> {
     blocking(|| Ok(rx_media::health::query())).await
 }
 
+// ------------------------------------------------- RAID and locked drives
+
+#[derive(Serialize)]
+struct RaidOption {
+    config: rx_media::raid::RaidConfig,
+    title: String,
+    level: &'static str,
+    layout: Option<&'static str>,
+    size: u64,
+    notes: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct RaidSearch {
+    /// Settings came from the disks themselves, not from trying combinations.
+    stored: bool,
+    options: Vec<RaidOption>,
+    problems: Vec<String>,
+}
+
+fn raid_option(
+    config: rx_media::raid::RaidConfig,
+    title: String,
+    notes: Vec<String>,
+) -> CmdResult<RaidOption> {
+    use rx_media::raid::Level;
+    Ok(RaidOption {
+        size: config.open().map_err(err)?.size(),
+        level: config.level.name(),
+        layout: matches!(config.level, Level::R5 | Level::R6).then(|| config.layout.name()),
+        config,
+        title,
+        notes,
+    })
+}
+
+/// Work out how disks fit together as a RAID array. Read-only.
+#[tauri::command]
+async fn raid_find(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    paths: Vec<String>,
+    missing: usize,
+    from_data: bool,
+) -> CmdResult<RaidSearch> {
+    let flag = c.fresh();
+    blocking(move || {
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let mut problems = Vec::new();
+        if !from_data {
+            let (found, p) = rx_fs::raidscan::find_md(&paths).map_err(err)?;
+            problems = p;
+            if !found.is_empty() || !problems.is_empty() {
+                let options = found
+                    .into_iter()
+                    .map(|f| raid_option(f.config, f.name, f.notes))
+                    .collect::<CmdResult<_>>()?;
+                return Ok(RaidSearch {
+                    stored: true,
+                    options,
+                    problems,
+                });
+            }
+        }
+        let mut th = Throttle::new();
+        let g = rx_fs::raidscan::guess(&paths, missing, |pos, total| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "raid",
+                        pos,
+                        total,
+                        found: 0,
+                        message: String::new(),
+                    },
+                );
+            }
+            !flag.load(Ordering::Relaxed)
+        })
+        .map_err(err)?;
+        Ok(RaidSearch {
+            stored: false,
+            options: g
+                .into_iter()
+                .map(|g| {
+                    let t = g.config.level.name().to_string();
+                    raid_option(g.config, t, vec![])
+                })
+                .collect::<CmdResult<_>>()?,
+            problems,
+        })
+    })
+    .await
+}
+
+/// Save an array description. It opens like a disk image afterwards.
+#[tauri::command]
+async fn raid_save(config: rx_media::raid::RaidConfig, out: String) -> CmdResult<()> {
+    blocking(move || config.save(Path::new(&out)).map_err(err)).await
+}
+
+#[tauri::command]
+async fn bitlocker_find(path: String) -> CmdResult<Vec<rx_crypt::Locked>> {
+    blocking(move || rx_crypt::find(Path::new(&path)).map_err(err)).await
+}
+
+#[derive(Serialize)]
+struct UnlockResult {
+    offset: u64,
+    error: Option<String>,
+}
+
+/// Unlock in memory, until the app closes. The secret is never stored, logged
+/// or sent back to the page.
+#[tauri::command]
+async fn bitlocker_unlock(
+    path: String,
+    secret: String,
+    key_file: Option<String>,
+) -> CmdResult<Vec<UnlockResult>> {
+    blocking(move || {
+        let secret = match key_file {
+            Some(f) => Some(rx_crypt::read_secret(std::fs::read(f).map_err(err)?)),
+            None if secret.is_empty() => None,
+            None => Some(rx_crypt::Secret::Text(secret)),
+        };
+        Ok(rx_crypt::unlock(Path::new(&path), secret.as_ref())
+            .map_err(err)?
+            .into_iter()
+            .map(|(offset, r)| UnlockResult {
+                offset,
+                error: r.err().map(err),
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Shadow copies on a drive or in an image, read without Windows.
+#[tauri::command]
+async fn snapshots_in(path: String) -> CmdResult<Vec<rx_fs::vss::Snapshot>> {
+    blocking(move || rx_fs::vss::list(Path::new(&path)).map_err(err)).await
+}
+
+/// Show the drive as it was in a shadow copy; no number: as it is now.
+#[tauri::command]
+async fn snapshot_show(path: String, number: Option<usize>) -> CmdResult<()> {
+    blocking(move || {
+        let path = Path::new(&path);
+        match number {
+            Some(n) => rx_fs::vss::show(path, n).map(|_| ()).map_err(err),
+            None => {
+                rx_fs::vss::hide(path);
+                Ok(())
+            }
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+fn bitlocker_lock(path: String) -> usize {
+    rx_media::overlay::detach(Path::new(&path))
+}
+
 // ------------------------------------------------------------ safe repair
 
 #[tauri::command]
 async fn repair_check(source: String) -> CmdResult<Vec<rx_repair::Plan>> {
     blocking(move || {
-        let src = FileSource::open(&source).map_err(err)?;
+        let src = FileSource::open_raw(&source).map_err(err)?;
         Ok(rx_repair::diagnose(&src))
     })
     .await
@@ -1106,7 +1430,7 @@ async fn repair_apply(
     blocking(move || {
         let dir = PathBuf::from(&journal_dir);
         guard_output(&source, &dir)?;
-        let plans = rx_repair::diagnose(&FileSource::open(&source).map_err(err)?);
+        let plans = rx_repair::diagnose(&FileSource::open_raw(&source).map_err(err)?);
         let mut out = Vec::new();
         for id in ids {
             let Some(p) = plans.iter().find(|p| p.id == id) else {
@@ -1133,11 +1457,46 @@ async fn repair_apply(
     .await
 }
 
+/// Does a USB stick or card have the size it claims? Writes test blocks and
+/// puts the original contents back.
+#[tauri::command]
+async fn capacity_test(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    source: String,
+    journal_dir: String,
+) -> CmdResult<rx_repair::capacity::Capacity> {
+    let flag = c.fresh();
+    blocking(move || {
+        let dir = PathBuf::from(&journal_dir);
+        guard_output(&source, &dir)?;
+        rx_repair::capacity::test(
+            &source,
+            &dir,
+            |pos, total| {
+                emit(
+                    &app,
+                    Progress {
+                        task: "capacity",
+                        pos,
+                        total,
+                        found: 0,
+                        message: String::new(),
+                    },
+                )
+            },
+            &flag,
+        )
+        .map_err(|e| format!("{e:#}"))
+    })
+    .await
+}
+
 /// Preview of putting lost partitions back. Read-only.
 #[tauri::command]
 async fn partitions_plan(source: String, offsets: Vec<u64>) -> CmdResult<rx_repair::Plan> {
     blocking(move || {
-        let src = FileSource::open(&source).map_err(err)?;
+        let src = FileSource::open_raw(&source).map_err(err)?;
         rx_repair::lost::plan(&src, &offsets).map_err(err)
     })
     .await
@@ -1153,7 +1512,7 @@ async fn partitions_restore(
     blocking(move || {
         let dir = PathBuf::from(&journal_dir);
         guard_output(&source, &dir)?;
-        let src = FileSource::open(&source).map_err(err)?;
+        let src = FileSource::open_raw(&source).map_err(err)?;
         let plan = rx_repair::lost::plan(&src, &offsets).map_err(err)?;
         drop(src);
         let journal = rx_repair::apply(&source, &plan, &dir).map_err(err)?;
@@ -1404,6 +1763,7 @@ async fn evidence_search(
     st: State<'_, CaseState>,
     source: String,
     words: Vec<String>,
+    inside: bool,
     out: Option<String>,
 ) -> CmdResult<rx_forensic::search::Found> {
     let (flag, st) = (c.fresh(), st.0.clone());
@@ -1417,10 +1777,17 @@ async fn evidence_search(
         let job = || {
             let src = FileSource::open(&source).map_err(err)?;
             let r = list_all(&src, flag.clone(), &mut rep);
-            let f = rx_forensic::search::search(&src, &words, &r.entries, 5000, |d, t| {
+            let mut f = rx_forensic::search::search(&src, &words, &r.entries, 5000, |d, t| {
                 rep("Searching", d, t)
             })
             .map_err(err)?;
+            if inside && !f.truncated && !flag.load(Ordering::Relaxed) {
+                let e = &r.entries;
+                rx_forensic::search::documents(&src, &words, e, 5000, &mut f, |d, t| {
+                    rep("Opening documents", d, t)
+                })
+                .map_err(err)?;
+            }
             if let Some(o) = &out {
                 saved = save_csv(o, |w| rx_forensic::search::write_csv(&f, w))?;
             }
@@ -1589,12 +1956,181 @@ async fn evidence_hashes(
     .await
 }
 
+// ------------------------------------------------------------------ AI helper
+
+/// The engine, started at the first question and kept until the app closes.
+#[derive(Default)]
+struct AiState(Arc<std::sync::Mutex<Option<rx_ai::Helper>>>);
+
+#[derive(Serialize)]
+struct AiStatus {
+    supported: bool,
+    ready: bool,
+    folder: String,
+    missing: u64,
+}
+
+#[tauri::command]
+fn ai_status() -> CmdResult<AiStatus> {
+    let dir = rx_ai::setup::folder().map_err(err)?;
+    Ok(AiStatus {
+        supported: rx_ai::setup::engine().is_some(),
+        ready: rx_ai::setup::ready(&dir),
+        missing: rx_ai::setup::missing(&dir),
+        folder: dir.display().to_string(),
+    })
+}
+
+#[tauri::command]
+async fn ai_setup(app: AppHandle, c: State<'_, Cancel>, folder: String) -> CmdResult<()> {
+    let flag = c.fresh();
+    blocking(move || {
+        rx_ai::setup::install(Path::new(&folder), reporter(app, flag, "ai")).map_err(err)
+    })
+    .await
+}
+
+/// Run a job with the engine, starting it first if needed.
+async fn with_ai<T: Send + 'static>(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    ai: State<'_, AiState>,
+    job: impl FnOnce(&rx_ai::Helper, &AtomicBool, &mut dyn FnMut(&str, u64, u64)) -> anyhow::Result<T>
+        + Send
+        + 'static,
+) -> CmdResult<T> {
+    let (flag, ai) = (c.fresh(), ai.0.clone());
+    blocking(move || {
+        let mut rep = reporter(app, flag.clone(), "ai");
+        let mut slot = ai.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_mut().is_none_or(|h| !h.running()) {
+            rep("Starting the AI helper", 0, 0);
+            let dir = rx_ai::setup::folder().map_err(err)?;
+            *slot = Some(rx_ai::Helper::start(&dir, &flag).map_err(err)?);
+        }
+        let helper = slot.as_ref().ok_or("the AI helper did not start")?;
+        job(helper, &flag, &mut |s, d, t| {
+            rep(s, d, t);
+        })
+        .map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn ai_ask(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    ai: State<'_, AiState>,
+    facts: String,
+    question: String,
+) -> CmdResult<rx_ai::Advice> {
+    with_ai(app, c, ai, move |h, stop, rep| {
+        rep("Thinking", 0, 0);
+        h.explain(&facts, &question, stop)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn ai_sort(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    ai: State<'_, AiState>,
+    folder: String,
+) -> CmdResult<rx_ai::SortedFolder> {
+    with_ai(app, c, ai, move |h, stop, rep| {
+        h.sort(Path::new(&folder), stop, rep)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn ai_find(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    ai: State<'_, AiState>,
+    files: Vec<rx_ai::Sorted>,
+    wanted: String,
+) -> CmdResult<Vec<usize>> {
+    with_ai(app, c, ai, move |h, stop, rep| {
+        h.find(&files, &wanted, stop, |d, t| rep("Searching", d, t))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct ActivityView {
+    total: usize,
+    /// Items of each kind, in the order they were asked for.
+    counts: Vec<(rx_forensic::activity::Kind, usize)>,
+    /// The newest items; the saved CSV holds all of them.
+    rows: Vec<rx_forensic::activity::Item>,
+    failed: Vec<String>,
+    cancelled: bool,
+}
+
+#[tauri::command]
+async fn evidence_activity(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    st: State<'_, CaseState>,
+    source: String,
+    kinds: Vec<rx_forensic::activity::Kind>,
+    out: Option<String>,
+) -> CmdResult<ActivityView> {
+    let (flag, st) = (c.fresh(), st.0.clone());
+    blocking(move || {
+        use rx_forensic::activity::{collect, write_csv};
+        if let Some(o) = &out {
+            guard_output(&source, Path::new(o))?;
+        }
+        let rep = reporter(app, flag, "evidence");
+        let job = || {
+            let mut f = collect(Path::new(&source), &kinds, rep).map_err(err)?;
+            let saved = match &out {
+                Some(o) => save_csv(o, |w| write_csv(&f, w))?,
+                None => String::new(),
+            };
+            let count = |k| f.items.iter().filter(|i| i.kind == k).count();
+            let counts = kinds.iter().map(|&k| (k, count(k))).collect();
+            let total = f.items.len();
+            f.items.truncate(3000);
+            Ok((
+                ActivityView {
+                    total,
+                    counts,
+                    rows: f.items,
+                    failed: f.failed,
+                    cancelled: f.cancelled,
+                },
+                saved,
+            ))
+        };
+        logged(&st, "activity traces", &source, job, |(r, saved)| {
+            format!(
+                "{} item(s), {} trace(s) not readable{}{saved}",
+                r.total,
+                r.failed.len(),
+                if r.cancelled {
+                    ", stopped early by the user"
+                } else {
+                    ""
+                },
+            )
+        })
+        .map(|r| r.0)
+    })
+    .await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Cancel::default())
         .manage(FsState::default())
         .manage(CaseState::default())
+        .manage(AiState::default())
         .invoke_handler(tauri::generate_handler![
             system_info,
             list_sources,
@@ -1608,6 +2144,7 @@ fn main() {
             list_carvers,
             start_carve,
             start_image,
+            surface_scan,
             recycle_scan,
             recycle_restore,
             ransom_scan,
@@ -1618,8 +2155,16 @@ fn main() {
             fs_scan,
             fs_recover,
             disk_health,
+            raid_find,
+            raid_save,
+            bitlocker_find,
+            bitlocker_unlock,
+            bitlocker_lock,
+            snapshots_in,
+            snapshot_show,
             repair_check,
             repair_apply,
+            capacity_test,
             partitions_plan,
             partitions_restore,
             repair_journal,
@@ -1634,7 +2179,19 @@ fn main() {
             evidence_search,
             evidence_timeline,
             evidence_hashes,
+            evidence_activity,
+            ai_status,
+            ai_setup,
+            ai_ask,
+            ai_sort,
+            ai_find,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running DiskWitness");
+        .build(tauri::generate_context!())
+        .expect("error while starting DiskWitness")
+        .run(|app, event| {
+            // The AI engine is a program of its own; do not leave it behind.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<AiState>().0.lock().unwrap().take();
+            }
+        });
 }

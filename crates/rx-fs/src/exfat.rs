@@ -41,7 +41,7 @@ impl ExFat<'_> {
         if let std::collections::hash_map::Entry::Vacant(slot) = pages.entry(page) {
             let b = self
                 .src
-                .read_vec(self.fat_off + page * FAT_PAGE, FAT_PAGE as usize)
+                .read_full(self.fat_off + page * FAT_PAGE, FAT_PAGE as usize)
                 .ok()?;
             slot.insert(b);
         }
@@ -103,7 +103,7 @@ pub fn scan(
     opts: &Options,
     progress: Progress,
 ) -> Result<(String, Vec<Entry>)> {
-    let b = src.read_vec(0, 512)?;
+    let b = src.read_full(0, 512)?;
     if b[3..11] != *b"EXFAT   " {
         bail!("not an exFAT boot sector");
     }
