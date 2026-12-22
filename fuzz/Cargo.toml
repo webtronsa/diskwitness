@@ -1,0 +1,42 @@
+[package]
+name = "diskwitness-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rx-media = { path = "../crates/rx-media" }
+rx-partition = { path = "../crates/rx-partition" }
+rx-fs = { path = "../crates/rx-fs" }
+rx-carve = { path = "../crates/rx-carve" }
+rx-crypt = { path = "../crates/rx-crypt" }
+rx-ai = { path = "../crates/rx-ai" }
+
+# Not part of the main workspace: this needs a nightly compiler.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "filesystems"
+path = "fuzz_targets/filesystems.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "containers"
+path = "fuzz_targets/containers.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "files"
+path = "fuzz_targets/files.rs"
+test = false
+doc = false
