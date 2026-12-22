@@ -24,6 +24,9 @@ const FLUSH: u64 = 32 << 20;
 /// How closely the real end is looked for.
 const NEAR: u64 = 1 << 20;
 
+/// Contents by position.
+type Blocks = BTreeMap<u64, Vec<u8>>;
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
@@ -143,7 +146,7 @@ struct Test<'a> {
     nonce: u64,
     /// Contents before the test. Read before anything is written, so blocks
     /// that share the same real space agree on what belongs there.
-    before: BTreeMap<u64, Vec<u8>>,
+    before: Blocks,
     good: BTreeSet<u64>,
     bad: BTreeSet<u64>,
     /// How far apart addresses are that share the same real space.
@@ -155,7 +158,7 @@ impl Test<'_> {
     fn round(
         &mut self,
         want: BTreeSet<u64>,
-        save: &mut dyn FnMut(&BTreeMap<u64, Vec<u8>>) -> Result<()>,
+        save: &mut dyn FnMut(&Blocks) -> Result<()>,
         stop: &AtomicBool,
     ) -> Result<()> {
         let mut todo = Vec::new();
@@ -255,7 +258,7 @@ impl Test<'_> {
 fn run(
     drive: &dyn Drive,
     nonce: u64,
-    save: &mut dyn FnMut(&BTreeMap<u64, Vec<u8>>) -> Result<()>,
+    save: &mut dyn FnMut(&Blocks) -> Result<()>,
     progress: &mut dyn FnMut(u64, u64),
     stop: &AtomicBool,
 ) -> Result<(Capacity, bool)> {
@@ -355,7 +358,7 @@ pub fn test(
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1, |d| d.as_nanos() as u64);
-    let mut save = |before: &BTreeMap<u64, Vec<u8>>| {
+    let mut save = |before: &Blocks| {
         j.writes = before
             .iter()
             .map(|(&offset, b)| JournalWrite {

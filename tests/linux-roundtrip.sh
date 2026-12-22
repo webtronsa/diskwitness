@@ -9,14 +9,14 @@ fail=0
 ok()  { echo "PASS $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 
-run() { # name mkfs-command mount-options
+run() { # name mkfs-command mount-options [cut: as if the drive was pulled out]
   local name=$1 mk=$2 opt=$3 img="$W/$1.img" out="$W/out-$1"
   echo "== $name"
   truncate -s 512M "$img"
   $mk "$img" >/dev/null 2>&1 || { bad "$name: could not make the volume"; return; }
   if ! sudo mount -o "loop,$opt" "$img" "$m" 2>"$W/err"; then
     # Newer kernels leave out the old version of XFS.
-    if [ "$name" = xfs-v4 ]; then echo "SKIP $name: this kernel cannot mount it"; else bad "$name: mount"; cat "$W/err"; fi
+    if [[ $name = xfs-v4* ]]; then echo "SKIP $name: this kernel cannot mount it"; else bad "$name: mount"; cat "$W/err"; fi
     return
   fi
   sudo chown "$(id -u):$(id -g)" "$m"
@@ -47,7 +47,7 @@ run() { # name mkfs-command mount-options
   rm -f "$m/tiny note.txt" "$m"/Many/*[05].txt
   rm -rf "$m/Photos" "$m/Docs/Reports" "$m/home/ann"
   sync
-  sudo umount "$m"
+  if [ "${4:-}" = cut ]; then cp --sparse=always "$img" "$img.cut"; sudo umount "$m"; mv "$img.cut" "$img"; else sudo umount "$m"; fi
   local before after; before=$(sha256sum < "$img")
   "$BIN" undelete "$img" --out "$out" 2>"$W/err" | tail -n 4 || { bad "$name: undelete"; cat "$W/err"; return; }
   after=$(sha256sum < "$img"); [ "$before" = "$after" ] || bad "$name: volume changed"
@@ -57,6 +57,7 @@ run() { # name mkfs-command mount-options
     bad "$name: $(grep -c FAILED "$W/bad") of $(wc -l < "$W/sums")"
     head -12 "$W/bad"; (cd "$out" && find . -type f | sort | head -40)
   fi
+  if [ "$(find "$out" -type f ! -name 'diskwitness-report*' | wc -l)" -gt $(($(wc -l < "$W/sums") + 3)) ]; then bad "$name: more files than were deleted"; fi
   if [ -e "$out/Stay" ] || [ -e "$out/Many/document number 1.txt" ]; then bad "$name: live files listed as deleted"; else ok "$name: live files not listed"; fi
   rm -rf "$out" "$img"
 }
@@ -64,6 +65,9 @@ run() { # name mkfs-command mount-options
 run xfs "mkfs.xfs -q -L DWTEST" noatime
 run xfs-1k "mkfs.xfs -q -b size=1024 -n size=8192" noatime
 run xfs-v4 "mkfs.xfs -q -m crc=0" noatime
+run xfs-cut "mkfs.xfs -q" noatime cut
+run xfs-1k-cut "mkfs.xfs -q -b size=1024 -n size=8192" noatime cut
+run xfs-v4-cut "mkfs.xfs -q -m crc=0" noatime cut
 # Trimming is the drive's own erasing; without it freed space keeps its data.
 run btrfs "mkfs.btrfs -q -L DWTEST" noatime,nodiscard
 for c in zlib lzo zstd; do run "btrfs-$c" "mkfs.btrfs -q" "noatime,nodiscard,compress-force=$c"; done

@@ -21,9 +21,9 @@ pub fn kind_by_name(path: &Path) -> &'static str {
     }
 }
 
-const DOCS: [&str; 24] = [
-    "txt", "md", "csv", "tsv", "log", "json", "xml", "html", "htm", "eml", "ini", "rtf", "docx",
-    "docm", "xlsx", "xlsm", "pptx", "odt", "ods", "odp", "vcf", "ics", "tex", "srt",
+const DOCS: [&str; 25] = [
+    "pdf", "txt", "md", "csv", "tsv", "log", "json", "xml", "html", "htm", "eml", "ini", "rtf",
+    "docx", "docm", "xlsx", "xlsm", "pptx", "odt", "ods", "odp", "vcf", "ics", "tex", "srt",
 ];
 
 /// Is this a kind of file `extract` can read?
@@ -36,7 +36,9 @@ pub fn readable(path: &Path) -> bool {
 /// The first `limit` characters of text, with runs of blanks closed up.
 /// `None` when the file holds no usable text.
 pub fn extract(data: &[u8], limit: usize) -> Option<String> {
-    let raw = if data.starts_with(b"PK") {
+    let raw = if data.starts_with(b"%PDF") {
+        crate::pdf::text(data, limit * 2)
+    } else if data.starts_with(b"PK") {
         office(data, limit * 20)
     } else {
         decode(&data[..data.len().min(limit * 20)])?
@@ -61,6 +63,19 @@ pub fn extract(data: &[u8], limit: usize) -> Option<String> {
     }
     let letters = out.chars().filter(|c| c.is_alphanumeric()).count();
     (letters >= 3).then_some(out)
+}
+
+/// Why a document gave no text.
+pub fn no_text(data: &[u8]) -> &'static str {
+    if !data.starts_with(b"%PDF") {
+        "damaged or empty"
+    } else if crate::pdf::locked(data) {
+        "locked document"
+    } else if crate::pdf::pictures(data) {
+        "scanned document"
+    } else {
+        "damaged or empty"
+    }
 }
 
 fn decode(b: &[u8]) -> Option<String> {

@@ -7,6 +7,10 @@
 //!
 //! When the last inode of a group of 64 is freed, XFS gives the whole group
 //! back; such files are found only while the journal still mentions them.
+//!
+//! A volume that was not closed properly has its latest changes only in the
+//! journal. They are applied in memory first, or files that exist would look
+//! deleted.
 
 use crate::undelete::{percent, Chance, Entry, Extent, Options, Progress};
 use anyhow::{bail, Result};
@@ -545,6 +549,8 @@ struct State {
     fork: Option<Fork>,
     leftover: Vec<Rec>,
     at: u64,
+    /// Removed, but its space was not given back yet.
+    held: bool,
 }
 
 /// Everything read back from the journal.
@@ -552,6 +558,92 @@ struct State {
 struct Journal {
     states: HashMap<(u64, u32), State>,
     names: Names,
+    /// Finished checkpoints that may not have reached the volume itself.
+    pending: Vec<Vec<Vec<u8>>>,
+}
+
+/// The volume with the pending part of its journal applied, in memory.
+struct Replayed<'a> {
+    src: &'a dyn BlockSource,
+    sectors: HashMap<u64, [u8; 512]>,
+}
+
+impl Replayed<'_> {
+    fn put(&mut self, mut at: u64, mut data: &[u8]) {
+        while !data.is_empty() {
+            let (n, o) = (at / 512, (at % 512) as usize);
+            let len = data.len().min(512 - o);
+            if !self.sectors.contains_key(&n) {
+                let Some(old) = self
+                    .src
+                    .read_vec(n * 512, 512)
+                    .ok()
+                    .and_then(|v| <[u8; 512]>::try_from(v).ok())
+                else {
+                    return;
+                };
+                self.sectors.insert(n, old);
+            }
+            if let Some(s) = self.sectors.get_mut(&n) {
+                s[o..o + len].copy_from_slice(&data[..len]);
+            }
+            at += len as u64;
+            data = &data[len..];
+        }
+    }
+}
+
+impl BlockSource for Replayed<'_> {
+    fn size(&self) -> u64 {
+        self.src.size()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> rx_media::Result<()> {
+        self.src.read_at(offset, buf)?;
+        if self.sectors.is_empty() {
+            return Ok(());
+        }
+        let end = offset + buf.len() as u64;
+        for n in offset / 512..end.div_ceil(512) {
+            if let Some(s) = self.sectors.get(&n) {
+                let (a, b) = ((n * 512).max(offset), (n * 512 + 512).min(end));
+                buf[(a - offset) as usize..(b - offset) as usize]
+                    .copy_from_slice(&s[(a - n * 512) as usize..(b - n * 512) as usize]);
+            }
+        }
+        Ok(())
+    }
+    fn describe(&self) -> String {
+        self.src.describe()
+    }
+}
+
+/// An inode's fixed part, from the journal's byte order to the volume's.
+fn to_disk(b: &[u8]) -> Vec<u8> {
+    let mut v = b.to_vec();
+    let mut swap = |list: &[usize], n: usize| {
+        for &o in list {
+            if let Some(s) = v.get_mut(o..o + n) {
+                s.reverse();
+            }
+        }
+    };
+    let v3 = b[4] == 3;
+    swap(&[0, 2, 6, 20, 22, 80, 88, 90], 2);
+    swap(&[8, 12, 16, 72, 76, 84, 92, 96], 4);
+    swap(&[24, 56, 64], 8);
+    if v3 {
+        swap(&[128], 4);
+        swap(&[104, 112, 120, 152], 8);
+    }
+    if v3 && le64(b, 120) & 8 != 0 {
+        swap(&[32, 40, 48, 144], 8);
+    } else {
+        swap(&[32, 36, 40, 44, 48, 52], 4);
+        if v3 {
+            swap(&[144, 148], 4);
+        }
+    }
+    v
 }
 
 impl Vol<'_> {
@@ -639,7 +731,18 @@ impl Vol<'_> {
         let mut j = Journal::default();
         let mut open: HashMap<u32, Vec<Vec<u8>>> = HashMap::new();
         let mut at = 0;
-        for (_, pos) in self.log_records(opts, progress) {
+        let records = self.log_records(opts, progress);
+        // The newest record tells how far back changes may be missing from
+        // the volume itself. After a proper close that is nothing.
+        let tail = records
+            .last()
+            .and_then(|r| {
+                let start = self.linear(self.log.0)? * self.bs;
+                self.src.read_vec(start + r.1, 512).ok()
+            })
+            .map_or(u64::MAX, |h| be64(&h, 24));
+        let mut begun: HashMap<u32, u64> = HashMap::new();
+        for (lsn, pos) in records {
             if opts.cancelled() {
                 break;
             }
@@ -655,6 +758,7 @@ impl Vol<'_> {
                 o += 12 + len;
                 if flags & 1 != 0 {
                     open.insert(tid, Vec::new());
+                    begun.insert(tid, lsn);
                 }
                 let parts = open.entry(tid).or_default();
                 match parts.last_mut() {
@@ -665,7 +769,11 @@ impl Vol<'_> {
                 }
                 if flags & 2 != 0 {
                     at += 1;
-                    self.checkpoint(&open.remove(&tid).unwrap_or_default(), at, &mut j);
+                    let parts = open.remove(&tid).unwrap_or_default();
+                    self.checkpoint(&parts, at, &mut j);
+                    if begun.remove(&tid).is_some_and(|b| b >= tail) {
+                        j.pending.push(parts);
+                    }
                 }
             }
         }
@@ -677,20 +785,110 @@ impl Vol<'_> {
     }
 
     fn checkpoint(&self, parts: &[Vec<u8>], at: u64, j: &mut Journal) {
-        let mut i = 0;
-        while i < parts.len() {
-            let p = &parts[i];
-            let (kind, n) = (le16(p, 0), le16(p, 2) as usize);
-            if !(0x1236..=0x1260).contains(&kind) || n == 0 || i + n > parts.len() {
-                i += 1;
-                continue;
-            }
+        for (kind, p, rest) in items(parts) {
             match kind {
-                0x123B if n >= 2 => self.log_inode(p, &parts[i + 1..i + n], at, j),
-                0x123C if n >= 2 => self.log_buffer(p, &parts[i + 1..i + n], at, j),
+                0x123B if !rest.is_empty() => self.log_inode(p, rest, at, j),
+                0x123C if !rest.is_empty() => self.log_buffer(p, rest, at, j),
                 _ => {}
             }
-            i += n;
+        }
+    }
+
+    /// Apply what the volume itself may be missing.
+    fn replay(&self, pending: &[Vec<Vec<u8>>]) -> Replayed<'_> {
+        let mut out = Replayed {
+            src: self.src,
+            sectors: HashMap::new(),
+        };
+        // Blocks given up later may hold something else by now.
+        let mut dropped: HashMap<u64, usize> = HashMap::new();
+        for (n, parts) in pending.iter().enumerate() {
+            for (kind, p, _) in items(parts) {
+                if kind == 0x123C && le16(p, 4) & 2 != 0 {
+                    dropped.insert(le64(p, 8), n);
+                }
+            }
+        }
+        for (n, parts) in pending.iter().enumerate() {
+            let gone = |sector: u64| dropped.get(&sector).is_some_and(|&d| d >= n);
+            for (kind, p, rest) in items(parts) {
+                match kind {
+                    // Of blocks of inodes (1) only a field not used here.
+                    0x123C if le16(p, 4) & 3 == 0 && !gone(le64(p, 8)) => {
+                        let Some(pos) = le64(p, 8).checked_mul(512) else {
+                            continue;
+                        };
+                        let data = rest.concat();
+                        let mut chunks = data.as_chunks::<128>().0.iter();
+                        for bit in 0..le32(p, 16).min(64) as u64 * 32 {
+                            let word = le32(p, 20 + bit as usize / 32 * 4);
+                            if word >> (bit % 32) & 1 == 0 {
+                                continue;
+                            }
+                            let Some(c) = chunks.next() else { break };
+                            out.put(pos.saturating_add(bit * 128), c);
+                        }
+                    }
+                    // New, still unused inodes.
+                    0x123F => {
+                        let (ag, block) = (be32(p, 4) as u64, be32(p, 8) as u64);
+                        let (count, size) = (be32(p, 12) as u64, be32(p, 16) as usize);
+                        let Some(first) = self.linear(ag << self.agblklog | block) else {
+                            continue;
+                        };
+                        if size != self.inode || count > 4096 || gone(first * self.bs / 512) {
+                            continue;
+                        }
+                        let mut b = vec![0; size];
+                        b[..5].copy_from_slice(&[0x49, 0x4E, 0, 0, 3]);
+                        b[92..96].copy_from_slice(&be32(p, 24).to_be_bytes());
+                        for i in 0..count {
+                            out.put(first * self.bs + i * size as u64, &b);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (kind, p, rest) in items(parts) {
+                if kind == 0x123B && !rest.is_empty() && !gone(le64(p, 40)) {
+                    self.replay_inode(p, rest, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    fn replay_inode(&self, p: &[u8], rest: &[Vec<u8>], out: &mut Replayed) {
+        let fields = le32(p, 4);
+        let (Some(c), Some(pos)) = (core(&rest[0], true), self.inode_at(le64(p, 16))) else {
+            return;
+        };
+        let start = if rest[0][4] == 3 { 176 } else { 100 };
+        let mut head = to_disk(&rest[0]);
+        head.truncate(start);
+        out.put(pos, &head);
+        let room = match rest[0][82] as usize * 8 {
+            0 => self.inode - start,
+            n => n.min(self.inode - start),
+        };
+        let Some(r) = rest.get(1) else { return };
+        if fields & 2 != 0 || fields & 4 != 0 && c.extents > 0 {
+            out.put(pos + start as u64, &r[..r.len().min(room)]);
+        } else if fields & 8 != 0 {
+            // The same tree root, with a shorter header and other spacing.
+            let (from, count) = (self.head(true), be16(r, 6) as usize);
+            let (there, here) = (
+                r.len().saturating_sub(from) / 16,
+                room.saturating_sub(4) / 16,
+            );
+            if count > there || count > here {
+                return;
+            }
+            let mut b = vec![0; room];
+            b[..4].copy_from_slice(&r[4..8]);
+            b[4..4 + count * 8].copy_from_slice(&r[from..from + count * 8]);
+            b[4 + here * 8..][..count * 8].copy_from_slice(&r[from + there * 8..][..count * 8]);
+            out.put(pos + start as u64, &b);
         }
     }
 
@@ -785,6 +983,23 @@ impl Vol<'_> {
     }
 }
 
+/// The items of a checkpoint: kind, description, and what goes with it.
+fn items(parts: &[Vec<u8>]) -> impl Iterator<Item = (u16, &[u8], &[Vec<u8>])> {
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        while let Some(p) = parts.get(i) {
+            let (kind, n) = (le16(p, 0), le16(p, 2) as usize);
+            if (0x1236..=0x1260).contains(&kind) && n > 0 && i + n <= parts.len() {
+                let rest = &parts[i + 1..i + n];
+                i += n;
+                return Some((kind, &p[..], rest));
+            }
+            i += 1;
+        }
+        None
+    })
+}
+
 pub fn scan(
     src: &dyn BlockSource,
     opts: &Options,
@@ -794,6 +1009,13 @@ pub fn scan(
         bail!("damaged XFS header");
     };
     let mut j = vol.journal(opts, progress);
+    let now = vol.replay(&std::mem::take(&mut j.pending));
+    let src: &dyn BlockSource = &now;
+    let vol = Vol {
+        src,
+        label: vol.label.clone(),
+        ..vol
+    };
 
     // ---- inodes and free space of every group
     let mut free = Vec::new();
@@ -851,8 +1073,22 @@ pub fn scan(
                 let Some(c) = core(&b, false) else { continue };
                 if unused >> k & 1 == 0 {
                     let is_dir = c.mode & 0xF000 == DIR;
-                    live.insert(ino, (c.gen, is_dir));
                     let fork = vol.disk_fork(&b);
+                    // No name points to it any more: removed just before the
+                    // volume was cut off.
+                    if b[4] > 1 && be32(&b, 16) == 0 {
+                        if is_dir {
+                            let names = &mut j.names;
+                            vol.dir_blocks(ino, &vol.map(&fork, c.extents), &mut |c, d, n, _| {
+                                names.old(c, d, n, 0)
+                            });
+                        } else if c.mode & 0xF000 == FILE && c.size > 0 {
+                            let s = j.states.entry((ino, c.gen)).or_default();
+                            (s.core, s.fork, s.held) = (Some(c), Some(fork), true);
+                        }
+                        continue;
+                    }
+                    live.insert(ino, (c.gen, is_dir));
                     if is_dir {
                         let names = &mut j.names;
                         let mut put = |child, parent, name, removed| {
@@ -982,6 +1218,9 @@ pub fn scan(
                 .unwrap_or_default();
         }
         describe(&vol, &free, &mut x, &c, &recs);
+        if s.held {
+            untouched(&mut x);
+        }
         out.push(x);
     }
     for (ino, c, fork) in &live_files {
@@ -996,14 +1235,19 @@ pub fn scan(
         let mut x = Entry::new("XFS", p, name);
         x.deleted = false;
         describe(&vol, &free, &mut x, c, &vol.map(fork, c.extents));
-        if !x.is_dir && !x.extents.is_empty() {
-            x.intact_percent = 100;
-            x.chance = Chance::Excellent;
-            x.note = None;
-        }
+        untouched(&mut x);
         out.push(x);
     }
     Ok((vol.label.clone(), out))
+}
+
+/// Its space still belongs to it, so nothing can have been overwritten.
+fn untouched(x: &mut Entry) {
+    if !x.is_dir && !x.extents.is_empty() {
+        x.intact_percent = 100;
+        x.chance = Chance::Excellent;
+        x.note = None;
+    }
 }
 
 fn describe(vol: &Vol, free: &Free, x: &mut Entry, c: &Core, recs: &[Rec]) {

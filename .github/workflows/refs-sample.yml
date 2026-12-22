@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
+        os: [windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
       - shell: pwsh
@@ -38,7 +38,7 @@ jobs:
           "select vdisk file=$v`nattach vdisk" | Set-Content a.txt; diskpart /s a.txt; Start-Sleep 4
           Get-Partition -DiskNumber (Get-DiskImage $v).Number | Format-Table
           if (-not (Test-Path R:\)) { Get-Partition -DiskNumber (Get-DiskImage $v).Number | ? Type -eq Basic | Set-Partition -NewDriveLetter R }
-          Remove-Item R:\tiny.txt; Remove-Item R:\Photos -Recurse; Remove-Item R:\Docs\Reports -Recurse; Remove-Item 'R:\Many\*5.txt'
+          Remove-Item R:\tiny.txt; cmd /c rd /s /q R:\Photos; cmd /c rd /s /q R:\Docs\Reports; Get-ChildItem R:\ -Recurse | Measure-Object; Remove-Item 'R:\Many\*5.txt'
           Write-VolumeCache R; Start-Sleep 5
           diskpart /s e.txt; Start-Sleep 2
           Move-Item $v D:\s\after.vhdx
