@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn overwritten_files_are_not_text() {
-        let junk: Vec<u8> = (0..5000u32).map(|i| (i * 7919 >> 3) as u8).collect();
+        let junk: Vec<u8> = (0..5000u32).map(|i| ((i * 7919) >> 3) as u8).collect();
         assert!(extract(&junk, 500).is_none());
         assert!(extract(&[0; 5000], 500).is_none());
         assert!(extract(b"", 500).is_none());
