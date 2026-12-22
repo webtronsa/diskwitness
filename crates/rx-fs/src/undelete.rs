@@ -1,6 +1,6 @@
 //! Filesystem-level recovery of deleted files: names, folders, timestamps
 //! and the exact clusters a file used, read from NTFS, FAT12/16/32, exFAT,
-//! ext2/3/4, XFS, Btrfs, HFS+ and APFS metadata. Read-only: everything here takes a [`BlockSource`].
+//! ReFS, ext2/3/4, XFS, Btrfs, HFS+ and APFS metadata. Read-only: everything here takes a [`BlockSource`].
 //!
 //! Each engine reports how much of a deleted file's space is still
 //! unallocated ([`Entry::intact_percent`]). Unallocated is not proof the data
@@ -144,6 +144,7 @@ enum Volume {
     Apfs,
     Xfs,
     Btrfs,
+    Refs,
 }
 
 impl Volume {
@@ -151,7 +152,9 @@ impl Volume {
         if let Some(i) = vol.read_vec(0, 512).ok().as_deref().and_then(identify) {
             return Some(Volume::Boot(i.kind));
         }
-        if crate::apfs::detect(vol) {
+        if crate::refs::detect(vol) {
+            Some(Volume::Refs)
+        } else if crate::apfs::detect(vol) {
             Some(Volume::Apfs)
         } else if crate::hfsplus::detect(vol) {
             Some(Volume::HfsPlus)
@@ -173,6 +176,7 @@ impl Volume {
             Volume::Apfs => "APFS".into(),
             Volume::Xfs => "XFS".into(),
             Volume::Btrfs => "Btrfs".into(),
+            Volume::Refs => "ReFS".into(),
         }
     }
 }
@@ -194,6 +198,7 @@ fn scan_volume(
         Volume::Apfs => crate::apfs::scan(vol, opts, progress),
         Volume::Xfs => crate::xfs::scan(vol, opts, progress),
         Volume::Btrfs => crate::btrfs::scan(vol, opts, progress),
+        Volume::Refs => crate::refs::scan(vol, opts, progress),
     }
 }
 

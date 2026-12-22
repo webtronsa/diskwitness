@@ -276,7 +276,7 @@ PAGES.home = {
 const CHANCE = { excellent: ["green", "Excellent"], good: ["blue", "Good"], partial: ["amber", "Partial"], poor: ["red", "Poor"], unknown: ["", "Unknown"] };
 PAGES.undelete = {
   title: "Recover deleted files",
-  sub: "Reads the filesystem's own records (NTFS, FAT, exFAT, ext4, XFS, Btrfs, HFS+, APFS) to bring deleted files back with their names, folders and dates.",
+  sub: "Reads the filesystem's own records (NTFS, ReFS, FAT, exFAT, ext4, XFS, Btrfs, HFS+, APFS) to bring deleted files back with their names, folders and dates.",
   render(root) {
     const out = folderField("Save recovered files to", "Choose a folder on a different drive");
     root.innerHTML = `
@@ -308,7 +308,7 @@ PAGES.undelete = {
         : `<div class="stat"><span>${esc(v.fs)}${v.label ? " · " + esc(v.label) : ""}</span><b>${num(v.files)}</b><span class="small muted">deleted item(s)</span></div>`).join("");
       run.innerHTML = `
         ${cancelled ? `<div class="callout warn">${ico("alert")}<div>Scan stopped early; the list may be incomplete.</div></div>` : ""}
-        ${vols.length ? `<div class="grid-4">${volHtml}</div>` : `<div class="callout bad">${ico("alert")}<div><b>No supported filesystem found</b> (NTFS, FAT, exFAT, ext2/3/4, XFS, Btrfs, HFS+ or APFS). If the drive was formatted or is damaged, use <a href="#" data-go-carve>Deep scan (carving)</a>.</div></div>`}
+        ${vols.length ? `<div class="grid-4">${volHtml}</div>` : `<div class="callout bad">${ico("alert")}<div><b>No supported filesystem found</b> (NTFS, ReFS, FAT, exFAT, ext2/3/4, XFS, Btrfs, HFS+ or APFS). If the drive was formatted or is damaged, use <a href="#" data-go-carve>Deep scan (carving)</a>.</div></div>`}
         ${vols.length ? `<div class="card card-pad mt"><div class="row"><input class="input grow" data-q placeholder="Filter by name or folder, e.g. .jpg or Documents">
           <div class="segmented" data-ch><button class="on" data-v="all">All</button><button data-v="ok">Good or better</button></div></div>
           <div class="table-wrap mt" style="max-height:460px;overflow:auto"><table><thead><tr><th style="width:28px"><input type="checkbox" data-all></th><th>Name</th><th>Folder</th><th class="num">Size</th><th>Modified</th><th>Chance</th></tr></thead><tbody data-body></tbody></table>

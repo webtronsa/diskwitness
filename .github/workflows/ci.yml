@@ -160,6 +160,22 @@ jobs:
           tests/pdf-text.sh
       - run: tests/ai-helper.sh
 
+  refs:
+    # Only Windows can make these.
+    name: undelete round-trip (ReFS, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p diskwitness
+      - shell: pwsh
+        run: tests/refs-roundtrip.ps1
+
   capacity:
     name: fake flash-drive test (wrapping, lost and failing writes)
     runs-on: ubuntu-latest
