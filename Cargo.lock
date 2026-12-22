@@ -2757,6 +2757,7 @@ dependencies = [
  "anyhow",
  "crc32fast",
  "hex",
+ "libc",
  "rx-fs",
  "rx-media",
  "rx-partition",

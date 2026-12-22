@@ -109,6 +109,27 @@ impl Target {
     }
 }
 
+impl Target {
+    /// Drop what this computer remembers of the drive's contents, so that the
+    /// next reads come from the drive. Windows keeps nothing for raw drives.
+    pub fn forget(&self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use std::os::fd::AsRawFd;
+            let fd = self.file.lock().unwrap().as_raw_fd();
+            // Advice only: a refusal changes nothing.
+            #[cfg(target_os = "linux")]
+            unsafe {
+                libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED)
+            };
+            #[cfg(target_os = "macos")]
+            unsafe {
+                libc::fcntl(fd, libc::F_NOCACHE, 1)
+            };
+        }
+    }
+}
+
 #[cfg(windows)]
 fn win_size(f: &File) -> Option<u64> {
     win::length(f)

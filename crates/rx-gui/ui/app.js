@@ -387,8 +387,51 @@ PAGES.health = {
     };
     $("[data-r]", root).onclick = load;
     load();
+    fakeTest(root);
   },
 };
+
+/** Does a USB stick or memory card really have the size it claims? */
+function fakeTest(root) {
+  const jf = folderField("Keep the original contents in", "A folder on a different drive");
+  root.insertAdjacentHTML("beforeend", `
+    <div class="section-title"><h2>Is this USB stick or memory card genuine?</h2></div>
+    <div data-fake><div class="callout warn">${ico("alert")}<div><b>This test writes to the drive.</b> It writes small test blocks and then puts the original contents back. If the stick holds anything important, copy it off first.</div></div>
+      <div class="card card-pad mt"><p class="card-sub" style="margin-top:0">Fake sticks and cards claim more space than they have, and lose the files that do not fit. Choose the whole drive.</p><div data-fsrc></div>
+        <div class="grid-2 mt">${jf.html}<div class="field"><label class="label">&nbsp;</label><label class="row small" style="gap:8px"><input type="checkbox" data-fack> Anything important on it is copied elsewhere.</label></div></div>
+        <div class="row mt"><div class="muted small grow" data-fhint></div><button class="btn primary" data-fgo disabled>${ico("bolt")} Test the real size</button></div></div>
+      <div data-fres class="mt"></div></div>`);
+  const box = $("[data-fake]", root), btn = $("[data-fgo]", box), hint = $("[data-fhint]", box), res = $("[data-fres]", box);
+  const getJ = jf.bind(box);
+  let src = null;
+  const check = () => {
+    const ack = $("[data-fack]", box).checked;
+    btn.disabled = !src || !getJ() || !ack;
+    hint.textContent = !src ? "Choose the drive." : !getJ() ? "Choose a folder on a different drive." : !ack ? "Tick the box." : "Close any window or program that uses the drive.";
+  };
+  drivePicker($("[data-fsrc]", box), { kinds: ["disk"], allowImage: false, onPick: (s) => { src = s; res.innerHTML = ""; check(); } });
+  box.addEventListener("input", check); box.addEventListener("change", check);
+  twoStep(btn, btn.innerHTML, "Click again to write to the drive", () => runTask(async () => {
+    btn.disabled = true;
+    res.innerHTML = "";
+    const pc = progressCard({ title: `Testing ${src.title}`, labels: ["Round"] });
+    res.appendChild(pc.el);
+    progressSink = (p) => { if (p.task === "capacity") pc.set((p.pos / p.total) * 100, "Do not unplug the drive.", [`${p.pos + 1}`]); };
+    let r;
+    try { r = await call("capacity_test", { source: src.path, journalDir: getJ() }); } catch { pc.done(); check(); return; }
+    pc.done();
+    const left = r.restored ? "" : `<div class="callout bad mt">${ico("alert")}<div><b>Some original contents could not be put back.</b> Under Repair, open this journal to undo: <span class="mono">${esc(r.journal)}</span></div></div>`;
+    res.innerHTML = (r.verdict === "genuine"
+      ? `<div class="callout good">${ico("check")}<div><b>The size is real.</b> It claims ${bytes(r.claimed)}, and all ${num(r.tested)} places tested kept their data.</div></div>`
+      : r.verdict === "fake"
+        ? `<div class="callout bad">${ico("alert")}<div><b>This drive is fake.</b> It claims ${bytes(r.claimed)} but really holds about ${bytes(r.real)}. ${r.wraps ? "Files saved past that point overwrite earlier files." : "Files saved past that point are lost."} Stop saving to it.<div class="mt"><button class="btn primary" data-fimg>${ico("copy")} Copy only the real part</button></div></div></div>`
+        : `<div class="callout bad">${ico("alert")}<div><b>This drive is faulty.</b> ${num(r.failed)} of ${num(r.tested)} places tested lost their data. Copy what you need off it and replace it.</div></div>`) + left;
+    const b = $("[data-fimg]", res);
+    if (b) b.onclick = () => { S.realSize = { path: src.path, size: r.real }; go("image"); };
+    check();
+  }));
+  check();
+}
 
 // ============================================================ SAFE REPAIR
 /** A button that needs a second click within 5 s. */
@@ -1030,13 +1073,18 @@ PAGES.image = {
       <div class="callout warn">${ico("alert")}<div><b>Signs a drive is failing:</b> clicking, very slow reads, files that won't open. Image it before anything else: every extra read can make it worse.</div></div>
       <div class="card card-pad mt"><div class="card-title"><span class="step-num">1</span>Drive to copy</div><p class="card-sub">Choose the whole physical disk where possible.</p><div data-src></div></div>
       <div class="card card-pad"><div class="card-title"><span class="step-num">2</span>Destination</div><p class="card-sub">Needs free space equal to the drive's full size, on a different, healthy drive.</p>${dest.html}
+        <div data-real></div>
         <div class="row mt"><div class="muted small grow">Imaging can be stopped and resumed: progress is saved alongside the image.</div><button class="btn primary lg" data-start disabled>${ico("copy")} Start imaging</button></div></div>
       <div data-run class="mt"></div>`;
     let src = null;
     const getDest = dest.bind(root, { save: true });
     const start = $("[data-start]", root);
     const v = () => (start.disabled = !src || !getDest());
-    drivePicker($("[data-src]", root), { kinds: ["disk", "volume"], allowImage: false, onPick: (s) => { src = s; v(); } });
+    drivePicker($("[data-src]", root), { kinds: ["disk", "volume"], allowImage: false, onPick: (s) => {
+      src = s; v();
+      const real = S.realSize?.path === s.path ? S.realSize.size : 0;
+      $("[data-real]", root).innerHTML = real ? `<div class="callout info mt">${ico("info")}<div>This drive claims more space than it has. Only the real part, ${bytes(real)}, will be copied.</div></div>` : "";
+    } });
     root.addEventListener("input", v);
     start.onclick = () => runTask(async () => {
       const run = $("[data-run]", root);
@@ -1051,7 +1099,7 @@ PAGES.image = {
         pc.set((p.pos / p.total) * 100, `${bytes(p.pos)} of ${bytes(p.total)}`, [bytes(p.pos), bytes(p.found), `${bytes(rate)}/s`, dur((p.total - p.pos) / rate)]);
       };
       try {
-        const m = await call("start_image", { source: src.path, dest: getDest() });
+        const m = await call("start_image", { source: src.path, dest: getDest(), limit: S.realSize?.path === src.path ? S.realSize.size : null });
         const bad = m.bad.reduce((a, r) => a + r[1], 0);
         const complete = m.next_offset >= m.size;
         pc.set((m.next_offset / m.size) * 100, complete ? "Image complete." : "Stopped. Start again with the same destination to resume.", [bytes(m.good_bytes), bytes(bad)]);
@@ -1421,6 +1469,7 @@ async function mockInvoke(cmd) {
     bitlocker_find: [ { offset: 122683392, length: 499900000256, label: "OFFICE-PC C: 2026/03/02", method: "XTS-AES-128", protectors: ["tpm", "recovery_key"], recovery_ids: ["1A2B3C4D-0000-4000-8000-1234567890AB"], error: null } ],
     bitlocker_unlock: [ { offset: 122683392, error: null } ],
     bitlocker_lock: 1,
+    capacity_test: { verdict: "fake", claimed: 2e12, real: 32e9, wraps: true, tested: 512, failed: 470, restored: true, journal: "D:\\Journals\\diskwitness-repair-1-capacity.json" },
     repair_check: [
       { id: "gpt-primary", title: "Restore the primary GPT from its backup", problem: "The primary GPT partition table at the start of the disk is missing or damaged, so Windows and macOS may show the disk as empty or uninitialised.", fix: "Rebuild it from the intact backup copy at the end of the disk (128 partition slot(s)). Partitions and files are not touched.", severity: "critical", writes: [{ offset: 512, what: "primary GPT header (LBA 1)", len: 512, bytes_changed: 92 }] },
       { id: "boot-ntfs@1048576", title: "Restore the NTFS boot sector of partition 2 “Data”", problem: "The NTFS boot sector of partition 2 “Data” (999.0 GB) is damaged, so Windows shows it as RAW and offers to format it. Do not format it.", fix: "Copy NTFS's own backup boot sector (the last sector of the volume) over the damaged one. The MFT and files are not touched.", severity: "critical", writes: [{ offset: 1048576, what: "NTFS boot sector of partition 2 “Data”", len: 512, bytes_changed: 498 }] },

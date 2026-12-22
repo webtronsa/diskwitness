@@ -40,6 +40,22 @@ enum Cmd {
         map: Option<PathBuf>,
         #[arg(long, default_value_t = 1 << 20)]
         block_size: usize,
+        /// Copy only this many bytes from the start, such as the real size of
+        /// a drive that claims more than it has
+        #[arg(long)]
+        limit: Option<u64>,
+    },
+    /// Test whether a USB stick or memory card really has the size it claims.
+    /// Writes small test blocks, then puts the original contents back
+    Capacity {
+        /// The whole drive (\\.\PhysicalDrive2, /dev/sdb)
+        source: PathBuf,
+        /// Folder on another drive for the original contents of those blocks
+        #[arg(long)]
+        journal: PathBuf,
+        /// Really write to the drive
+        #[arg(long)]
+        yes: bool,
     },
     /// Carve files by signature and structure from a disk, image or file
     Carve {
@@ -1048,9 +1064,15 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             dest,
             map,
             block_size,
+            limit,
         } => {
             guard_output(&source, &dest)?;
-            let src = open(&source)?;
+            let whole = open(&source)?;
+            let src = rx_media::SliceSource {
+                len: limit.unwrap_or(u64::MAX).min(whole.size()),
+                start: 0,
+                inner: &whole,
+            };
             let map = map.unwrap_or_else(|| PathBuf::from(format!("{}.map.json", dest.display())));
             let opts = rx_media::imaging::ImagingOptions {
                 block_size,
@@ -1073,6 +1095,50 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
                 map.display()
             );
             file_hash_note("image", &dest)?;
+        }
+        Cmd::Capacity {
+            source,
+            journal,
+            yes,
+        } => {
+            if !yes {
+                bail!("nothing written. This test writes small blocks all over {} and puts the original contents back. Copy anything important off it first, then add --yes.", source.display());
+            }
+            guard_output(&source, &journal)?;
+            let c = rx_repair::capacity::test(
+                &source.to_string_lossy(),
+                &journal,
+                |i, n| eprint!("\rround {} of up to {n}   ", i + 1),
+                &std::sync::atomic::AtomicBool::new(false),
+            )?;
+            eprintln!();
+            use rx_repair::capacity::Verdict;
+            match c.verdict {
+                Verdict::Genuine => println!(
+                    "GENUINE: {} claimed, and data survives everywhere it was tested ({} blocks)",
+                    human(c.claimed),
+                    c.tested
+                ),
+                Verdict::Fake => {
+                    println!(
+                        "FAKE: claims {}, really holds about {}",
+                        human(c.claimed),
+                        human(c.real)
+                    );
+                    if c.wraps {
+                        println!("Files saved past that point overwrite earlier files.");
+                    }
+                    println!("To save what is on it: diskwitness image {} <file on another drive> --limit {}", source.display(), c.real);
+                }
+                Verdict::Faulty => println!(
+                    "FAULTY: {} of {} tested blocks lost their data; do not trust this drive",
+                    c.failed, c.tested
+                ),
+            }
+            println!("real bytes: {}", c.real);
+            if !c.restored {
+                bail!("some original contents could not be put back; try: diskwitness repair undo {} --yes", c.journal.display());
+            }
         }
         Cmd::Carve {
             source,

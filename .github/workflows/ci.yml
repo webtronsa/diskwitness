@@ -155,6 +155,17 @@ jobs:
       - run: cargo build -p diskwitness
       - run: tests/ai-helper.sh
 
+  capacity:
+    name: fake flash-drive test (wrapping, lost and failing writes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y dmsetup dosfstools
+      - run: cargo build -p diskwitness
+      - run: tests/capacity-roundtrip.sh
+
   linux-filesystems:
     name: undelete round-trip (XFS, Btrfs, compression, subvolumes)
     runs-on: ubuntu-latest

@@ -565,6 +565,7 @@ async fn start_image(
     case: State<'_, CaseState>,
     source: String,
     dest: String,
+    limit: Option<u64>,
 ) -> CmdResult<rx_media::imaging::ImageMap> {
     let flag = c.fresh();
     let case = case.0.clone();
@@ -576,7 +577,12 @@ async fn start_image(
             "imaging started",
             &format!("{source} to {}", dest.display()),
         )?;
-        let src = FileSource::open(&source).map_err(err)?;
+        let whole = FileSource::open(&source).map_err(err)?;
+        let src = rx_media::SliceSource {
+            len: limit.unwrap_or(u64::MAX).min(whole.size()),
+            start: 0,
+            inner: &whole,
+        };
         let map = PathBuf::from(format!("{}.map.json", dest.display()));
         let opts = rx_media::imaging::ImagingOptions {
             cancel: Some(flag),
@@ -1283,6 +1289,41 @@ async fn repair_apply(
     .await
 }
 
+/// Does a USB stick or card have the size it claims? Writes test blocks and
+/// puts the original contents back.
+#[tauri::command]
+async fn capacity_test(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    source: String,
+    journal_dir: String,
+) -> CmdResult<rx_repair::capacity::Capacity> {
+    let flag = c.fresh();
+    blocking(move || {
+        let dir = PathBuf::from(&journal_dir);
+        guard_output(&source, &dir)?;
+        rx_repair::capacity::test(
+            &source,
+            &dir,
+            |pos, total| {
+                emit(
+                    &app,
+                    Progress {
+                        task: "capacity",
+                        pos,
+                        total,
+                        found: 0,
+                        message: String::new(),
+                    },
+                )
+            },
+            &flag,
+        )
+        .map_err(|e| format!("{e:#}"))
+    })
+    .await
+}
+
 /// Preview of putting lost partitions back. Read-only.
 #[tauri::command]
 async fn partitions_plan(source: String, offsets: Vec<u64>) -> CmdResult<rx_repair::Plan> {
@@ -1944,6 +1985,7 @@ fn main() {
             bitlocker_lock,
             repair_check,
             repair_apply,
+            capacity_test,
             partitions_plan,
             partitions_restore,
             repair_journal,
