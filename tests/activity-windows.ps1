@@ -34,8 +34,10 @@ foreach ($p in @(@('0064', 1700000000), @('0066', 1720000000), @('0067', 1720003
 Set-ItemProperty $dev FriendlyName 'SanDisk Ultra USB Device'
 New-Item -Force "$u\ControlSet001\Enum\USBSTOR\Disk&Ven_NoName&Prod_Stick&Rev_1\7&1a2b3c&0" | Out-Null
 New-Item -ItemType Directory -Force "$w/usb/config" | Out-Null
-reg save HKCU\Software\WitnessHive "$w/usb/config/SYSTEM" /y | Out-Null
-& $bin activity $w --csv "$w.csv" | Out-Null
+reg save HKCU\Software\WitnessHive "$w/usb/config/SYSTEM" /y
+if ($LASTEXITCODE) { throw "saving the USB test hive failed" }
+"USB test hive: $((Get-Item "$w/usb/config/SYSTEM").Length) bytes"
+& $bin activity $w --csv "$w.csv" | Select-String "^not read|^usb:"
 if ($LASTEXITCODE) { throw 'activity failed' }
 $rows = Import-Csv "$w.csv"
 $rows | Where-Object kind -in system, usb | Format-Table time, kind, item, detail -AutoSize

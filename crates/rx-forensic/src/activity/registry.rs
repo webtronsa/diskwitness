@@ -54,7 +54,7 @@ fn name(b: &[u8], ascii: bool) -> String {
 
 impl Hive {
     pub fn open(data: Vec<u8>) -> Option<Self> {
-        (data.len() > 8192 && data.starts_with(b"regf")).then_some(Hive(data))
+        (data.len() >= 8192 && data.starts_with(b"regf")).then_some(Hive(data))
     }
 
     fn cell(&self, offset: u32) -> Option<&[u8]> {
