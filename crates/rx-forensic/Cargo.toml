@@ -17,6 +17,7 @@ aho-corasick.workspace = true
 walkdir.workspace = true
 rx-media.workspace = true
 rx-fs.workspace = true
+rx-ai.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

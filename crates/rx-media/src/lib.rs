@@ -11,6 +11,7 @@ pub mod health;
 pub mod imaging;
 pub mod overlay;
 pub mod raid;
+pub mod surface;
 pub mod vdisk;
 
 use std::fs::{File, OpenOptions};

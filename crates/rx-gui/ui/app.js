@@ -388,9 +388,53 @@ PAGES.health = {
     };
     $("[data-r]", root).onclick = load;
     load();
+    surfaceScan(root);
     fakeTest(root);
   },
 };
+
+function surfaceScan(root) {
+  root.insertAdjacentHTML("beforeend", `
+    <div class="section-title"><h2>Can every part of the drive be read?</h2></div>
+    <div data-surf><div class="card card-pad"><p class="card-sub" style="margin-top:0">Reads the whole drive once, writes nothing, and maps the parts that fail or are unusually slow. A large hard disk takes hours. If the drive already clicks or drops out, skip this and image it.</p><div data-ssrc></div>
+      <div class="row mt"><div class="grow"></div><button class="btn primary" data-sgo disabled>${ico("search")} Scan the surface</button></div></div>
+      <div data-sres class="mt"></div></div>`);
+  const box = $("[data-surf]", root), btn = $("[data-sgo]", box), res = $("[data-sres]", box);
+  let src = null;
+  drivePicker($("[data-ssrc]", box), { kinds: ["disk", "volume"], allowImage: false, onPick: (s) => { src = s; btn.disabled = false; } });
+  const COLORS = ["var(--line)", "var(--ok)", "var(--warn)", "var(--bad)"], NAMES = ["Not read", "Good", "Slow", "Unreadable"];
+  const map = (cells) => `<div class="card card-pad mt"><div role="img" aria-label="Map of the drive" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(10px,1fr));gap:2px">${[...cells].map((c) => `<i style="height:10px;border-radius:2px;background:${COLORS[c]}"></i>`).join("")}</div>
+    <div class="row mt small muted" style="gap:16px">${NAMES.map((n, i) => `<span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${COLORS[i]}"></i> ${n}</span>`).join("")}</div></div>`;
+  btn.onclick = () => runTask(async () => {
+    btn.disabled = true;
+    res.innerHTML = "<div data-pc></div><div data-map></div>";
+    const pc = progressCard({ title: `Reading ${src.title}`, labels: ["Read", "Unreadable", "Speed", "Time left"] });
+    $("[data-pc]", res).appendChild(pc.el);
+    const t0 = performance.now();
+    progressSink = (p) => {
+      if (p.task !== "surface") return;
+      const rate = p.pos / Math.max((performance.now() - t0) / 1000, 0.001);
+      pc.set((p.pos / p.total) * 100, `${bytes(p.pos)} of ${bytes(p.total)}`, [bytes(p.pos), bytes(p.found), `${bytes(rate)}/s`, dur((p.total - p.pos) / rate)]);
+      $("[data-map]", res).innerHTML = map(p.message);
+    };
+    let r;
+    try { r = await call("surface_scan", { source: src.path }); } catch { pc.done(); btn.disabled = false; return; }
+    pc.done();
+    const sum = (l) => l.reduce((a, x) => a + x[1], 0);
+    const part = r.done < r.size ? ` Only the first ${bytes(r.done)} of ${bytes(r.size)} were read, because the scan was stopped.` : "";
+    const img = `<div class="mt"><button class="btn primary" data-simg>${ico("copy")} Image this drive</button></div>`;
+    res.innerHTML = (r.bad.length
+      ? `<div class="callout bad">${ico("alert")}<div><b>${bytes(sum(r.bad))} cannot be read</b>, in ${num(r.bad.length)} place(s). The drive is failing or damaged.${part} Copy it before anything else.${img}</div></div>`
+      : r.slow.length
+        ? `<div class="callout warn">${ico("alert")}<div><b>Everything could be read, but ${bytes(sum(r.slow))} very slowly.</b> Often this comes before a failure.${part} Copy the drive soon.${img}</div></div>`
+        : `<div class="callout good">${ico("check")}<div><b>No trouble found.</b> 1 MB takes ${r.average_ms.toFixed(1)} ms on average, ${Math.round(r.worst_ms)} ms at worst.${part}</div></div>`)
+      + map(r.cells)
+      + (r.bad.length + r.slow.length ? evTable("Where", ["State", "Position", "Length"], [...r.bad.map((x) => ["Unreadable", ...x]), ...r.slow.map((x) => ["Slow", ...x])].slice(0, 500).map(([s, o, n]) => [s, `<span class="mono">${num(o)}</span>`, bytes(n)]), r.bad.length + r.slow.length) : "");
+    const b = $("[data-simg]", res);
+    if (b) b.onclick = () => go("image");
+    btn.disabled = false;
+  });
+}
 
 /** Does a USB stick or memory card really have the size it claims? */
 function fakeTest(root) {
@@ -1070,6 +1114,8 @@ PAGES.bitlocker = {
 };
 
 // ============================================================ IMAGING
+const EWF_FIELDS = [["case_number", "Case number"], ["evidence_number", "Evidence number"], ["examiner", "Examiner"], ["description", "Description"], ["notes", "Notes"]];
+
 PAGES.image = {
   title: "Disk imaging",
   sub: "Copy a failing drive to an image file once, skipping unreadable sectors, then recover from the copy.",
@@ -1078,12 +1124,37 @@ PAGES.image = {
     root.innerHTML = `
       <div class="callout warn">${ico("alert")}<div><b>Signs a drive is failing:</b> clicking, very slow reads, files that won't open. Image it before anything else: every extra read can make it worse.</div></div>
       <div class="card card-pad mt"><div class="card-title"><span class="step-num">1</span>Drive to copy</div><p class="card-sub">Choose the whole physical disk where possible.</p><div data-src></div></div>
-      <div class="card card-pad"><div class="card-title"><span class="step-num">2</span>Destination</div><p class="card-sub">Needs free space equal to the drive's full size, on a different, healthy drive.</p>${dest.html}
+      <div class="card card-pad"><div class="card-title"><span class="step-num">2</span>Destination</div>
+        <div class="field"><span class="label">Kind of image</span><div class="segmented" data-kind><button class="on" data-v="raw">Plain copy</button><button data-v="e01">Evidence image (.E01)</button></div></div>
+        <p class="card-sub mt" data-about></p>${dest.html}
+        <div data-e01 class="mt" hidden><div class="grid-2">${EWF_FIELDS.map(([k, l]) => `<div class="field"><label class="label" for="ewf-${k}">${l}</label><input class="input" id="ewf-${k}" data-ewf="${k}" placeholder="Optional"></div>`).join("")}</div></div>
         <div data-real></div>
-        <div class="row mt"><div class="muted small grow">Imaging can be stopped and resumed: progress is saved alongside the image.</div><button class="btn primary lg" data-start disabled>${ico("copy")} Start imaging</button></div></div>
+        <div class="row mt"><div class="muted small grow" data-resume></div><button class="btn primary lg" data-start disabled>${ico("copy")} Start imaging</button></div></div>
       <div data-run class="mt"></div>`;
-    let src = null;
-    const getDest = dest.bind(root, { save: true });
+    let src = null, e01 = false;
+    const pickDest = dest.bind(root, { save: true });
+    const getDest = () => {
+      const d = pickDest();
+      return !d || !e01 || /\.e01$/i.test(d) ? d : d.replace(/\.(img|dd|raw|bin)$/i, "") + ".E01";
+    };
+    const kind = (v) => {
+      e01 = v === "e01";
+      $$("[data-kind] button", root).forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+      $("[data-e01]", root).hidden = !e01;
+      $("[data-about]", root).textContent = e01
+        ? "Compressed, split into files of at most 1.5 GB, with case details and hashes inside. EnCase, FTK, X-Ways and Autopsy open it. It is read back and checked when done, so it takes longer."
+        : "Needs free space equal to the drive's full size, on a different, healthy drive.";
+      $("[data-resume]", root).textContent = e01
+        ? "An evidence image cannot be resumed: if you stop, start again. For a failing drive, make a plain copy."
+        : "Imaging can be stopped and resumed: progress is saved alongside the image.";
+    };
+    $$("[data-kind] button", root).forEach((b) => (b.onclick = () => kind(b.dataset.v)));
+    kind("raw");
+    call("case_current").then((c) => {
+      if (!c) return;
+      $("#ewf-case_number", root).value = c.details.number;
+      $("#ewf-examiner", root).value = c.details.examiner;
+    }).catch(() => {});
     const start = $("[data-start]", root);
     const v = () => (start.disabled = !src || !getDest());
     drivePicker($("[data-src]", root), { kinds: ["disk", "volume"], allowImage: false, onPick: (s) => {
@@ -1101,16 +1172,18 @@ PAGES.image = {
       const t0 = performance.now();
       progressSink = (p) => {
         if (p.task !== "image") return;
+        if (p.message === "check") return pc.set((p.pos / p.total) * 100, `Reading the image back to check it: ${bytes(p.pos)} of ${bytes(p.total)}`);
         const rate = p.pos / Math.max((performance.now() - t0) / 1000, 0.001);
         pc.set((p.pos / p.total) * 100, `${bytes(p.pos)} of ${bytes(p.total)}`, [bytes(p.pos), bytes(p.found), `${bytes(rate)}/s`, dur((p.total - p.pos) / rate)]);
       };
       try {
-        const m = await call("start_image", { source: src.path, dest: getDest(), limit: S.realSize?.path === src.path ? S.realSize.size : null });
+        const m = await call("start_image", { source: src.path, dest: getDest(), limit: S.realSize?.path === src.path ? S.realSize.size : null, e01: e01 ? Object.fromEntries($$("[data-ewf]", root).map((i) => [i.dataset.ewf, i.value.trim()])) : null });
+        if (e01 && !m.e01) { pc.set(0, "Stopped. The unfinished files were removed."); pc.done(); start.disabled = false; return; }
         const bad = m.bad.reduce((a, r) => a + r[1], 0);
         const complete = m.next_offset >= m.size;
         pc.set((m.next_offset / m.size) * 100, complete ? "Image complete." : "Stopped. Start again with the same destination to resume.", [bytes(m.good_bytes), bytes(bad)]);
         pc.done();
-        run.insertAdjacentHTML("beforeend", `<div class="callout ${bad ? "warn" : "good"} mt">${ico(bad ? "alert" : "check")}<div>${bad ? `<b>${num(m.bad.length)} unreadable region(s), ${bytes(bad)} in total</b>, were zero-filled and logged in the map file.` : "<b>Every sector was read successfully.</b>"} You can now scan the image under Deleted files: choose “Open a disk image…”.</div></div>`);
+        run.insertAdjacentHTML("beforeend", `<div class="callout ${bad ? "warn" : "good"} mt">${ico(bad ? "alert" : "check")}<div>${bad ? `<b>${num(m.bad.length)} unreadable region(s), ${bytes(bad)} in total</b>, were filled with zeros and are listed in the ${m.e01 ? "image" : "map file"}.` : "<b>Every sector was read successfully.</b>"} ${m.e01 ? `The image (${num(m.e01.files.length)} file(s)) was read back and matches.<br><span class="mono small">MD5 ${esc(m.e01.md5)}<br>SHA-1 ${esc(m.e01.sha1)}</span><br>` : ""}You can now scan the image under Deleted files: choose “Open a disk image…”.</div></div>`);
         S.extraSources = [{ path: getDest(), kind: "image", title: basename(getDest()), detail: "Disk image file", size: m.size }, ...S.extraSources];
       } catch { pc.done(); }
       start.disabled = false;
@@ -1170,17 +1243,18 @@ const EV_JOBS = {
       ${evTable(`${num(r.total)} item(s)`, ["Time (UTC)", "Kind", "User", "What", "Found in"], r.rows.map((x) => [`<span class="mono" style="white-space:nowrap">${x.time == null ? "Not recorded" : utc(x.time)}</span>`, `<span style="white-space:nowrap">${ACT_KINDS[x.kind]}</span>`, esc(x.user), `${esc(x.what)}<div class="muted small">${esc(x.detail)}</div>`, `<span class="small">${esc(x.source)}</span> ${state(x.deleted)}`]), r.total)}`,
   },
   search: {
-    intro: "Finds words anywhere on the drive, including deleted files and unused space. It reads the whole drive, so large drives take a while. Text inside compressed files, such as Word documents and most PDFs, is not searched.",
-    fields: () => `<div class="field"><label class="label" for="ev-words">Words or phrases, one per line</label><textarea class="input" id="ev-words" rows="3" style="height:auto;padding-top:10px;resize:vertical" placeholder="invoice 7731&#10;name@example.com"></textarea></div>`,
+    intro: "Finds words anywhere on the drive, including deleted files and unused space. It reads the whole drive, so large drives take a while. Then it opens the PDFs, Office files and ZIP archives it knows of and searches inside them.",
+    fields: () => `<div class="field"><label class="label" for="ev-words">Words or phrases, one per line</label><textarea class="input" id="ev-words" rows="3" style="height:auto;padding-top:10px;resize:vertical" placeholder="invoice 7731&#10;name@example.com"></textarea></div><label class="row small mt" style="gap:8px"><input type="checkbox" id="ev-inside" checked> Search inside documents and archives</label>`,
     button: "Search", csv: "keyword-search.csv", cmd: "evidence_search",
     args: (root) => {
       const words = $("#ev-words", root).value.split("\n").map((w) => w.trim()).filter(Boolean);
       if (!words.length) throw "Enter at least one word to search for.";
-      return { words };
+      return { words, inside: $("#ev-inside", root).checked };
     },
     show: (r) => `
       ${r.truncated ? `<div class="callout warn">${ico("alert")}<div>Stopped at ${num(r.hits.length)} matches; there are more. Use a more specific word.</div></div>` : ""}
       ${r.unreadable.length ? `<div class="callout warn mt">${ico("alert")}<div>${num(r.unreadable.length)} unreadable area(s), ${bytes(r.unreadable.reduce((a, x) => a + x[1], 0))} in total, could not be searched.</div></div>` : ""}
+      ${r.closed.length ? `<div class="callout info mt">${ico("info")}<div>${num(r.closed.length)} document(s) or archive(s) had no readable text (locked, scanned, overwritten, or holding only other kinds of file): ${r.closed.slice(0, 5).map(esc).join("; ")}${r.closed.length > 5 ? "…" : ""}</div></div>` : ""}
       ${evTable(`${num(r.hits.length)} match(es)`, ["Word", "Text around it", "File", "Position"], r.hits.slice(0, 2000).map((h) => [esc(h.word), `<span class="mono small">${esc(h.context)}</span>`, h.file ? `${esc(h.file)} ${state(h.deleted)}` : '<span class="muted">No file: unused or system area</span>', `<span class="mono" style="white-space:nowrap">${num(h.offset)}</span>`]), r.hits.length)}`,
   },
   timeline: {
@@ -1475,6 +1549,7 @@ async function mockInvoke(cmd) {
     bitlocker_find: [ { offset: 122683392, length: 499900000256, label: "OFFICE-PC C: 2026/03/02", method: "XTS-AES-128", protectors: ["tpm", "recovery_key"], recovery_ids: ["1A2B3C4D-0000-4000-8000-1234567890AB"], error: null } ],
     bitlocker_unlock: [ { offset: 122683392, error: null } ],
     bitlocker_lock: 1,
+    surface_scan: { size: 5e11, done: 5e11, bad: [[2.1e11, 1048576], [2.2e11, 4096]], slow: [[2.3e11, 5242880]], average_ms: 7.4, worst_ms: 2210, cells: Array.from({ length: 600 }, (_, i) => (i === 252 || i === 264 ? 3 : i === 276 ? 2 : 1)) },
     capacity_test: { verdict: "fake", claimed: 2e12, real: 32e9, wraps: true, tested: 512, failed: 470, restored: true, journal: "D:\\Journals\\diskwitness-repair-1-capacity.json" },
     repair_check: [
       { id: "gpt-primary", title: "Restore the primary GPT from its backup", problem: "The primary GPT partition table at the start of the disk is missing or damaged, so Windows and macOS may show the disk as empty or uninitialised.", fix: "Rebuild it from the intact backup copy at the end of the disk (128 partition slot(s)). Partitions and files are not touched.", severity: "critical", writes: [{ offset: 512, what: "primary GPT header (LBA 1)", len: 512, bytes_changed: 92 }] },
@@ -1483,7 +1558,7 @@ async function mockInvoke(cmd) {
     ],
     case_current: { dir: "D:\\Cases\\0042", problem: null, seal: "c09d97678ed59b52b8fa97052d126faf73de5b72d150a9a25706a7cc88e645f5", details: { number: "2026/0042", examiner: "A. Example", agency: "Example Unit", description: "Sample data", created: "2026-12-22T09:00:00Z" }, events: [
       { seq: 1, time: "2026-12-22T09:00:00Z", action: "case opened", detail: "case.json SHA-256 5b1f…", hash: "" }, { seq: 2, time: "2026-12-22T09:04:10Z", action: "keyword search finished", detail: "2 match(es)", hash: "" } ] },
-    evidence_search: { truncated: false, unreadable: [], hits: [
+    evidence_search: { truncated: false, unreadable: [], opened: 212, closed: ["/scans/old-contract.pdf"], hits: [
       { offset: 73400320, word: "account-7731", encoding: "text", context: "….transfer to ACCOUNT-7731 tonight….", file: "/office/letter.txt", deleted: true },
       { offset: 98112004, word: "account-7731", encoding: "utf-16", context: "ref account-7731 paid", file: null, deleted: false } ] },
     ai_status: { supported: true, ready: !/ai-setup/.test(location.hash), folder: "C:\\Users\\Ann\\AppData\\Local\\DiskWitness\\ai", missing: 3377266127 },

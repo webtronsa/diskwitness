@@ -31,10 +31,29 @@ enum Cmd {
     Info { source: PathBuf },
     /// Search a whole disk for lost partitions. Read-only.
     FindPartitions { source: PathBuf },
-    /// Clone a disk or device to an image, skipping bad sectors (resumable)
+    /// Clone a disk or device to an image, skipping bad sectors (resumable).
+    /// A name ending in .E01 makes a compressed evidence image with hashes inside
     Image {
         source: PathBuf,
         dest: PathBuf,
+        /// E01: case number
+        #[arg(long, default_value = "")]
+        case_number: String,
+        /// E01: evidence number
+        #[arg(long, default_value = "")]
+        evidence_number: String,
+        /// E01: what this is
+        #[arg(long, default_value = "")]
+        description: String,
+        /// E01: who made it
+        #[arg(long, default_value = "")]
+        examiner: String,
+        /// E01: notes
+        #[arg(long, default_value = "")]
+        notes: String,
+        /// E01: start a new file after this many MiB
+        #[arg(long, default_value_t = 1500, value_parser = clap::value_parser!(u64).range(2..=2000))]
+        split: u64,
         /// Progress map file (default: <dest>.map.json)
         #[arg(long)]
         map: Option<PathBuf>,
@@ -88,6 +107,13 @@ enum Cmd {
         #[arg(long)]
         json: Option<PathBuf>,
     },
+    /// Read a whole drive once and show unreadable and unusually slow areas. Read-only
+    Surface {
+        source: PathBuf,
+        /// Write the result as JSON
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
     /// Drive health (SMART / reliability counters) and whether to image first
     Health {
         /// Print JSON instead of a table
@@ -136,6 +162,9 @@ enum Cmd {
         /// Words or phrases (not case-sensitive for A-Z)
         #[arg(required = true)]
         words: Vec<String>,
+        /// Don't open PDFs, Office files and ZIP archives to search inside them
+        #[arg(long)]
+        no_documents: bool,
         /// Stop after this many matches
         #[arg(long, default_value_t = 10_000)]
         limit: usize,
@@ -545,6 +574,43 @@ fn progress_line() -> impl FnMut(&str, u64, u64) {
 }
 
 /// Every file on a source, live and deleted.
+/// Make an E01 image, then read it back and check it.
+fn make_e01(
+    src: &dyn BlockSource,
+    dest: &Path,
+    info: &rx_media::ewf::EwfInfo,
+    split: u64,
+) -> Result<()> {
+    let mut p = progress_line();
+    let c = rx_media::ewf::write::create(src, dest, info, split, |d, _| {
+        p("imaging", d, src.size());
+        true
+    })?
+    .context("stopped")?;
+    eprintln!();
+    outcome(format!(
+        "{} in {} file(s)  MD5 {}  SHA-1 {}",
+        human(c.size),
+        c.files.len(),
+        c.md5,
+        c.sha1
+    ));
+    for (o, n) in &c.bad {
+        outcome(format!("unreadable: {n} bytes at offset {o}"));
+    }
+    let back = FileSource::open(dest)?;
+    let v = back
+        .evidence()
+        .context("the new image does not open")?
+        .verify(|d, t| p("checking", d, t));
+    eprintln!();
+    if v.matches != Some(true) || v.md5 != c.md5 || !v.damaged.is_empty() {
+        bail!("the image was not written correctly; do not rely on it");
+    }
+    outcome("VERIFIED: the image was read back and matches".into());
+    Ok(())
+}
+
 fn list_files(src: &FileSource) -> rx_fs::undelete::ScanResult {
     let opts = rx_fs::undelete::Options {
         include_live: true,
@@ -966,16 +1032,24 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
         Cmd::Search {
             source,
             words,
+            no_documents,
             limit,
             csv,
         } => {
             let src = open(&source)?;
             let r = list_files(&src);
             let mut p = progress_line();
-            let f = rx_forensic::search::search(&src, &words, &r.entries, limit, |d, t| {
+            let mut f = rx_forensic::search::search(&src, &words, &r.entries, limit, |d, t| {
                 p("searching", d, t);
                 true
             })?;
+            if !no_documents && !f.truncated {
+                let e = &r.entries;
+                rx_forensic::search::documents(&src, &words, e, limit, &mut f, |d, t| {
+                    p("opening documents", d, t);
+                    true
+                })?;
+            }
             eprintln!();
             for h in f.hits.iter().take(200) {
                 println!(
@@ -1001,6 +1075,13 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
                     ""
                 }
             ));
+            if !no_documents {
+                outcome(format!(
+                    "{} document(s) and archive(s) opened, {} without readable text",
+                    f.opened,
+                    f.closed.len()
+                ));
+            }
             for (o, n) in &f.unreadable {
                 outcome(format!("not searched: {n} unreadable bytes at offset {o}"));
             }
@@ -1062,6 +1143,12 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
         Cmd::Image {
             source,
             dest,
+            case_number,
+            evidence_number,
+            description,
+            examiner,
+            notes,
+            split,
             map,
             block_size,
             limit,
@@ -1073,6 +1160,20 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
                 start: 0,
                 inner: &whole,
             };
+            if dest
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("e01"))
+            {
+                let info = rx_media::ewf::EwfInfo {
+                    case_number,
+                    evidence_number,
+                    description,
+                    examiner,
+                    notes,
+                    ..Default::default()
+                };
+                return make_e01(&src, &dest, &info, split << 20);
+            }
             let map = map.unwrap_or_else(|| PathBuf::from(format!("{}.map.json", dest.display())));
             let opts = rx_media::imaging::ImagingOptions {
                 block_size,
@@ -1292,6 +1393,40 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             all,
             json.as_deref(),
         )?,
+        Cmd::Surface { source, json } => {
+            let src = FileSource::open_raw(&source)?;
+            let mut p = progress_line();
+            let s = rx_media::surface::scan(&src, |s| {
+                p("reading", s.done, s.size);
+                true
+            });
+            eprintln!();
+            for (name, list) in [("unreadable", &s.bad), ("slow", &s.slow)] {
+                for (o, n) in list.iter().take(200) {
+                    println!("{name}: {n} bytes at offset {o}");
+                }
+            }
+            println!(
+                "1 MiB takes {:.1} ms on average, {:.0} ms at worst",
+                s.average_ms, s.worst_ms
+            );
+            outcome(if s.bad.is_empty() && s.slow.is_empty() {
+                format!("GOOD: all {} read without trouble", human(s.size))
+            } else if s.bad.is_empty() {
+                format!(
+                    "CAUTION: everything can be read, but {} very slowly. Image this drive soon",
+                    human(s.slow_bytes())
+                )
+            } else {
+                format!(
+                    "BAD: {} cannot be read. Image this drive before anything else",
+                    human(s.bad_bytes())
+                )
+            });
+            if let Some(p) = json {
+                std::fs::write(&p, serde_json::to_vec_pretty(&s)?)?;
+            }
+        }
         Cmd::Health { json } => {
             let disks = rx_media::health::query();
             if json {

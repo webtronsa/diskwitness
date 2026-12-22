@@ -1,5 +1,5 @@
 //! Expert Witness Format (E01) evidence images, as written by EnCase, FTK
-//! Imager and ewfacquire. Read-only. Split sets (`.E01`, `.E02`…) are opened
+//! Imager and ewfacquire; [`write`] makes them. Split sets (`.E01`, `.E02`…) are opened
 //! together, and the hashes stored at acquisition can be checked.
 //!
 //! Layout: each segment file is a 13-byte header followed by linked sections.
@@ -8,13 +8,16 @@
 
 use crate::{BlockSource, MediaError};
 use md5::Md5;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+#[path = "ewf_write.rs"]
+pub mod write;
 
 pub const MAGIC: [u8; 8] = *b"EVF\x09\x0d\x0a\xff\x00";
 const SECTION: usize = 76;
@@ -44,7 +47,8 @@ fn adler32(data: &[u8]) -> u32 {
 }
 
 /// Case details typed in by whoever made the image.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EwfInfo {
     pub case_number: String,
     pub evidence_number: String,

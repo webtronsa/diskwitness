@@ -65,6 +65,37 @@ pub fn extract(data: &[u8], limit: usize) -> Option<String> {
     (letters >= 3).then_some(out)
 }
 
+/// Largest text taken from one document or archived file.
+const WHOLE: usize = 16 << 20;
+
+/// All the text of a document or archive, for searching: (name of the file
+/// inside an archive, or empty; its text). Plain files give nothing, because
+/// their text can be read straight off the drive.
+pub fn parts(data: &[u8]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if data.starts_with(b"%PDF") {
+        out.extend(extract(data, WHOLE).map(|t| (String::new(), t)));
+    } else if data.starts_with(b"PK\x03\x04") {
+        let text = extract(data, WHOLE);
+        if let Some(t) = text {
+            out.push((String::new(), t));
+            return out;
+        }
+        let mut total = 0;
+        for m in Members(data, 0).take(20_000) {
+            if total > 256 << 20 {
+                break;
+            }
+            if readable(Path::new(&m.name)) {
+                let raw = m.unpack(WHOLE);
+                total += raw.len();
+                out.extend(extract(&raw, WHOLE).map(|t| (m.name, t)));
+            }
+        }
+    }
+    out
+}
+
 /// Why a document gave no text.
 pub fn no_text(data: &[u8]) -> &'static str {
     if !data.starts_with(b"%PDF") {
@@ -105,46 +136,73 @@ fn decode(b: &[u8]) -> Option<String> {
     })
 }
 
-/// Text parts of a Word, Excel, PowerPoint or OpenDocument file. Entries are
-/// found by their own headers, so a file that lost its end still opens.
-fn office(data: &[u8], limit: usize) -> String {
-    let mut out = String::new();
-    let mut at = 0;
-    while let Some(p) = data
-        .get(at..)
-        .and_then(|d| d.windows(4).position(|w| w == b"PK\x03\x04"))
-    {
-        let h = &data[at + p..];
-        at += p + 4;
+/// The files in a ZIP archive, found by their own headers, so an archive that
+/// lost its end still opens. Holds the data and the place to go on from.
+struct Members<'a>(&'a [u8], usize);
+
+struct Member<'a> {
+    name: String,
+    method: u16,
+    stored: usize,
+    body: &'a [u8],
+}
+
+impl<'a> Iterator for Members<'a> {
+    type Item = Member<'a>;
+    fn next(&mut self) -> Option<Member<'a>> {
+        let rest = self.0.get(self.1..)?;
+        let p = rest.windows(4).position(|w| w == b"PK\x03\x04")?;
+        self.1 += p + 4;
+        let h = &rest[p..];
         let n16 = |o: usize| {
             h.get(o..o + 2)
-                .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize)
+                .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
         };
-        let (method, name_len) = (n16(8), n16(26));
-        let start = 30 + name_len + n16(28);
-        let Some(name) = h.get(30..30 + name_len) else {
-            break;
-        };
-        let name = String::from_utf8_lossy(name);
-        let wanted = matches!(
-            &*name,
-            "word/document.xml" | "xl/sharedStrings.xml" | "content.xml"
-        ) || name.starts_with("ppt/slides/slide");
-        let Some(body) = h.get(start..).filter(|_| wanted) else {
-            continue;
-        };
+        let end = 30 + n16(26) as usize;
+        Some(Member {
+            name: String::from_utf8_lossy(h.get(30..end)?).into_owned(),
+            method: n16(8),
+            stored: h
+                .get(18..22)
+                .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize),
+            body: h.get(end + n16(28) as usize..).unwrap_or_default(),
+        })
+    }
+}
+
+impl Member<'_> {
+    fn unpack(&self, limit: usize) -> Vec<u8> {
         let mut raw = Vec::new();
-        if method == 8 {
+        if self.method == 8 {
             // Keeps what came out before any damage.
-            let _ = flate2::read::DeflateDecoder::new(body)
+            let _ = flate2::read::DeflateDecoder::new(self.body)
                 .take(limit as u64)
                 .read_to_end(&mut raw);
-        } else if method == 0 {
-            let n = h
-                .get(18..22)
-                .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-            raw.extend_from_slice(&body[..n.min(body.len()).min(limit)]);
+        } else if self.method == 0 {
+            raw.extend_from_slice(&self.body[..self.stored.min(self.body.len()).min(limit)]);
         }
+        raw
+    }
+}
+
+/// Text parts of a Word, Excel, PowerPoint or OpenDocument file.
+fn office(data: &[u8], limit: usize) -> String {
+    let mut out = String::new();
+    for m in Members(data, 0) {
+        let wanted = matches!(
+            &*m.name,
+            "word/document.xml"
+                | "word/footnotes.xml"
+                | "word/comments.xml"
+                | "xl/sharedStrings.xml"
+                | "content.xml"
+        ) || ["ppt/slides/slide", "word/header", "word/footer"]
+            .iter()
+            .any(|p| m.name.starts_with(p));
+        if !wanted {
+            continue;
+        }
+        let raw = m.unpack(limit);
         out.push_str(&strip_tags(&String::from_utf8_lossy(&raw)));
         out.push(' ');
         if out.len() > limit {

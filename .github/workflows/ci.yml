@@ -114,13 +114,13 @@ jobs:
 
   forensics:
     # Evidence images made by libewf, an independent tool.
-    name: forensic tools (E01, search, timeline, hash sets, case log)
+    name: forensic tools (E01, search, documents, surface scan, hash sets, case log)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y ewf-tools xxd
+      - run: sudo apt-get update && sudo apt-get install -y ewf-tools xxd zip dmsetup libreoffice-writer-nogui && sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
       - run: cargo build -p diskwitness
       - run: tests/forensic-roundtrip.sh
 

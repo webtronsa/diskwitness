@@ -589,6 +589,84 @@ async fn start_carve(
 
 // ------------------------------------------------------------------ imaging
 
+#[derive(Serialize)]
+struct Imaged {
+    #[serde(flatten)]
+    map: rx_media::imaging::ImageMap,
+    e01: Option<rx_media::ewf::write::Created>,
+}
+
+/// Make an evidence image, then read it back and check it.
+fn make_e01(
+    app: &AppHandle,
+    src: &dyn BlockSource,
+    dest: &Path,
+    info: &rx_media::ewf::EwfInfo,
+    stop: &AtomicBool,
+) -> CmdResult<Option<rx_media::ewf::write::Created>> {
+    let mut th = Throttle::new();
+    let mut say = |pos, total, found, message: &str| {
+        if th.ready() {
+            emit(
+                app,
+                Progress {
+                    task: "image",
+                    pos,
+                    total,
+                    found,
+                    message: message.into(),
+                },
+            );
+        }
+    };
+    use rx_media::ewf::write::{create, SPLIT};
+    let made = create(src, dest, info, SPLIT, |d, bad| {
+        say(d, src.size(), bad, "");
+        !stop.load(Ordering::Relaxed)
+    })
+    .map_err(|e| format!("{e:#}"))?;
+    let Some(c) = made else {
+        return Ok(None);
+    };
+    let back = FileSource::open(dest).map_err(err)?;
+    let e = back.evidence().ok_or("The new image does not open.")?;
+    let v = e.verify(|d, t| say(d, t, 0, "check"));
+    if v.matches != Some(true) || v.md5 != c.md5 || !v.damaged.is_empty() {
+        return Err("The image was not written correctly. Do not rely on it.".into());
+    }
+    Ok(Some(c))
+}
+
+/// Read a whole drive once and time every part of it. Read-only.
+#[tauri::command]
+async fn surface_scan(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    source: String,
+) -> CmdResult<rx_media::surface::Surface> {
+    let flag = c.fresh();
+    blocking(move || {
+        let src = FileSource::open_raw(&source).map_err(err)?;
+        let mut th = Throttle::new();
+        Ok(rx_media::surface::scan(&src, |s| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "surface",
+                        pos: s.done,
+                        total: s.size,
+                        found: s.bad_bytes(),
+                        message: s.cells.iter().map(u8::to_string).collect(),
+                    },
+                );
+            }
+            !flag.load(Ordering::Relaxed)
+        }))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn start_image(
     app: AppHandle,
@@ -597,7 +675,8 @@ async fn start_image(
     source: String,
     dest: String,
     limit: Option<u64>,
-) -> CmdResult<rx_media::imaging::ImageMap> {
+    e01: Option<rx_media::ewf::EwfInfo>,
+) -> CmdResult<Imaged> {
     let flag = c.fresh();
     let case = case.0.clone();
     blocking(move || {
@@ -614,6 +693,37 @@ async fn start_image(
             start: 0,
             inner: &whole,
         };
+        if let Some(info) = &e01 {
+            let c = make_e01(&app, &src, &dest, info, &flag)?;
+            let note = match &c {
+                Some(c) => format!(
+                    "{} file(s), MD5 {}, SHA-1 {}, read back and verified; {} unreadable bytes",
+                    c.files.len(),
+                    c.md5,
+                    c.sha1,
+                    c.bad.iter().map(|b| b.1).sum::<u64>()
+                ),
+                None => "stopped, unfinished files removed".into(),
+            };
+            case_log(
+                &case,
+                "imaging finished",
+                &format!("{}: {note}", dest.display()),
+            )?;
+            let bad = c.as_ref().map(|c| c.bad.clone()).unwrap_or_default();
+            let lost: u64 = bad.iter().map(|b| b.1).sum();
+            let done = if c.is_some() { src.len } else { 0 };
+            return Ok(Imaged {
+                map: rx_media::imaging::ImageMap {
+                    source: whole.describe(),
+                    size: src.len,
+                    next_offset: done,
+                    good_bytes: done.saturating_sub(lost),
+                    bad,
+                },
+                e01: c,
+            });
+        }
         let map = PathBuf::from(format!("{}.map.json", dest.display()));
         let opts = rx_media::imaging::ImagingOptions {
             cancel: Some(flag),
@@ -653,7 +763,7 @@ async fn start_image(
                 ),
             )?;
         }
-        Ok(m)
+        Ok(Imaged { map: m, e01: None })
     })
     .await
 }
@@ -1626,6 +1736,7 @@ async fn evidence_search(
     st: State<'_, CaseState>,
     source: String,
     words: Vec<String>,
+    inside: bool,
     out: Option<String>,
 ) -> CmdResult<rx_forensic::search::Found> {
     let (flag, st) = (c.fresh(), st.0.clone());
@@ -1639,10 +1750,17 @@ async fn evidence_search(
         let job = || {
             let src = FileSource::open(&source).map_err(err)?;
             let r = list_all(&src, flag.clone(), &mut rep);
-            let f = rx_forensic::search::search(&src, &words, &r.entries, 5000, |d, t| {
+            let mut f = rx_forensic::search::search(&src, &words, &r.entries, 5000, |d, t| {
                 rep("Searching", d, t)
             })
             .map_err(err)?;
+            if inside && !f.truncated && !flag.load(Ordering::Relaxed) {
+                let e = &r.entries;
+                rx_forensic::search::documents(&src, &words, e, 5000, &mut f, |d, t| {
+                    rep("Opening documents", d, t)
+                })
+                .map_err(err)?;
+            }
             if let Some(o) = &out {
                 saved = save_csv(o, |w| rx_forensic::search::write_csv(&f, w))?;
             }
@@ -1999,6 +2117,7 @@ fn main() {
             list_carvers,
             start_carve,
             start_image,
+            surface_scan,
             recycle_scan,
             recycle_restore,
             ransom_scan,

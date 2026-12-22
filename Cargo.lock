@@ -2689,6 +2689,7 @@ dependencies = [
  "anyhow",
  "hex",
  "md-5",
+ "rx-ai",
  "rx-fs",
  "rx-media",
  "serde",
