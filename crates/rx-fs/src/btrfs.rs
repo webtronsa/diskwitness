@@ -740,7 +740,7 @@ mod tests {
                 if b[64..72] != *b"_BHRfS_M" {
                     b[32..48].copy_from_slice(&fsid);
                     b[88..96].copy_from_slice(&5u64.to_le_bytes());
-                    b[100] = b[100] % 2;
+                    b[100] %= 2;
                 }
             }
             let src = MemSource {

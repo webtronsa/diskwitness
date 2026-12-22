@@ -126,10 +126,10 @@ function sourceIcon(s) {
   return "disk";
 }
 /** Renders a selectable grid of drives + "open image". Calls onPick(source). */
-function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], allowImage = true, elevateNotice = true }) {
+function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], allowImage = true, elevateNotice = true, only = () => true, none = "" }) {
   container.innerHTML = `<div class="drives">${'<div class="skeleton"></div>'.repeat(4)}</div>`;
   const render = (list) => {
-    const items = [...list.filter((s) => kinds.includes(s.kind)), ...S.extraSources.filter((s) => kinds.includes(s.kind))];
+    const items = [...list.filter((s) => kinds.includes(s.kind)), ...S.extraSources.filter((s) => kinds.includes(s.kind))].filter(only);
     const needAdmin = elevateNotice && !S.sys.is_admin && S.sys.os === "windows";
     container.innerHTML = `
       ${needAdmin ? `<div class="callout warn" style="margin-bottom:12px">${ico("lock")}<div><b>Run as administrator to read drives directly.</b> Windows only allows raw disk access to elevated programs. Disk images work without it. <a data-elev>Restart as administrator</a></div></div>` : ""}
@@ -140,6 +140,7 @@ function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], a
             <div class="grow"><div class="t ellipsis">${esc(s.title)}</div><div class="d ellipsis">${esc(s.detail)}</div></div>
             <div class="size">${s.size ? bytes(s.size) : ""}</div>
           </button>`).join("")}
+        ${!items.length && none ? `<div class="muted small">${esc(none)}</div>` : ""}
         ${allowImage ? `<button class="drive add" data-add>${ico("image")} Open a disk image…</button>` : ""}
       </div>`;
     $$("[data-i]", container).forEach((b) => (b.onclick = () => { S.selected = items[+b.dataset.i]; render(list); onPick(S.selected); }));
@@ -409,7 +410,7 @@ function fakeTest(root) {
     btn.disabled = !src || !getJ() || !ack;
     hint.textContent = !src ? "Choose the drive." : !getJ() ? "Choose a folder on a different drive." : !ack ? "Tick the box." : "Close any window or program that uses the drive.";
   };
-  drivePicker($("[data-fsrc]", box), { kinds: ["disk"], allowImage: false, onPick: (s) => { src = s; res.innerHTML = ""; check(); } });
+  drivePicker($("[data-fsrc]", box), { kinds: ["disk"], allowImage: false, only: (s) => s.removable, none: "No USB stick or memory card found. Plug it in, then open this page again.", onPick: (s) => { src = s; res.innerHTML = ""; check(); } });
   box.addEventListener("input", check); box.addEventListener("change", check);
   twoStep(btn, btn.innerHTML, "Click again to write to the drive", () => runTask(async () => {
     btn.disabled = true;
@@ -1503,7 +1504,7 @@ async function mockInvoke(cmd) {
     ] },
     list_sources: [
       { path: "\\\\.\\PhysicalDrive0", kind: "disk", title: "Samsung SSD 990 PRO 1TB", detail: "Disk 0 · SCSI · 3 partition(s)", size: 1000204886016 },
-      { path: "\\\\.\\PhysicalDrive1", kind: "disk", title: "SanDisk Ultra USB 3.0", detail: "Disk 1 · USB · 1 partition(s)", size: 30752000000 },
+      { path: "\\\\.\\PhysicalDrive1", kind: "disk", title: "SanDisk Ultra USB 3.0", removable: true, detail: "Disk 1 · USB · 1 partition(s)", size: 30752000000 },
       { path: "\\\\.\\C:", mount: "C:\\", kind: "volume", title: "Local Disk (C:)", detail: "NTFS · 212.4 GB free", size: 998000000000 },
       { path: "\\\\.\\E:", mount: "E:\\", kind: "volume", title: "BACKUP (E:)", detail: "exFAT · 18.2 GB free", size: 30700000000 },
     ],

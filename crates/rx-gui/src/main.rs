@@ -101,6 +101,8 @@ struct SourceEntry {
     title: String,
     detail: String,
     size: u64,
+    /// A USB stick, memory card or other drive that is not built in.
+    removable: bool,
 }
 
 #[cfg(windows)]
@@ -139,6 +141,8 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                     title: s(&d, "Model"),
                     detail: format!("Disk {idx} · {} · {} partition(s)", s(&d, "InterfaceType"), n(&d, "Partitions")),
                     size: n(&d, "Size"),
+                    removable: s(&d, "InterfaceType") == "USB"
+                        || s(&d, "MediaType").contains("Removable"),
                 });
             }
             for d in wmi_json(
@@ -156,6 +160,7 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                     title: if label.is_empty() { format!("Local Disk ({id})") } else { format!("{label} ({id})") },
                     detail: format!("{} · {} free", s(&d, "FileSystem"), human(n(&d, "FreeSpace"))),
                     size: n(&d, "Size"),
+                    removable: false,
                 });
             }
         }
@@ -183,6 +188,7 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                         title: name.clone(),
                         detail: format!("/dev/{name}"),
                         size,
+                        removable: is_removable(&name),
                     });
                 }
             }
@@ -198,6 +204,7 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                         title: e.file_name().to_string_lossy().to_string(),
                         detail: "Mounted volume".into(),
                         size: 0,
+                        removable: false,
                     });
                 }
             }
@@ -217,9 +224,31 @@ fn is_whole_disk(n: &str) -> bool {
         digits_after("disk")
     } else {
         (n.len() == 3 && (n.starts_with("sd") || n.starts_with("vd")))
+            || digits_after("mmcblk")
             || n.strip_prefix("nvme")
                 .is_some_and(|r| r.contains('n') && !r.contains('p'))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn is_removable(name: &str) -> bool {
+    std::process::Command::new("diskutil")
+        .args(["info", name])
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+                let l = l.trim();
+                (l.starts_with("Device Location:") && l.ends_with("External"))
+                    || (l.starts_with("Removable Media:") && l.ends_with("Removable"))
+            })
+        })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_removable(name: &str) -> bool {
+    let sys = format!("/sys/block/{name}");
+    std::fs::read_to_string(format!("{sys}/removable")).is_ok_and(|s| s.trim() == "1")
+        || std::fs::canonicalize(&sys).is_ok_and(|p| p.to_string_lossy().contains("/usb"))
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -258,7 +287,9 @@ fn open_url(url: String) -> CmdResult<()> {
     let r = std::process::Command::new("rundll32")
         .args(["url.dll,FileProtocolHandler", &url])
         .spawn();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(&url).spawn();
     r.map(|_| ()).map_err(err)
 }
