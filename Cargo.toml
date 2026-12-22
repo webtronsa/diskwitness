@@ -8,6 +8,7 @@ members = [
     "crates/rx-fs",
     "crates/rx-ransom",
     "crates/rx-repair",
+    "crates/rx-crypt",
     "crates/rx-forensic",
     "crates/rx-cli",
     "crates/rx-gui",
@@ -25,6 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 sha1 = "0.10"
+aes = "0.8"
 md-5 = "0.10"
 flate2 = "1"
 aho-corasick = "1"
@@ -43,8 +45,15 @@ rx-carve = { path = "crates/rx-carve" }
 rx-fs = { path = "crates/rx-fs" }
 rx-ransom = { path = "crates/rx-ransom" }
 rx-forensic = { path = "crates/rx-forensic" }
+rx-crypt = { path = "crates/rx-crypt" }
 rx-repair = { path = "crates/rx-repair" }
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Key stretching takes about a million hashes; unoptimised that is minutes.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
