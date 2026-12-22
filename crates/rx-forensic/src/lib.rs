@@ -4,6 +4,7 @@
 //!
 //! Like the rest of DiskWitness, nothing here writes to a source.
 
+pub mod activity;
 pub mod case;
 pub mod hashset;
 pub mod search;

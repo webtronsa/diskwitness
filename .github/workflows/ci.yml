@@ -34,6 +34,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Activity traces of a real Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo build -p diskwitness
+          tests/activity-windows.ps1
       - name: Build release CLI
         run: cargo build --release -p diskwitness
       - uses: actions/upload-artifact@v4
@@ -118,6 +123,19 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ewf-tools xxd
       - run: cargo build -p diskwitness
       - run: tests/forensic-roundtrip.sh
+
+  activity:
+    # Browser history (with its write-ahead log) and photo details, live and
+    # deleted, on a real disk image. Photos are tagged by ExifTool.
+    name: activity traces (browser history, downloads, photos)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl ntfs-3g python3-pil
+      - run: cargo build -p diskwitness
+      - run: tests/activity-roundtrip.sh
 
   mac-filesystems:
     # Phase 2: deleted-file recovery on real HFS+ and APFS volumes.

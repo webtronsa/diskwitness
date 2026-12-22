@@ -98,6 +98,17 @@ enum Cmd {
         #[arg(long)]
         to: Option<String>,
     },
+    /// What was done on a computer: web history, downloads, USB drives, programs, opened files, photo details
+    Activity {
+        /// Disk, image, or a folder of copied files
+        source: PathBuf,
+        /// Only these kinds: web, download, usb, program, file, photo, system (comma-separated)
+        #[arg(long)]
+        only: Option<String>,
+        /// Write everything as CSV
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
     /// Search every sector for words, including deleted space
     Search {
         source: PathBuf,
@@ -790,6 +801,53 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
                 outcome("FAT stores local time, so its times are not true UTC".into());
             }
             file_hash_note("timeline", &out)?;
+        }
+        Cmd::Activity { source, only, csv } => {
+            use rx_forensic::activity::{collect, write_csv, Kind};
+            unlock(&source)?;
+            let mut kinds = Kind::ALL.to_vec();
+            if let Some(o) = &only {
+                kinds.clear();
+                for w in o.split(',') {
+                    let k = Kind::ALL.into_iter().find(|k| k.name() == w.trim());
+                    kinds.push(k.with_context(|| format!("unknown kind {w}"))?);
+                }
+            }
+            let mut p = progress_line();
+            let f = collect(&source, &kinds, |s, d, t| {
+                p(s, d, t);
+                true
+            })?;
+            eprintln!();
+            for i in f.items.iter().take(200) {
+                println!(
+                    "{:<20}  {:<8}  {:<10}  {}  [{}]{}",
+                    i.time.map(rx_forensic::utc).unwrap_or_else(|| "-".into()),
+                    i.kind.name(),
+                    i.user,
+                    i.what,
+                    i.detail,
+                    if i.deleted {
+                        " (from a deleted file)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            if f.items.len() > 200 {
+                println!("… {} more; use --csv for all of them", f.items.len() - 200);
+            }
+            for x in &f.failed {
+                outcome(format!("not read: {x}"));
+            }
+            for k in &kinds {
+                let n = f.items.iter().filter(|i| i.kind == *k).count();
+                outcome(format!("{}: {n}", k.name()));
+            }
+            if let Some(p) = csv {
+                write_csv(&f, std::fs::File::create(&p)?)?;
+                file_hash_note("results", &p)?;
+            }
         }
         Cmd::Search {
             source,
