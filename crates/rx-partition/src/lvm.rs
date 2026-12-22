@@ -106,7 +106,7 @@ fn settings(src: &dyn BlockSource, at: u64) -> Option<(String, String)> {
     let id = String::from_utf8_lossy(head.get(..32)?).into_owned();
     // Two lists of places, each ended by an empty one: data, then settings.
     let mut places = head.get(40..)?.as_chunks::<16>().0.iter();
-    places.find(|p| le64(p, 0) == 0)?;
+    places.find(|p| le64(&p[..], 0) == 0)?;
     let area = places.next().map(|p| le64(p, 0)).filter(|&o| o > 0)?;
     let h = src.read_vec(at + area, 512).ok()?;
     if h.get(4..20)? != b" LVM2 x[5A%r0N*>" {

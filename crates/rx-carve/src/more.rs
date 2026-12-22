@@ -24,6 +24,7 @@ pub fn all() -> Vec<Box<dyn Carver>> {
         Box::new(Cards),
         Box::new(Evtx),
         Box::new(Hive),
+        Box::new(VmDisk),
     ]
 }
 
@@ -838,6 +839,192 @@ impl Hive {
     }
     fn kind(_: &dyn BlockSource, _: u64, _: u64) -> Option<&'static str> {
         None
+    }
+}
+
+// ---------------------------------------------------------------- virtual machine disks
+carver!(
+    VmDisk,
+    "Virtual machine disks (VMDK/VHD/VHDX/QCOW2/VDI)",
+    "vmdk",
+    1 << 44,
+    [
+        b"KDMV",
+        b"vhdxfile",
+        b"conectix",
+        b"QFI\xfb",
+        b"<<< Oracle VM VirtualBox Disk Image >>>"
+    ]
+);
+
+impl VmDisk {
+    fn kind(src: &dyn BlockSource, off: u64, _: u64) -> Option<&'static str> {
+        Some(match get(src, off, 1)?[0] {
+            b'v' => "vhdx",
+            b'c' => "vhd",
+            b'Q' => "qcow2",
+            b'<' => "vdi",
+            _ => "vmdk",
+        })
+    }
+
+    /// A list of numbers in the file, each `size` bytes, at most 256 MB of it.
+    fn list(src: &dyn BlockSource, at: u64, count: u64, size: usize) -> Option<Vec<u8>> {
+        let len = count.checked_mul(size as u64).filter(|&l| l <= 256 * MB)?;
+        get(src, at, len as usize)
+    }
+
+    fn find(src: &dyn BlockSource, off: u64) -> Option<u64> {
+        let h = get(src, off, 512)?;
+        match h[0] {
+            b'v' => Self::vhdx(src, off),
+            b'c' => Self::vhd(src, off, &h),
+            b'Q' => Self::qcow2(src, off, &h),
+            b'<' => {
+                // The table and the data start on whole megabytes, the blocks
+                // follow each other.
+                (le32(&h, 0x40) == 0xBEDA_107F)
+                    .then(|| Some(le32(&h, 0x158) + le32(&h, 0x178) * le32(&h, 0x184)))?
+            }
+            _ => Self::vmdk(src, off, &h),
+        }
+    }
+
+    fn vmdk(src: &dyn BlockSource, off: u64, h: &[u8]) -> Option<u64> {
+        let (grain, tables) = (le64(h, 20), le32(h, 44));
+        if !matches!(le32(h, 4), 1..=3) || !(1..=2048).contains(&grain) || tables == 0 {
+            return None;
+        }
+        let mut end = le64(h, 64);
+        if le64(h, 56) == u64::MAX {
+            // Written in one go, compressed: a chain of blocks and markers.
+            let mut at = end.checked_mul(512)?;
+            loop {
+                let m = get(src, off.checked_add(at)?, 16)?;
+                let step = match (le32(&m, 8), le32(&m, 12)) {
+                    (0, 0) => return Some(at + 512),
+                    (0, 1..=3) => le64(&m, 0).checked_mul(512)?.checked_add(512)?,
+                    (0, _) => return None,
+                    (n, _) => (12 + n).next_multiple_of(512),
+                };
+                at = at.checked_add(step).filter(|&a| a < Self::MAX)?;
+            }
+        }
+        let count = le64(h, 12).div_ceil(grain).div_ceil(tables);
+        for o in [le64(h, 48), le64(h, 56)].into_iter().filter(|&o| o > 0) {
+            let dir = Self::list(src, off.checked_add(o.checked_mul(512)?)?, count, 4)?;
+            for t in dir.as_chunks::<4>().0.iter().map(|t| le32(t, 0)) {
+                if t == 0 {
+                    continue;
+                }
+                let g = Self::list(src, off + t * 512, tables, 4)?;
+                end = end.max(t + (tables * 4).div_ceil(512));
+                for g in g.as_chunks::<4>().0.iter().map(|g| le32(g, 0)) {
+                    if g > 1 {
+                        end = end.max(g + grain);
+                    }
+                }
+            }
+        }
+        end.checked_mul(512)
+    }
+
+    fn vhdx(src: &dyn BlockSource, off: u64) -> Option<u64> {
+        let r = get(src, off + 0x30000, 65536)?;
+        if !r.starts_with(b"regi") {
+            return None;
+        }
+        let mut end = MB;
+        for o in [0x10000, 0x20000] {
+            let h = get(src, off + o, 80)?;
+            if h.starts_with(b"head") {
+                end = end.max(le64(&h, 72).checked_add(le32(&h, 68))?);
+            }
+        }
+        let (mut table, mut block) = ((0, 0), 0);
+        for i in 0..le32(&r, 8).min(2047) as usize {
+            let e = &r[16 + i * 32..48 + i * 32];
+            let (at, len) = (le64(e, 16), le32(e, 24));
+            end = end.max(at.checked_add(len)?);
+            match le32(e, 0) {
+                0x2DC2_7766 => table = (at, len),
+                0x8B7C_A206 => {
+                    let m = get(src, off.checked_add(at)?, 65536)?;
+                    let n = le16(&m, 10).min(2047) as usize;
+                    let i = (0..n).find(|i| le32(&m, 32 + i * 32) == 0xCAA1_6737)?;
+                    let v = off + at + le32(&m, 32 + i * 32 + 16);
+                    block = le32(&get(src, v, 4)?, 0);
+                }
+                _ => {}
+            }
+        }
+        if block == 0 || table.1 == 0 {
+            return None;
+        }
+        let list = Self::list(src, off.checked_add(table.0)?, table.1 / 8, 8)?;
+        for e in list.as_chunks::<8>().0.iter().map(|e| le64(e, 0)) {
+            // 6 and 7: in the file, whole or in part.
+            if e & 7 >= 6 {
+                end = end.max((e >> 20 << 20).checked_add(block)?);
+            }
+        }
+        Some(end)
+    }
+
+    fn vhd(src: &dyn BlockSource, off: u64, h: &[u8]) -> Option<u64> {
+        // Disks of a fixed size have this only at their very end.
+        let be64 = |b: &[u8], o| be32(b, o) << 32 | be32(b, o + 4);
+        if !matches!(be32(h, 60), 3 | 4) {
+            return None;
+        }
+        let d = get(src, off.checked_add(be64(h, 16))?, 1024)?;
+        if !d.starts_with(b"cxsparse") {
+            return None;
+        }
+        let (table, count, block) = (be64(&d, 16), be32(&d, 28), be32(&d, 32));
+        let map = (block / 512 / 8).next_multiple_of(512);
+        let mut end = table.checked_add((count * 4).next_multiple_of(512))?;
+        let list = Self::list(src, off.checked_add(table)?, count, 4)?;
+        for e in list.as_chunks::<4>().0.iter().map(|e| be32(e, 0)) {
+            if e != 0xFFFF_FFFF {
+                end = end.max(e * 512 + map + block);
+            }
+        }
+        // The same record again closes the file.
+        let last = get(src, off.checked_add(end)?, 512)?;
+        last.starts_with(b"conectix").then_some(end + 512)
+    }
+
+    fn qcow2(src: &dyn BlockSource, off: u64, h: &[u8]) -> Option<u64> {
+        let be64 = |b: &[u8], o| be32(b, o) << 32 | be32(b, o + 4);
+        let bits = be32(h, 20);
+        if !matches!(be32(h, 4), 2 | 3) || !(9..=21).contains(&bits) {
+            return None;
+        }
+        let size = 1u64 << bits;
+        // Every block in use is counted, so the counters give the length.
+        let width = if be32(h, 4) == 3 { be32(h, 96) } else { 4 };
+        if width != 4 {
+            return None;
+        }
+        let dir = Self::list(
+            src,
+            off.checked_add(be64(h, 48))?,
+            be32(h, 56) * size / 8,
+            8,
+        )?;
+        let mut end = 0;
+        for (i, t) in dir.as_chunks::<8>().0.iter().enumerate() {
+            let t = be64(t, 0);
+            if t == 0 {
+                continue;
+            }
+            let b = get(src, off.checked_add(t)?, size as usize)?;
+            if let Some(n) = b.as_chunks::<2>().0.iter().rposition(|c| *c != [0, 0]) {
+                end = end.max(i as u64 * size / 2 + n as u64 + 1);
+            }
+        }
+        end.checked_mul(size)
     }
 }
 

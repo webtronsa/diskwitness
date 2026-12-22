@@ -25,6 +25,10 @@ rar a -ma5 five.rar r.bin d.txt >/dev/null || rar a five.rar r.bin d.txt >/dev/n
 rar a -ma5 -htb -rr5 extra.rar r.bin >/dev/null 2>&1 || rm -f extra.rar
 sqlite3 db.sqlite 'create table t(a); insert into t values (1),(2);'
 printf 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ann Smith\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:3.0\r\nFN:Bob\r\nEND:VCARD\r\n' > c.vcf
+# Virtual machine disks, partly filled.
+truncate -s 40M vm; dd if=r.bin of=vm bs=1M seek=3 conv=notrunc status=none; dd if=r.bin of=vm bs=1M seek=30 conv=notrunc status=none
+qemu-img convert -O vmdk vm m.vmdk; qemu-img convert -O vmdk -o subformat=streamOptimized vm stream.vmdk; qemu-img convert -O qcow2 vm m.qcow2; qemu-img convert -c -O qcow2 vm small.qcow2
+qemu-img convert -O vpc vm m.vhd; qemu-img convert -O vhdx vm m.vhdx; qemu-img convert -O vdi vm m.vdi; rm vm
 rm -f d.txt t.csv r.bin; find . -size 0 -delete
 cd "$W"; : > disk.img
 # Every file starts on a 4 KB boundary with zeros after it, as on a real drive.
@@ -38,6 +42,6 @@ for f in in/*; do
   if [ "$hit" = "$e" ]; then ok "$(basename "$f")"; elif [ -n "$hit" ]; then bad "$(basename "$f"): found as .$hit"; else bad "$(basename "$f"): not found whole ($(stat -c %s "$f") bytes)"; fi
 done
 echo "$(ls in | wc -l) files, $(wc -l < found) found"
-[ "$(ls in | wc -l)" -ge 35 ] || bad "too few kinds made"
+[ "$(ls in | wc -l)" -ge 42 ] || bad "too few kinds made"
 [ "$(wc -l < found)" -le $(($(ls in | wc -l) + 2)) ] || { bad "too many false finds"; ls -la out | head -60; }
 exit $fail

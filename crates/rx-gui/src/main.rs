@@ -474,6 +474,11 @@ fn guard_output(source: &str, out: &Path) -> CmdResult<()> {
             guard_output(&m.path.display().to_string(), out)?;
         }
     }
+    if rx_repair::on_same_drive(source, out) {
+        return Err("The output folder is on the drive you are recovering from. Writing there could overwrite \
+             the files you want back. Choose a folder on another drive."
+            .into());
+    }
     let s = source.to_ascii_uppercase();
     let o = std::path::absolute(out)
         .unwrap_or(out.to_path_buf())

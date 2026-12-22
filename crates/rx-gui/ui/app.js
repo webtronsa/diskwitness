@@ -580,9 +580,9 @@ PAGES.carve = {
       ["Photos", ["jpg", "png", "tif", "raf", "psd", "gif", "bmp"]],
       ["Documents", ["zip", "ole", "pdf", "rtf", "pst", "vcf"]],
       ["Video & audio", ["mp4", "mp3", "riff", "mkv", "wmv", "ogg"]],
-      ["Other", ["rar", "7z", "sqlite", "exe", "evtx", "hive"]],
+      ["Other", ["rar", "7z", "sqlite", "exe", "evtx", "hive", "vmdk"]],
     ];
-    const label = { jpg: "JPEG", png: "PNG", gif: "GIF", bmp: "BMP", zip: "Office / ZIP", pdf: "PDF", sqlite: "SQLite", mp4: "MP4 / MOV / HEIC", riff: "WAV / AVI / WEBP", "7z": "7-Zip", exe: "EXE / DLL", tif: "Camera RAW / TIFF", raf: "Fujifilm RAW", psd: "Photoshop", ole: "Office 97-2003 / MSG", rtf: "Rich text", pst: "Outlook mailbox", vcf: "Contacts / calendar", mp3: "MP3", mkv: "MKV / WebM", wmv: "Windows Media", ogg: "OGG", rar: "RAR", evtx: "Event logs", hive: "Registry" };
+    const label = { jpg: "JPEG", png: "PNG", gif: "GIF", bmp: "BMP", zip: "Office / ZIP", pdf: "PDF", sqlite: "SQLite", mp4: "MP4 / MOV / HEIC", riff: "WAV / AVI / WEBP", "7z": "7-Zip", exe: "EXE / DLL", tif: "Camera RAW / TIFF", raf: "Fujifilm RAW", psd: "Photoshop", ole: "Office 97-2003 / MSG", rtf: "Rich text", pst: "Outlook mailbox", vcf: "Contacts / calendar", mp3: "MP3", mkv: "MKV / WebM", wmv: "Windows Media", ogg: "OGG", rar: "RAR", evtx: "Event logs", hive: "Registry", vmdk: "Virtual machine disks" };
     const on = new Set(Object.keys(label));
     root.innerHTML = `
       <div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Where were the files?</div><p class="card-sub">Choose the drive, partition or disk image to scan.</p><div data-src></div></div>

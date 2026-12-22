@@ -18,6 +18,7 @@ pub mod capacity;
 pub mod gpt;
 pub mod lost;
 mod target;
+pub use target::on_same_drive;
 
 use anyhow::{bail, Context, Result};
 use rx_media::BlockSource;
@@ -170,6 +171,9 @@ fn new_journal_path(dir: &Path, id: &str) -> PathBuf {
 
 /// Refuse to keep the journal on the disk being repaired.
 fn check_journal_location(target: &str, journal_dir: &Path) -> Result<()> {
+    if target::on_same_drive(target, journal_dir) {
+        bail!("the journal must be saved on a different drive from the one being repaired");
+    }
     let t = target.to_ascii_uppercase();
     let j = std::path::absolute(journal_dir)?
         .to_string_lossy()

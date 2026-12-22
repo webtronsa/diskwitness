@@ -49,6 +49,9 @@ sudo pvcreate -q /dev/mapper/dwl; sudo vgcreate -q dwvg /dev/mapper/dwl
 sudo lvcreate -qy -L 64M -n swap dwvg; sudo lvcreate -qy -L 160M -n home dwvg
 sudo mkfs.ext4 -q /dev/dwvg/home; mkdir "$W/mnt"; sudo mount /dev/dwvg/home "$W/mnt"; sudo chown "$(id -u)" "$W/mnt"
 mkdir "$W/mnt/work"; head -c 700000 /dev/urandom > "$W/mnt/work/thesis.odt"; want=$(sha256sum < "$W/mnt/work/thesis.odt")
+# The folder is on the disk in $L, below LVM, encryption and a partition.
+if "$BIN" carve "$L" "$W/mnt/out" >"$W/log" 2>&1 || ! grep -q "drive being recovered" "$W/log" || [ -e "$W/mnt/out" ]; then bad "saving onto the drive being recovered"; else ok "saving onto the drive being recovered is refused"; fi
+sudo "$BIN" info "$L" >/dev/null && ok "that drive can still be read" || bad "reading that drive"
 sync; sleep 1; rm "$W/mnt/work/thesis.odt"; sync; sudo umount "$W/mnt"
 sudo vgchange -an dwvg >/dev/null; sudo cryptsetup close dwl; sudo losetup -d "$L"; L=""
 "$BIN" undelete "$W/disk.img" >"$W/log" 2>&1 || true; grep -q thesis "$W/log" && bad "locked disk shows names" || ok "locked disk shows nothing"

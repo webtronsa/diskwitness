@@ -10,6 +10,9 @@
 use anyhow::{bail, Context, Result};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub struct Target {
@@ -109,6 +112,107 @@ impl Target {
     }
 }
 
+/// Would files saved at `out` land on the drive `source`? True only when that
+/// is certain; an image file is never "the drive it lies on".
+pub fn on_same_drive(source: &str, out: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let Ok(out) = std::path::absolute(out) else {
+            return false;
+        };
+        let source = source.to_ascii_uppercase();
+        let disk = source
+            .strip_prefix(r"\\.\PHYSICALDRIVE")
+            .and_then(|n| n.parse().ok());
+        let volume = out.to_string_lossy();
+        let volume = volume.strip_prefix(r"\\?\").unwrap_or(&volume);
+        match (disk, volume.as_bytes()) {
+            (Some(d), [letter, b':', ..]) if letter.is_ascii_alphabetic() => {
+                win::disks_of(&format!(r"\\.\{}:", *letter as char)).contains(&d)
+            }
+            _ => false,
+        }
+    }
+    #[cfg(unix)]
+    {
+        // The folder may not exist yet.
+        let out = std::path::absolute(out).unwrap_or(out.to_path_buf());
+        out.ancestors()
+            .find(|p| p.exists())
+            .is_some_and(|p| unix_same_drive(source, p))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unix_same_drive(source: &str, out: &Path) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    /// The device, and the ones it is built on (encryption, LVM, RAID).
+    fn devices(at: PathBuf, all: &mut Vec<PathBuf>) {
+        let Ok(at) = at.canonicalize() else {
+            return;
+        };
+        if all.contains(&at) {
+            return;
+        }
+        for s in std::fs::read_dir(at.join("slaves")).into_iter().flatten() {
+            devices(
+                at.join("slaves")
+                    .join(s.map_or("".into(), |s| s.file_name())),
+                all,
+            );
+        }
+        all.push(at);
+    }
+    let sys = |dev: u64| {
+        PathBuf::from(format!(
+            "/sys/dev/block/{}:{}",
+            libc::major(dev),
+            libc::minor(dev)
+        ))
+    };
+    let (Ok(s), Ok(o)) = (std::fs::metadata(source), std::fs::metadata(out)) else {
+        return false;
+    };
+    if !s.file_type().is_block_device() {
+        return false;
+    }
+    let mut under = Vec::new();
+    devices(sys(o.dev()), &mut under);
+    // A partition's folder is inside that of its disk.
+    sys(s.rdev())
+        .canonicalize()
+        .is_ok_and(|s| under.iter().any(|u| u.starts_with(&s)))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn unix_same_drive(source: &str, out: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(out.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(path.as_ptr(), &mut s) } != 0 {
+            return false;
+        }
+        let from: Vec<u8> = s.f_mntfromname.iter().map(|&c| c as u8).collect();
+        let from = String::from_utf8_lossy(&from);
+        let from = from.split('\0').next().unwrap_or_default();
+        let source = source.replace("/dev/rdisk", "/dev/disk");
+        // disk4 and its partitions, disk4s1 and so on, but not disk40.
+        source.starts_with("/dev/disk")
+            && from
+                .strip_prefix(source.as_str())
+                .is_some_and(|r| r.is_empty() || r.starts_with('s'))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (source, out);
+        false
+    }
+}
+
 impl Target {
     /// Drop what this computer remembers of the drive's contents, so that the
     /// next reads come from the drive. Windows keeps nothing for raw drives.
@@ -189,6 +293,35 @@ mod win {
             )
         };
         (ok != 0).then_some(n)
+    }
+
+    /// Numbers of the physical drives a volume such as `\\.\E:` lies on.
+    pub fn disks_of(volume: &str) -> Vec<u32> {
+        // No access rights are needed to ask this.
+        let h = unsafe {
+            CreateFileW(
+                wide(volume).as_ptr(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            return vec![];
+        }
+        let _close = Locked(h);
+        let mut b = vec![0u8; 4096];
+        if ioctl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &mut b).is_none() {
+            return vec![];
+        }
+        // A count, then records of 24 bytes that start with the drive number.
+        let word = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        (0..(word(0) as usize).min(64))
+            .map(|i| word(8 + i * 24))
+            .collect()
     }
 
     fn lock_dismount(h: HANDLE) -> bool {

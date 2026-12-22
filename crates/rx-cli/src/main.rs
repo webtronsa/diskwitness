@@ -387,6 +387,12 @@ fn guard_output(source: &Path, out: &Path) -> Result<()> {
             guard_output(&m.path, out)?;
         }
     }
+    if rx_repair::on_same_drive(&source.to_string_lossy(), out) {
+        bail!(
+            "output {} is on the drive being recovered; writing there could overwrite what you want back. Choose another drive",
+            out.display()
+        );
+    }
     let s = source.to_string_lossy().to_ascii_uppercase();
     let o = std::path::absolute(out)
         .unwrap_or(out.to_path_buf())
