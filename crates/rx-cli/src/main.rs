@@ -17,6 +17,10 @@ struct Cli {
     /// Case folder (from `case new`): record this command and its result in the case log
     #[arg(long, global = true, value_name = "FOLDER")]
     case: Option<PathBuf>,
+    /// Open BitLocker volumes with this .BEK key file, or a text file holding the password
+    /// or recovery key; `-` asks for it, so it never appears in the command or the case log
+    #[arg(long, global = true, value_name = "FILE")]
+    unlock: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -126,6 +130,8 @@ enum Cmd {
     /// Case records with a tamper-evident log
     #[command(subcommand)]
     Case(CaseCmd),
+    /// Show BitLocker volumes and what unlocks them. Add --unlock to check a key
+    Bitlocker { source: PathBuf },
     /// Rebuild RAID arrays from their disks or disk images. Read-only.
     #[command(subcommand)]
     Raid(RaidCmd),
@@ -336,7 +342,48 @@ fn guard_output(source: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The password or key given with `--unlock`.
+static SECRET: std::sync::OnceLock<rx_crypt::Secret> = std::sync::OnceLock::new();
+
+/// Open a source for recovery. BitLocker volumes on it are unlocked first when
+/// a key was given, or when their protection is suspended.
+fn open(path: &Path) -> Result<FileSource> {
+    unlock(path)?;
+    Ok(FileSource::open(path)?)
+}
+
+fn unlock(path: &Path) -> Result<()> {
+    if path.is_dir() || rx_crypt::find(path)?.is_empty() {
+        return Ok(());
+    }
+    let secret = SECRET.get();
+    let all = rx_crypt::unlock(path, secret)?;
+    let any = all.iter().any(|(_, r)| r.is_ok());
+    for (at, r) in &all {
+        match r {
+            Ok(()) => eprintln!("BitLocker volume at byte {at} unlocked for this command"),
+            Err(e) if secret.is_some() && !any => bail!("BitLocker volume at byte {at}: {e:#}"),
+            Err(e) => eprintln!("BitLocker volume at byte {at} stays locked: {e:#} (see --unlock)"),
+        }
+    }
+    Ok(())
+}
+
+fn read_secret(from: &Path) -> Result<rx_crypt::Secret> {
+    if from.as_os_str() != "-" {
+        let b = std::fs::read(from).with_context(|| format!("reading {}", from.display()))?;
+        return Ok(rx_crypt::read_secret(b));
+    }
+    eprint!("BitLocker password or recovery key (shown as you type): ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(rx_crypt::read_secret(line.into_bytes()))
+}
+
 fn run(cli: Cli) -> Result<()> {
+    if let Some(f) = &cli.unlock {
+        let _ = SECRET.set(read_secret(f)?);
+    }
     let Some(dir) = &cli.case else {
         return run_cmd(cli.cmd);
     };
@@ -637,12 +684,43 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Case(c) => case_cmd(c)?,
         Cmd::Raid(c) => raid_cmd(c)?,
+        Cmd::Bitlocker { source } => {
+            let found = rx_crypt::find(&source)?;
+            if found.is_empty() {
+                println!("no BitLocker volumes found");
+            }
+            for v in &found {
+                println!(
+                    "BitLocker volume at byte {}  {}  {}  {}",
+                    v.offset,
+                    human(v.length),
+                    v.method,
+                    v.label
+                );
+                if let Some(e) = &v.error {
+                    println!("  problem: {e}");
+                }
+                for p in &v.protectors {
+                    println!("  unlocks with: {}", p.name());
+                }
+                for id in &v.recovery_ids {
+                    println!("  recovery key ID: {id}");
+                }
+            }
+            if SECRET.get().is_some() && !found.is_empty() {
+                unlock(&source)?;
+                outcome("the key fits".into());
+            }
+        }
         Cmd::HashCheck {
             source,
             flag,
             ignore,
             csv,
-        } => hash_check(&source, flag.as_deref(), ignore.as_deref(), csv.as_deref())?,
+        } => {
+            unlock(&source)?;
+            hash_check(&source, flag.as_deref(), ignore.as_deref(), csv.as_deref())?
+        }
         Cmd::Verify { image } => {
             let src = FileSource::open(&image)?;
             let Some(e) = src.evidence() else {
@@ -698,7 +776,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
         } => {
             guard_output(&source, &out)?;
             let (from, to) = (day(&from)?, day(&to)?.map(|t| t + 86399));
-            let src = FileSource::open(&source)?;
+            let src = open(&source)?;
             let r = list_files(&src);
             if r.volumes.is_empty() {
                 bail!("no supported filesystem found");
@@ -719,7 +797,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             limit,
             csv,
         } => {
-            let src = FileSource::open(&source)?;
+            let src = open(&source)?;
             let r = list_files(&src);
             let mut p = progress_line();
             let f = rx_forensic::search::search(&src, &words, &r.entries, limit, |d, t| {
@@ -760,8 +838,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             }
         }
         Cmd::Info { source } => {
-            let src = FileSource::open(&source)
-                .with_context(|| format!("opening {}", source.display()))?;
+            let src = open(&source).with_context(|| format!("opening {}", source.display()))?;
             println!("{}: {}", src.describe(), human(src.size()));
             let t = rx_partition::read_table(&src)?;
             for w in &t.warnings {
@@ -798,7 +875,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             }
         }
         Cmd::FindPartitions { source } => {
-            let src = FileSource::open(&source)?;
+            let src = FileSource::open_raw(&source)?;
             let found = rx_repair::lost::find(&src, |_| {});
             if found.is_empty() {
                 println!("no intact volumes found");
@@ -817,7 +894,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             block_size,
         } => {
             guard_output(&source, &dest)?;
-            let src = FileSource::open(&source)?;
+            let src = open(&source)?;
             let map = map.unwrap_or_else(|| PathBuf::from(format!("{}.map.json", dest.display())));
             let opts = rx_media::imaging::ImagingOptions {
                 block_size,
@@ -849,7 +926,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             dry_run,
         } => {
             guard_output(&source, &out_dir)?;
-            let src = FileSource::open(&source)?;
+            let src = open(&source)?;
             let mut carvers = rx_carve::default_carvers();
             if let Some(t) = &types {
                 let want: Vec<String> = t
@@ -1329,7 +1406,7 @@ fn undelete(
     json: Option<&Path>,
 ) -> Result<()> {
     use rx_fs::undelete::{recover, scan_source, Options};
-    let src = FileSource::open(source).with_context(|| format!("opening {}", source.display()))?;
+    let src = open(source).with_context(|| format!("opening {}", source.display()))?;
     let opts = Options {
         include_live: all,
         cancel: None,
@@ -1480,7 +1557,7 @@ fn print_plan(p: &rx_repair::Plan) {
 fn repair(rc: RepairCmd) -> Result<()> {
     match rc {
         RepairCmd::Check { source } => {
-            let src = FileSource::open(&source)?;
+            let src = FileSource::open_raw(&source)?;
             let plans = rx_repair::diagnose(&src);
             if plans.is_empty() {
                 println!("No repairable damage found in partition tables or boot sectors.");
@@ -1500,7 +1577,7 @@ fn repair(rc: RepairCmd) -> Result<()> {
             yes,
         } => {
             let path = source.to_string_lossy().to_string();
-            let plans = rx_repair::diagnose(&FileSource::open(&source)?);
+            let plans = rx_repair::diagnose(&FileSource::open_raw(&source)?);
             let picked: Vec<_> = plans.iter().filter(|p| id == "all" || p.id == id).collect();
             if picked.is_empty() {
                 bail!("no repair with id '{id}' (run `diskwitness repair check` first)");
@@ -1523,7 +1600,7 @@ fn repair(rc: RepairCmd) -> Result<()> {
             journal,
             yes,
         } => {
-            let src = FileSource::open(&source)?;
+            let src = FileSource::open_raw(&source)?;
             let offsets: Vec<u64> = if at.iter().any(|a| a == "all") {
                 rx_repair::lost::find(&src, |_| {})
                     .iter()

@@ -88,9 +88,24 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y mdadm ntfs-3g zip "linux-modules-extra-$(uname -r)"
+      - run: sudo apt-get update && sudo apt-get install -y mdadm ntfs-3g zip
+      - run: sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
       - run: cargo build -p diskwitness
       - run: tests/raid-roundtrip.sh
+
+  bitlocker:
+    # Phase 3: volumes encrypted by Windows, from the cryptsetup project's
+    # test set, compared with their known contents.
+    name: BitLocker round-trip (Windows volumes, every cipher)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y cryptsetup-bin xz-utils
+      - run: git clone -q --depth 1 --branch v2.7.5 https://gitlab.com/cryptsetup/cryptsetup.git ../cryptsetup
+      - run: cargo build -p diskwitness
+      - run: tests/bitlocker-roundtrip.sh ../cryptsetup/tests/bitlk-images.tar.xz
 
   forensics:
     # Evidence images made by libewf, an independent tool.

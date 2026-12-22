@@ -734,6 +734,7 @@ dependencies = [
  "anyhow",
  "clap",
  "rx-carve",
+ "rx-crypt",
  "rx-evidence",
  "rx-forensic",
  "rx-fs",
