@@ -1312,7 +1312,7 @@ function aiSetup(root, st) {
   const dir = folderField("Where to keep it", "Choose a folder", st.folder);
   root.innerHTML = `
     <div class="card card-pad"><div class="card-title">Set up the AI helper</div>
-      <p class="card-sub">This is optional: a one-time download of ${bytes(st.missing)}. It needs about 6 GB of free memory while in use. After that it works without the internet, and nothing about your drives or files is ever sent anywhere.</p>
+      <p class="card-sub">This is optional: a one-time download of ${bytes(st.missing)}. It needs about 5 GB of free memory while in use. After that it works without the internet, and nothing about your drives or files is ever sent anywhere.</p>
       <div class="callout warn">${ico("alert")}<div><b>Do not save it on a drive you want files back from.</b> The download could overwrite them. If you lost files on this computer's own drive, choose a folder on a different drive, or skip this.</div></div>
       <div class="mt">${dir.html}</div>
       <div class="row mt"><div class="muted small grow">Uses llama.cpp (MIT licence) and Google's Gemma 4 E2B (Apache 2.0). Downloaded from GitHub and Hugging Face, and checked before use.</div><button class="btn primary lg" data-get>${ico("check")} Download</button></div></div>

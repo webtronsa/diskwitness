@@ -61,6 +61,11 @@ first 'raid' "Our office NAS had three disks and one died, now nothing opens"
 first 'health|image' "My external disk clicks and copying takes hours"
 first 'lost' "My D drive disappeared after I installed Linux"
 first 'bitlocker' "The disk asks for a 48 digit recovery key, I have it on paper"
+first 'raid' "Synology shows degraded volume crashed, four drives inside"
+first 'lost' "Only one of the two partitions on my laptop still shows up"
+first 'undelete' "My kid erased the videos off the SD card"
+first 'recycle' "I emptied the trash on my laptop yesterday and a spreadsheet was in it"
+first 'ransom' "Every photo got a strange extra ending and a text file demands payment"
 grep -qiE 'chkdsk|format (it|the (stick|drive))' "$W/a" && bad "harmful advice" || ok "no harmful advice"
 
 if [ -x /usr/bin/time ]; then
