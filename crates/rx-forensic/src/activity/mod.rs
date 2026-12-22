@@ -16,7 +16,7 @@ use sqlite::Db;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Web,
@@ -205,13 +205,20 @@ pub fn collect(
         }
     } else {
         let src = FileSource::open(source)?;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let opts = rx_fs::undelete::Options {
             include_live: true,
-            cancel: None,
+            cancel: Some(stop.clone()),
         };
         let r = rx_fs::undelete::scan_source(&src, &opts, &mut |s, d, t| {
-            progress(s, d, t);
+            if !progress(s, d, t) {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         });
+        if r.cancelled {
+            out.cancelled = true;
+            return Ok(out);
+        }
         if r.volumes.is_empty() {
             bail!("no supported filesystem found");
         }

@@ -53,7 +53,13 @@ Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet
 Resize/move/convert; RAID 0/1/5/6/10 with parameter detection; BitLocker, LUKS, FileVault with user keys; LTO/DLT drives, LTFS, tar, MTF, NetBackup.
 
 ## Phase 4 — AI and network
-Fragment classifier and reassembly, quality scoring, content search, local recovery assistant, remote agent.
+Fragment classifier and reassembly, quality scoring, content search, remote agent.
+
+### AI helper (brought forward, next after the forensic tools)
+Runs on the user's own computer; nothing about the drive leaves it. It only advises: it never writes to a drive, starts a repair or changes a result.
+
+- [ ] Explain scan results in plain language and suggest the next step
+- [ ] Sort and search recovered files by what they contain
 
 ## Open decisions
 - [ ] Licence: GPL-3.0 (current) or Apache-2.0/MIT

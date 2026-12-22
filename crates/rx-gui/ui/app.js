@@ -1062,7 +1062,7 @@ PAGES.image = {
 };
 
 // ============================================================ EVIDENCE TOOLS
-const EV_TABS = [["search", "Keyword search"], ["timeline", "Timeline"], ["hashes", "Hash lists"], ["verify", "Check E01"], ["case", "Case record"]];
+const EV_TABS = [["search", "Keyword search"], ["activity", "Activity"], ["timeline", "Timeline"], ["hashes", "Hash lists"], ["verify", "Check E01"], ["case", "Case record"]];
 const utc = (t) => new Date(t * 1000).toISOString().replace("T", " ").slice(0, 19);
 const state = (d) => d ? '<span class="pill amber">deleted</span>' : '<span class="pill">live</span>';
 PAGES.evidence = {
@@ -1094,7 +1094,24 @@ PAGES.evidence = {
   },
 };
 
+const ACT_KINDS = { web: "Websites", download: "Downloads", usb: "USB drives", program: "Programs", file: "Opened files", photo: "Photos", system: "Computer" };
+
 const EV_JOBS = {
+  activity: {
+    intro: "Shows what a computer was used for: websites and downloads (Chrome, Edge, Firefox, Safari), USB drives, programs, opened files, and where and with which camera photos were taken. Deleted traces are read too. Private browsing usually leaves nothing to find.",
+    folder: true,
+    fields: () => `<div class="field"><span class="label">Look for</span><div class="row" style="flex-wrap:wrap;gap:8px 18px">${Object.entries(ACT_KINDS).map(([k, l]) => `<label class="row" style="gap:7px"><input type="checkbox" data-kind="${k}" checked> ${l}</label>`).join("")}</div></div>`,
+    button: "Find activity", csv: "activity.csv", cmd: "evidence_activity",
+    args: (root) => {
+      const kinds = $$("[data-kind]", root).filter((c) => c.checked).map((c) => c.dataset.kind);
+      if (!kinds.length) throw "Choose at least one thing to look for.";
+      return { kinds };
+    },
+    show: (r) => `<div class="grid-4">${r.counts.map(([k, n]) => `<div class="stat"><span>${ACT_KINDS[k]}</span><b>${num(n)}</b></div>`).join("")}</div>
+      ${r.failed.length ? `<div class="callout warn mt">${ico("alert")}<div>${num(r.failed.length)} trace(s) could not be read: ${r.failed.slice(0, 5).map(esc).join("; ")}${r.failed.length > 5 ? "…" : ""}</div></div>` : ""}
+      <div class="callout info mt">${ico("info")}<div>Times come from the examined computer and can be wrong if its clock was. A trace shows that an account was used, not who was using it.</div></div>
+      ${evTable(`${num(r.total)} item(s)`, ["Time (UTC)", "Kind", "User", "What", "Found in"], r.rows.map((x) => [`<span class="mono" style="white-space:nowrap">${x.time == null ? "Not recorded" : utc(x.time)}</span>`, `<span style="white-space:nowrap">${ACT_KINDS[x.kind]}</span>`, esc(x.user), `${esc(x.what)}<div class="muted small">${esc(x.detail)}</div>`, `<span class="small">${esc(x.source)}</span> ${state(x.deleted)}`]), r.total)}`,
+  },
   search: {
     intro: "Finds words anywhere on the drive, including deleted files and unused space. It reads the whole drive, so large drives take a while. Text inside compressed files, such as Word documents and most PDFs, is not searched.",
     fields: () => `<div class="field"><label class="label" for="ev-words">Words or phrases, one per line</label><textarea class="input" id="ev-words" rows="3" style="height:auto;padding-top:10px;resize:vertical" placeholder="invoice 7731&#10;name@example.com"></textarea></div>`,
@@ -1269,6 +1286,10 @@ async function mockInvoke(cmd) {
     evidence_search: { truncated: false, unreadable: [], hits: [
       { offset: 73400320, word: "account-7731", encoding: "text", context: "….transfer to ACCOUNT-7731 tonight….", file: "/office/letter.txt", deleted: true },
       { offset: 98112004, word: "account-7731", encoding: "utf-16", context: "ref account-7731 paid", file: null, deleted: false } ] },
+    evidence_activity: { total: 3, failed: [], cancelled: false, counts: [["web", 1], ["download", 0], ["usb", 1], ["program", 0], ["file", 0], ["photo", 1], ["system", 0]], rows: [
+      { kind: "web", time: 1782000000, user: "Ann", what: "https://example.org/page", detail: "Example page", source: "/Users/Ann/AppData/Local/Google/Chrome/User Data/Default/History", deleted: false },
+      { kind: "usb", time: 1781990000, user: "", what: "SanDisk Ultra USB Device", detail: "last connected, serial 4C530001", source: "/Windows/System32/config/SYSTEM", deleted: false },
+      { kind: "photo", time: null, user: "Ann", what: "beach.jpg", detail: "taken 2026-07-01 12:30:00 (camera clock), at -33.918861, 18.423300, with Canon EOS R5", source: "/Users/Ann/Pictures/beach.jpg", deleted: true } ] },
     evidence_timeline: { total: 2, cancelled: false, rows: [ { time: 1782000000, what: "modified", path: "/office/letter.txt", size: 18032, deleted: true, fs: "NTFS" }, { time: 1781990000, what: "created", path: "/office/normal.docx", size: 50000, deleted: false, fs: "NTFS" } ] },
     evidence_hashes: { flagged: 1, known: 214, failed: [], cancelled: false, rows: [ { flagged: true, path: "/office/tool.exe", deleted: true, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" } ] },
     evidence_verify: { size: 67108864, info: { case_number: "CASE-9", evidence_number: "ITEM-1", description: "disk", examiner: "Tester", notes: "", segments: 4, stored_md5: "900150983cd24fb0d6963f7d28e17f72", stored_sha1: null }, result: { md5: "900150983cd24fb0d6963f7d28e17f72", sha1: "a9993e364706816aba3e25717850c26c9cd0d89d", matches: true, damaged: [] } },

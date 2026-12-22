@@ -1739,6 +1739,71 @@ async fn evidence_hashes(
     .await
 }
 
+#[derive(Serialize)]
+struct ActivityView {
+    total: usize,
+    /// Items of each kind, in the order they were asked for.
+    counts: Vec<(rx_forensic::activity::Kind, usize)>,
+    /// The newest items; the saved CSV holds all of them.
+    rows: Vec<rx_forensic::activity::Item>,
+    failed: Vec<String>,
+    cancelled: bool,
+}
+
+#[tauri::command]
+async fn evidence_activity(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    st: State<'_, CaseState>,
+    source: String,
+    kinds: Vec<rx_forensic::activity::Kind>,
+    out: Option<String>,
+) -> CmdResult<ActivityView> {
+    let (flag, st) = (c.fresh(), st.0.clone());
+    blocking(move || {
+        use rx_forensic::activity::{collect, write_csv};
+        if let Some(o) = &out {
+            guard_output(&source, Path::new(o))?;
+        }
+        let rep = reporter(app, flag, "evidence");
+        let job = || {
+            let mut f = collect(Path::new(&source), &kinds, rep).map_err(err)?;
+            let saved = match &out {
+                Some(o) => save_csv(o, |w| write_csv(&f, w))?,
+                None => String::new(),
+            };
+            let count = |k| f.items.iter().filter(|i| i.kind == k).count();
+            let counts = kinds.iter().map(|&k| (k, count(k))).collect();
+            let total = f.items.len();
+            f.items.truncate(3000);
+            Ok((
+                ActivityView {
+                    total,
+                    counts,
+                    rows: f.items,
+                    failed: f.failed,
+                    cancelled: f.cancelled,
+                },
+                saved,
+            ))
+        };
+        logged(&st, "activity traces", &source, job, |(r, saved)| {
+            format!(
+                "{} item(s), {} trace(s) not readable{}{saved}",
+                r.total,
+                r.failed.len(),
+                if r.cancelled {
+                    ", stopped early by the user"
+                } else {
+                    ""
+                },
+            )
+        })
+        .map(|r| r.0)
+    })
+    .await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1789,6 +1854,7 @@ fn main() {
             evidence_search,
             evidence_timeline,
             evidence_hashes,
+            evidence_activity,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DiskWitness");
