@@ -8,6 +8,7 @@ pub mod ext4;
 pub mod fat;
 pub mod hfsplus;
 pub mod ntfs;
+pub mod raidscan;
 pub mod recyclebin;
 pub mod undelete;
 

@@ -126,6 +126,9 @@ enum Cmd {
     /// Case records with a tamper-evident log
     #[command(subcommand)]
     Case(CaseCmd),
+    /// Rebuild RAID arrays from their disks or disk images. Read-only.
+    #[command(subcommand)]
+    Raid(RaidCmd),
     /// Print SHA-256 and BLAKE3 of a file
     Hash { file: PathBuf },
     /// Ransomware triage and recovery
@@ -156,6 +159,46 @@ enum CaseCmd {
     Check { dir: PathBuf },
     /// Write a printable HTML report
     Report { dir: PathBuf, out: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum RaidCmd {
+    /// Work out how the disks fit together: from Linux/NAS settings, or from the data
+    Find {
+        /// The array's disks or their images, in any order
+        #[arg(required = true)]
+        disks: Vec<PathBuf>,
+        /// How many disks of the array you do not have
+        #[arg(long, default_value_t = 0)]
+        missing: usize,
+        /// Don't trust settings stored on the disks; work them out from the data
+        #[arg(long)]
+        ignore_metadata: bool,
+        /// Save the array as a .dwraid file that every other command can open
+        #[arg(long)]
+        save: Option<PathBuf>,
+    },
+    /// Describe an array whose settings you know
+    Build {
+        /// Disks or images in array order; write `missing` for a lost one
+        #[arg(required = true)]
+        disks: Vec<PathBuf>,
+        /// linear, 0, 1, 4, 5, 6 or 10
+        #[arg(long)]
+        level: String,
+        /// Chunk (stripe unit) size in KiB
+        #[arg(long, default_value_t = 64)]
+        chunk: u64,
+        /// left-symmetric, left-asymmetric, right-symmetric or right-asymmetric
+        #[arg(long, default_value = "left-symmetric")]
+        layout: String,
+        /// Bytes to skip at the start of every disk
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        /// The .dwraid file to write
+        #[arg(long)]
+        save: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -267,6 +310,15 @@ fn human(n: u64) -> String {
 
 /// Refuse to write recovered data onto the device being recovered from.
 fn guard_output(source: &Path, out: &Path) -> Result<()> {
+    if rx_media::raid::is_config(source) {
+        for m in rx_media::raid::RaidConfig::load(source)?
+            .members
+            .iter()
+            .flatten()
+        {
+            guard_output(&m.path, out)?;
+        }
+    }
     let s = source.to_string_lossy().to_ascii_uppercase();
     let o = std::path::absolute(out)
         .unwrap_or(out.to_path_buf())
@@ -445,9 +497,146 @@ fn case_cmd(c: CaseCmd) -> Result<()> {
     Ok(())
 }
 
+fn print_raid(c: &rx_media::raid::RaidConfig) {
+    use rx_media::raid::Level;
+    println!("  level   {}", c.level.name());
+    if !matches!(c.level, Level::R1 | Level::Linear) {
+        println!("  chunk   {}", human(c.chunk));
+    }
+    if matches!(c.level, Level::R5 | Level::R6) {
+        println!("  layout  {}", c.layout.name());
+    }
+    for (i, m) in c.members.iter().enumerate() {
+        match m {
+            Some(m) => println!(
+                "  disk {}  {} from byte {}",
+                i + 1,
+                m.path.display(),
+                m.offset
+            ),
+            None => println!("  disk {}  missing, rebuilt from the others", i + 1),
+        }
+    }
+}
+
+fn save_raid(c: &rx_media::raid::RaidConfig, to: &Path) -> Result<()> {
+    if to.exists() {
+        bail!("{} already exists; choose another name", to.display());
+    }
+    let mut c = c.clone();
+    for m in c.members.iter_mut().flatten() {
+        m.path = std::path::absolute(&m.path)?;
+    }
+    let size = c.open()?.size();
+    c.save(to)?;
+    outcome(format!(
+        "saved {} ({}); open it like a disk image, for example: diskwitness undelete {}",
+        to.display(),
+        human(size),
+        to.display()
+    ));
+    Ok(())
+}
+
+fn raid_cmd(c: RaidCmd) -> Result<()> {
+    use rx_media::raid::{Layout, Level, MemberConfig, RaidConfig};
+    match c {
+        RaidCmd::Find {
+            disks,
+            missing,
+            ignore_metadata,
+            save,
+        } => {
+            let mut configs = Vec::new();
+            if !ignore_metadata {
+                let (found, problems) = rx_fs::raidscan::find_md(&disks)?;
+                for f in found {
+                    println!("{}", f.name);
+                    print_raid(&f.config);
+                    f.notes.iter().for_each(|n| println!("  note: {n}"));
+                    configs.push(f.config);
+                }
+                problems.iter().for_each(|p| println!("problem: {p}"));
+                if configs.is_empty() && !problems.is_empty() {
+                    bail!("the array's own settings could not be used; --ignore-metadata works them out from the data");
+                }
+            }
+            if configs.is_empty() {
+                println!("no settings stored on the disks; working them out from the data");
+                let mut p = progress_line();
+                let g = rx_fs::raidscan::guess(&disks, missing, |d, t| {
+                    p("trying combinations", d, t);
+                    true
+                })?;
+                eprintln!();
+                if g.is_empty() {
+                    bail!("no combination makes sense; check that every disk is listed and --missing is right");
+                }
+                if g.len() > 1 {
+                    println!("{} combinations fit equally well:", g.len());
+                }
+                for x in g {
+                    println!("possible array (score {})", x.score);
+                    print_raid(&x.config);
+                    configs.push(x.config);
+                }
+            }
+            if let Some(to) = save {
+                match &configs[..] {
+                    [one] => save_raid(one, &to)?,
+                    _ => bail!("more than one array fits, so nothing was saved; use `raid build` with the settings you want"),
+                }
+            }
+        }
+        RaidCmd::Build {
+            disks,
+            level,
+            chunk,
+            layout,
+            offset,
+            save,
+        } => {
+            let level = Level::parse(&level).context("unknown RAID level")?;
+            let layout = Layout::parse(&layout).context("unknown layout")?;
+            let mut members = Vec::new();
+            for d in &disks {
+                members.push(if d.as_os_str() == "missing" {
+                    None
+                } else {
+                    let size = FileSource::open(d)
+                        .with_context(|| format!("opening {}", d.display()))?
+                        .size();
+                    Some(MemberConfig {
+                        path: d.clone(),
+                        offset,
+                        size: size.saturating_sub(offset),
+                    })
+                });
+            }
+            let c = RaidConfig {
+                diskwitness_raid: 1,
+                level,
+                chunk: chunk * 1024,
+                layout,
+                members,
+            };
+            print_raid(&c);
+            if let Some(f) = c.open()?.consistency(400) {
+                println!(
+                    "  check   parity or copies agree on {:.0}% of samples",
+                    f * 100.0
+                );
+            }
+            save_raid(&c, &save)?;
+        }
+    }
+    Ok(())
+}
+
 fn run_cmd(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Case(c) => case_cmd(c)?,
+        Cmd::Raid(c) => raid_cmd(c)?,
         Cmd::HashCheck {
             source,
             flag,

@@ -80,6 +80,18 @@ jobs:
       - run: cargo build -p diskwitness
       - run: tests/lost-roundtrip.sh
 
+  raid:
+    # Phase 3: arrays made by Linux md, rebuilt with disks missing.
+    name: RAID round-trip (md arrays 0, 1, 5, 6, 10, missing disks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y mdadm ntfs-3g zip "linux-modules-extra-$(uname -r)"
+      - run: cargo build -p diskwitness
+      - run: tests/raid-roundtrip.sh
+
   forensics:
     # Evidence images made by libewf, an independent tool.
     name: forensic tools (E01, search, timeline, hash sets, case log)
