@@ -1,33 +1,67 @@
-# DiskWitness
+<p align="center"><img src="site/mark.svg" width="72" alt=""></p>
+<h1 align="center">DiskWitness</h1>
+<p align="center"><b>Free software for getting lost files back</b><br>
+Deleted files, formatted and damaged drives, and Windows ransomware. Windows, macOS and Linux.</p>
+<p align="center">
+<a href="https://diskwitness.openresilience.co.za/#download"><b>Download</b></a> ·
+<a href="https://diskwitness.openresilience.co.za/">Website</a> ·
+<a href="docs/ROADMAP.md">Roadmap</a> ·
+<a href="https://github.com/webtronsa/diskwitness/issues">Report a problem</a>
+</p>
 
-**Free software data recovery suite** for disks, partitions, filesystems, virtual disks, RAID and tape, with first-class **ransomware recovery** for Windows. Licensed GPL-3.0-or-later.
+[![CI](https://github.com/webtronsa/diskwitness/actions/workflows/ci.yml/badge.svg)](https://github.com/webtronsa/diskwitness/actions/workflows/ci.yml)
+[![License: GPL v3 or later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-> Status: **Phase 1, early development.** The Rust core and CLI are in place; the Tauri GUI, NTFS/FAT/exFAT deleted-file engines and SMART health come next. See [docs/ROADMAP.md](docs/ROADMAP.md).
->
-> "DiskWitness" is a working title pending a trademark check.
+> **Lost a file? Stop using that drive now.** Even ejecting it can overwrite deleted data. Install DiskWitness on a *different* drive and save recovered files to a different drive.
 
-## Principles
+> **Preview release.** Phase 1 (core recovery) is built and Phase 2 (repair and more filesystems) is in progress. This page describes the current source code; the download may be one version behind. For valuable data, image the disk first and keep a backup.
 
-1. **Recovery is read-only; repair is reversible.** Sources are opened read-only. Repair (Phase 2) uses one journaled write path with an undo file and serial-number confirmation.
-2. **Image first.** Failing drives and worn tapes are read once.
-3. **Deterministic core, AI on top.** Parsers and carvers are exact; AI only ranks and explains, and is always labelled.
-4. **Evidence-grade output.** Every recovered file carries its source offset, SHA-256 + BLAKE3 and recovery method.
-5. **Offline and private.** Nothing leaves the machine unless you opt in.
-6. **Plugin-first.** Filesystems, carvers, tape formats, ransomware signatures and AI models are plugins.
+## What it does
 
-## What works today
+- **Brings back deleted files** with their names, folders and dates.
+- **Finds files by content** when the filesystem is gone, for example after a format.
+- **Copies failing disks** around bad sectors, and can resume.
+- **Checks drive health** and says plainly whether to copy the drive first.
+- **Repairs partition tables and boot sectors.** You see each change first, and any repair can be undone.
+- **Helps after ransomware** by recovering what can be recovered without the attacker's key.
+
+Recovery never writes to the source drive. Nothing leaves your computer.
+
+## Deleted-file recovery by filesystem
+
+Each one is tested automatically: a real volume is created, files are written and deleted, and the recovered files must match the originals byte for byte.
+
+| Filesystem | Used on | Status | Good to know |
+|---|---|---|---|
+| NTFS | Windows | Works | |
+| FAT12/16/32 | USB sticks, memory cards | Works | FAT erases the first letter of short names |
+| exFAT | Large cards and USB drives | Works | |
+| ext4, ext3 | Linux | Works | Recent deletions only: names and locations are rebuilt from the journal, which is reused over time |
+| APFS | Mac | Works | Not FileVault-encrypted volumes or macOS-compressed files yet |
+| HFS+ | Older Macs | In testing | Not macOS-compressed files yet |
+
+On SSDs, TRIM can erase deleted data within minutes on any filesystem. If a file is not listed, a deep scan (`carve`) may still find its contents.
+
+## Install
+
+Get the Windows installer or the Mac disk image from the **[download page](https://diskwitness.openresilience.co.za/#download)**, which also lists SHA-256 checksums. The builds are not code-signed yet, so Windows and macOS show a warning on first launch. On Linux, build from source (below).
+
+## Command line
 
 | Command | What it does |
 |---|---|
-| `diskwitness info <disk/image>` | Size, MBR/EBR/GPT partitions (with backup-GPT fallback), filesystem per partition |
-| `diskwitness find-partitions <disk>` | Lost-partition scan for NTFS, FAT12/16/32 and exFAT boot sectors |
-| `diskwitness image <disk> <file>` | Bad-sector-aware, resumable imaging with a JSON coverage map |
-| `diskwitness carve <src> <out>` | Signature carving with structural length detection: JPEG, PNG, GIF, BMP, ZIP/DOCX/XLSX/PPTX/ODF, PDF, SQLite, 7z, EXE/DLL, MP4/MOV/HEIC, WAV/AVI/WEBP |
-| `diskwitness recycle-bin <dir>` | Parse `$I` records (Vista–8 v1, Win10+ v2), restore with original names |
-| `diskwitness hash <file>` | SHA-256 + BLAKE3 |
-| `diskwitness ransom …` | Ransomware triage and recovery, below |
+| `diskwitness undelete <disk or image> --out <folder>` | Recover deleted files with names and folders |
+| `diskwitness carve <disk or image> <folder>` | Find files by content: JPEG, PNG, GIF, BMP, ZIP/DOCX/XLSX/PPTX/ODF, PDF, SQLite, 7z, EXE/DLL, MP4/MOV/HEIC, WAV/AVI/WEBP |
+| `diskwitness image <disk> <file>` | Copy a disk around bad sectors; resumable, with a coverage map |
+| `diskwitness health` | SMART and reliability counters with a plain verdict |
+| `diskwitness info <disk or image>` | Partitions and filesystems, using the backup GPT if needed |
+| `diskwitness find-partitions <disk>` | Search for lost NTFS, FAT and exFAT partitions |
+| `diskwitness repair check`, `apply`, `undo` | Repair GPT and NTFS/FAT32/exFAT boot sectors from their own backups. The only command that writes to a disk |
+| `diskwitness recycle-bin <folder>` | List and restore Windows Recycle Bin items with original names |
+| `diskwitness ransom …` | Ransomware triage and recovery (below) |
+| `diskwitness hash <file>` | SHA-256 and BLAKE3 |
 
-On Windows, raw devices are `\\.\PhysicalDrive0` or `\\.\C:` and need an elevated prompt. On Linux, `/dev/sdX`.
+Whole drives are `\\.\PhysicalDrive0` or `\\.\C:` on Windows (from an administrator prompt) and `/dev/sdX` on Linux. Run any command with `--help` for its options.
 
 ## Ransomware recovery (Windows)
 
@@ -43,29 +77,44 @@ Strong ransomware (AES/ChaCha20 keys wrapped with RSA/ECC) **cannot be decrypted
 
 Family hints live in [`signatures/ransomware.json`](signatures/ransomware.json) and point to free decryptors (No More Ransom, Emsisoft, Bitdefender, Avast, KISA…). Details and limits: [docs/RANSOMWARE.md](docs/RANSOMWARE.md).
 
-## Build
+## Build from source
+
+You need stable [Rust](https://rustup.rs), plus the MSVC build tools on Windows.
 
 ```
-cargo build --release
+cargo build --release -p diskwitness
 cargo test --workspace
 ```
 
-Requires Rust stable. On Windows you need the MSVC build tools.
+The desktop app is in `crates/rx-gui`. With the [Tauri CLI](https://tauri.app) installed, run `cargo tauri build` from that folder.
 
-## Layout
+## How it is built
+
+1. **Recovery is read-only; repair is reversible.** Repair saves the original sectors, writes, verifies, and can undo.
+2. **Copy first.** Failing drives should be read once.
+3. **Exact, not guessed.** Files come from filesystem records and checked structures, and damaged results are labelled.
+4. **Evidence kept.** Recovered files are reported with source offset, SHA-256, BLAKE3 and method.
 
 ```
 crates/
-  rx-media      read-only block sources, imaging
+  rx-media      read-only disk access, imaging, drive health
   rx-partition  MBR, EBR, GPT
-  rx-fs         Recycle Bin, boot sectors (NTFS/FAT/exFAT engines next)
-  rx-carve      carver plugin trait + built-in formats
-  rx-ransom     ransomware triage, shadow copies, salvage, keystream recovery
-  rx-evidence   hashing and reports
-  rx-cli        the diskwitness binary
-signatures/     community-maintained data files
+  rx-fs         deleted-file recovery, Recycle Bin, boot sectors
+  rx-carve      finding files by content
+  rx-repair     previewed, undoable repair (the only code that writes to a disk)
+  rx-ransom     ransomware triage, shadow copies, salvage
+  rx-evidence   hashes and reports
+  rx-cli        the diskwitness command
+  rx-gui        the desktop app (Tauri)
+signatures/     ransomware family data
+tests/          recovery and repair tests on real volumes
+site/           the website
 ```
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Commits need a DCO sign-off (`git commit -s`). Security issues: [SECURITY.md](SECURITY.md).
+Bug reports from real drives are especially useful, but please don't post private data. See [CONTRIBUTING.md](CONTRIBUTING.md); commits need a sign-off (`git commit -s`). Report security problems as described in [SECURITY.md](SECURITY.md).
+
+## Licence
+
+Free software under the [GNU GPL, version 3 or later](LICENSE). "DiskWitness" is a working title until a trademark check is done.
