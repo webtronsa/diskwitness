@@ -422,7 +422,8 @@ impl RaidSource {
             return None;
         }
         let n = self.members.len();
-        let len = 4096.min(self.member_size) as usize;
+        // One sector, so a sample never crosses from one stripe into the next.
+        let len = 512.min(self.member_size) as usize;
         let steps = self.member_size / len as u64;
         let (mut good, mut seen) = (0u64, 0u64);
         for i in 0..samples.min(steps) {
