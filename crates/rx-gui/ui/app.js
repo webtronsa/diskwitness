@@ -73,7 +73,7 @@ async function pickFile(title, filters) { return dialog.open({ title, filters, m
 
 // ------------------------------------------------------------ state
 const S = {
-  sys: { is_admin: false, version: "0.4.0" },
+  sys: { is_admin: false, version: "0.5.0" },
   sources: null,
   extraSources: [],
   selected: null,
@@ -1147,7 +1147,7 @@ async function evCase(root, refresh) {
 async function mockInvoke(cmd) {
   await new Promise((r) => setTimeout(r, 250));
   const M = {
-    system_info: { is_admin: false, os: "windows", version: "0.4.0" },
+    system_info: { is_admin: false, os: "windows", version: "0.5.0" },
     list_carvers: new Array(11).fill(0),
     find_partitions: [
       { offset: 1048576, len: 104857600, fs: "FAT32", label: "SYSTEM", status: "in_table", conflict: false, restorable: false, note: "" },
