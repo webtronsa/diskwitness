@@ -559,6 +559,7 @@ mod tests {
             r[6..8].copy_from_slice(&3u16.to_le_bytes());
             r[20..22].copy_from_slice(&56u16.to_le_bytes());
             r[22] = 1;
+            r[24..28].copy_from_slice(&1024u32.to_le_bytes());
             r[44..48].copy_from_slice(&n.to_le_bytes());
             // One non-resident $DATA: 512 clusters from cluster 16, 2 MiB.
             let a = &mut r[56..];
