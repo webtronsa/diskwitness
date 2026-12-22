@@ -135,6 +135,8 @@ pub struct Volume {
     copy_len: u64,
     header_at: u64,
     header_len: u64,
+    /// The moved first sectors are not encrypted.
+    header_plain: bool,
     vista: bool,
 }
 
@@ -255,6 +257,7 @@ impl Volume {
             metadata: b[112..64 + size].to_vec(),
             copies: [32, 40, 48].map(|o| u64_at(&b, o)),
             copy_len: METADATA,
+            header_plain: false,
             vista,
             header_at: u64_at(&b, 56),
             header_len: u32_at(&b, 28) as u64 * sector,
@@ -308,6 +311,11 @@ impl Volume {
         {
             bail!("damaged metadata at byte {at}");
         }
+        // Volumes encrypted while in use keep them as they were.
+        let first = vol.read_vec(v.header_at, 11)?;
+        v.header_plain = first.get(3..11).is_some_and(|n| {
+            matches!(n, b"NTFS    " | b"EXFAT   " | b"MSDOS5.0" | b"ReFS\0\0\0\0")
+        });
         Ok(v)
     }
 
@@ -331,6 +339,7 @@ impl Volume {
             copy_len: self.copy_len,
             header_at: self.header_at,
             header_len: self.header_len,
+            header_plain: self.header_plain,
             vista: self.vista,
         })
     }
@@ -537,6 +546,7 @@ pub struct Unlocked {
     copy_len: u64,
     header_at: u64,
     header_len: u64,
+    header_plain: bool,
     vista: bool,
 }
 
@@ -574,7 +584,7 @@ impl Unlocked {
             at
         };
         below(from, buf)?;
-        if at < self.encrypted {
+        if at < self.encrypted && (from == at || !self.header_plain) {
             for (i, s) in buf.chunks_exact_mut(self.sector as usize).enumerate() {
                 self.cipher.decrypt(from + i as u64 * self.sector, s);
             }

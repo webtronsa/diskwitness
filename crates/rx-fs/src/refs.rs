@@ -84,6 +84,33 @@ fn entries(b: &[u8], head: usize) -> impl Iterator<Item = usize> + '_ {
         .map(move |o| head + u16_(b, o))
 }
 
+/// Files whose rows are still in a page although nothing points to them any
+/// more. Removing or moving a row leaves its bytes until they are needed.
+fn leftovers(b: &[u8], head: usize) -> Vec<Row<'_>> {
+    let used: HashSet<usize> = entries(b, head).collect();
+    let mut out = Vec::new();
+    for e in (0x50..b.len().saturating_sub(16)).step_by(8) {
+        // Size, then place and length of the key and of the value.
+        let (size, key, value) = (u32_(b, e), u16_(b, e + 6), u16_(b, e + 12));
+        if u16_(b, e + 4) != 16
+            || b[e + 16..].get(..4) != Some(&[0x30, 0, 1, 0])
+            || used.contains(&e)
+        {
+            continue;
+        }
+        let at = u16_(b, e + 10);
+        if at < 16 + key || size < at + value {
+            continue;
+        }
+        if let (Some(key), Some(value)) =
+            (b.get(e + 16..e + 16 + key), b.get(e + at..e + at + value))
+        {
+            out.push(Row { key, value });
+        }
+    }
+    out
+}
+
 /// Where the tree node starts in a page.
 fn head(page: &[u8]) -> usize {
     0x50 + u32_(page, 0x50).min(page.len())
@@ -460,6 +487,7 @@ pub fn scan(
         .map(|(d, n, f)| (*d, n.as_str(), f.created))
         .collect();
     let same: HashSet<_> = live.iter().map(|l| l.2.same()).collect();
+    let live_since: HashSet<u64> = live.iter().map(|l| l.2.created).collect();
 
     // ---- what older pages say
     let whole = src.size() <= SEARCH_ALL;
@@ -475,6 +503,7 @@ pub fn scan(
         4 * vol.cluster
     } as usize;
     let mut old: HashMap<(u64, String, u64), (u64, Vec<u8>)> = HashMap::new();
+    let mut loose = old.clone();
     let mut old_dirs = Dirs::new();
     const CHUNK: u64 = 4 << 20;
     let size = vol.per * vol.cluster;
@@ -521,9 +550,25 @@ pub fn scan(
                         None => {}
                     }
                 }
+                for r in leftovers(p, head(p)) {
+                    if let Some(Item::File(name)) = item(r.key, r.value) {
+                        let created = u64_(r.value, 0x28);
+                        // It may be an early record of a file renamed since.
+                        if !live_since.contains(&created) {
+                            let e = loose.entry((dir, name, created)).or_default();
+                            if e.1.is_empty() || e.0 < clock {
+                                *e = (clock, r.value.to_vec());
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+    let proper: HashSet<u64> = old.keys().map(|k| k.2).collect();
+    loose.retain(|k, _| !proper.contains(&k.2));
+    let extra: HashSet<u64> = loose.keys().map(|k| k.2).collect();
+    old.extend(loose);
 
     // ---- listing
     let mut used: Vec<(u64, u64)> = live
@@ -535,7 +580,7 @@ pub fn scan(
     let mut out = Vec::new();
     let mut gone: Vec<_> = old.into_iter().collect();
     gone.sort_by(|a, b| a.0.cmp(&b.0));
-    for ((dir, name, _), (_, v)) in gone {
+    for ((dir, name, created), (_, v)) in gone {
         let f = vol.file(&v);
         if same.contains(&f.same()) {
             continue;
@@ -562,6 +607,9 @@ pub fn scan(
             }
             e.intact_percent = crate::undelete::percent(all - lost.min(all), all);
             e.chance = Chance::from_percent(e.intact_percent);
+        }
+        if extra.contains(&created) && e.note.is_none() {
+            e.note = Some("from a leftover record; check that the file opens".into());
         }
         out.push(e);
     }
