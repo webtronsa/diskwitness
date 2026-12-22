@@ -6,6 +6,7 @@
 //! source for writing. The only write path in DiskWitness is the journaled repair
 //! engine (Phase 2), which lives elsewhere.
 
+pub mod ewf;
 pub mod health;
 pub mod imaging;
 
@@ -58,6 +59,8 @@ pub struct FileSource {
     size: u64,
     /// Raw devices only accept sector-aligned reads (Windows in particular).
     raw: bool,
+    /// Set when the file is an E01 evidence image: reads return the disk inside.
+    ewf: Option<ewf::EwfImage>,
 }
 
 /// Alignment used for reads from raw devices: covers 512e and 4Kn drives.
@@ -66,6 +69,14 @@ const RAW_ALIGN: u64 = 4096;
 impl FileSource {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
+        let ewf = if ewf::is_ewf(&path) {
+            Some(
+                ewf::EwfImage::open(&path)
+                    .map_err(|source| MediaError::Io { offset: 0, source })?,
+            )
+        } else {
+            None
+        };
         // read(true) only: no write, append, truncate or create flags.
         let mut file = OpenOptions::new()
             .read(true)
@@ -75,13 +86,22 @@ impl FileSource {
                 source: e,
             })?;
         let raw = !file.metadata().map(|m| m.is_file()).unwrap_or(false);
-        let size = Self::detect_size(&mut file)?;
+        let size = match &ewf {
+            Some(e) => e.size(),
+            None => Self::detect_size(&mut file)?,
+        };
         Ok(Self {
             path,
             file: Mutex::new(file),
             size,
             raw,
+            ewf,
         })
+    }
+
+    /// The evidence image behind this source, if it is one.
+    pub fn evidence(&self) -> Option<&ewf::EwfImage> {
+        self.ewf.as_ref()
     }
 
     fn detect_size(file: &mut File) -> Result<u64> {
@@ -118,6 +138,9 @@ impl BlockSource for FileSource {
                 len: buf.len(),
                 size: self.size,
             });
+        }
+        if let Some(e) = &self.ewf {
+            return BlockSource::read_at(e, offset, buf);
         }
         let mut f = self.file.lock().expect("media lock poisoned");
         let aligned =

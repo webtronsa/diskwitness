@@ -1,0 +1,22 @@
+[package]
+name = "rx-forensic"
+description = "DiskWitness forensic tools: case records, timeline, keyword search and hash sets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sha1.workspace = true
+md-5.workspace = true
+hex.workspace = true
+aho-corasick.workspace = true
+walkdir.workspace = true
+rx-media.workspace = true
+rx-fs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

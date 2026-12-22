@@ -1,0 +1,196 @@
+//! Keyword search over every byte of a source, so text in deleted and
+//! unallocated space is found too. Each word is matched as plain text and as
+//! UTF-16, the form Windows uses. Compressed or encrypted content (including
+//! the text inside .docx and .pdf files) is not decoded.
+
+use aho_corasick::{AhoCorasick, MatchKind};
+use anyhow::{bail, Result};
+use rx_fs::undelete::Entry;
+use rx_media::BlockSource;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Hit {
+    pub offset: u64,
+    pub word: String,
+    pub encoding: &'static str,
+    /// Text around the match, with unprintable bytes as dots.
+    pub context: String,
+    /// The file that owns this part of the disk, when one is known.
+    pub file: Option<String>,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Found {
+    pub hits: Vec<Hit>,
+    /// Stopped at the limit: there are more.
+    pub truncated: bool,
+    /// Ranges that could not be read, so were not searched.
+    pub unreadable: Vec<(u64, u64)>,
+}
+
+/// Search `src`. `files` maps hits to files. `progress` returns false to stop.
+pub fn search(
+    src: &dyn BlockSource,
+    words: &[String],
+    files: &[Entry],
+    limit: usize,
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> Result<Found> {
+    let words: Vec<&String> = words.iter().filter(|w| !w.trim().is_empty()).collect();
+    if words.is_empty() {
+        bail!("no words to search for");
+    }
+    let mut patterns: Vec<Vec<u8>> = vec![];
+    for w in &words {
+        patterns.push(w.as_bytes().to_vec());
+        patterns.push(w.encode_utf16().flat_map(|u| u.to_le_bytes()).collect());
+    }
+    let ac = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .match_kind(MatchKind::Standard)
+        .build(&patterns)?;
+    let longest = patterns.iter().map(|p| p.len()).max().unwrap_or(1) as u64;
+
+    // Byte ranges on the source → file, to name the owner of a hit.
+    let mut owners: Vec<(u64, u64, usize)> = files
+        .iter()
+        .enumerate()
+        .flat_map(|(i, f)| {
+            f.extents
+                .iter()
+                .filter(|x| !x.sparse)
+                .map(move |x| (f.volume_offset + x.offset, x.len, i))
+        })
+        .collect();
+    owners.sort_unstable();
+    let widest = owners.iter().map(|o| o.1).max().unwrap_or(0);
+    let owner = |at: u64| -> Option<&Entry> {
+        let end = owners.partition_point(|o| o.0 <= at);
+        owners[..end]
+            .iter()
+            .rev()
+            .take_while(|o| at - o.0 < widest)
+            .filter(|o| at - o.0 < o.1)
+            .map(|o| &files[o.2])
+            // Space now used by a live file belongs to it.
+            .min_by_key(|f| f.deleted)
+    };
+
+    const CHUNK: u64 = 4 << 20;
+    const SMALL: u64 = 4096;
+    let mut out = Found::default();
+    let size = src.size();
+    let mut at = 0u64;
+    'outer: while at < size {
+        if !progress(at, size) {
+            break;
+        }
+        let len = CHUNK.min(size - at);
+        let want = (len + longest - 1).min(size - at) as usize;
+        let buf = match src.read_vec(at, want) {
+            Ok(b) => b,
+            Err(_) => {
+                // Read around the bad spot in small steps.
+                let mut b = Vec::with_capacity(want);
+                while b.len() < want {
+                    let o = at + b.len() as u64;
+                    let n = SMALL.min((want - b.len()) as u64) as usize;
+                    match src.read_vec(o, n) {
+                        Ok(x) => b.extend(x),
+                        Err(_) => {
+                            b.resize(b.len() + n, 0);
+                            match out.unreadable.last_mut() {
+                                Some(l) if o <= l.0 + l.1 => l.1 = l.1.max(o + n as u64 - l.0),
+                                _ => out.unreadable.push((o, n as u64)),
+                            }
+                        }
+                    }
+                }
+                b
+            }
+        };
+        for m in ac.find_overlapping_iter(&buf) {
+            if m.start() as u64 >= len {
+                continue; // found again in the next chunk
+            }
+            if out.hits.len() >= limit {
+                out.truncated = true;
+                break 'outer;
+            }
+            let p = m.pattern().as_usize();
+            let offset = at + m.start() as u64;
+            let f = owner(offset);
+            out.hits.push(Hit {
+                offset,
+                word: words[p / 2].clone(),
+                encoding: ["text", "utf-16"][p % 2],
+                context: context(&buf, m.start(), m.end(), p % 2 == 1),
+                file: f.map(|f| f.path.clone()),
+                deleted: f.is_some_and(|f| f.deleted),
+            });
+        }
+        at += len;
+    }
+    Ok(out)
+}
+
+fn context(b: &[u8], start: usize, end: usize, wide: bool) -> String {
+    let step = if wide { 2 } else { 1 };
+    let from = start - (start / step).min(32) * step;
+    let to = (end + 32 * step).min(b.len());
+    let text = if wide {
+        let u: Vec<u16> = b[from..to]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        String::from_utf16_lossy(&u)
+    } else {
+        String::from_utf8_lossy(&b[from..to]).into_owned()
+    };
+    text.chars()
+        .map(|c| {
+            if c.is_control() || c == '\u{fffd}' {
+                '.'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rx_media::MemSource;
+
+    #[test]
+    fn finds_text_and_utf16_across_chunks() {
+        let mut data = vec![0u8; (4 << 20) + 5000];
+        data[100..108].copy_from_slice(b"INVOICE7");
+        let edge = (4 << 20) - 3; // straddles the read boundary
+        data[edge..edge + 7].copy_from_slice(b"invoice");
+        let w: Vec<u8> = "Invoice"
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        let far = (4 << 20) + 901; // odd offset
+        data[far..far + 14].copy_from_slice(&w);
+        let src = MemSource {
+            name: "m".into(),
+            data,
+        };
+        let r = search(&src, &["invoice".into()], &[], 100, |_, _| true).unwrap();
+        let got: Vec<(u64, &str)> = r.hits.iter().map(|h| (h.offset, h.encoding)).collect();
+        assert_eq!(
+            got,
+            [(100, "text"), (edge as u64, "text"), (far as u64, "utf-16")]
+        );
+        assert!(r.hits[0].context.contains("INVOICE7"));
+        let r = search(&src, &["invoice".into()], &[], 1, |_, _| true).unwrap();
+        assert!(r.truncated && r.hits.len() == 1);
+    }
+}

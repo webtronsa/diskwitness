@@ -23,6 +23,10 @@ impl Target {
     /// Open for writing. `ranges` are the (offset, len) pairs that will be
     /// written, used to lock exactly the volumes involved.
     pub fn open(path: &str, ranges: &[(u64, u64)]) -> Result<Self> {
+        // Offsets in an E01 refer to the disk inside it, and evidence must not change.
+        if rx_media::ewf::is_ewf(std::path::Path::new(path)) {
+            bail!("{path} is an E01 evidence image and is never written to; repair a raw copy instead");
+        }
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)

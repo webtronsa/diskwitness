@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
     about = "DiskWitness — free software data recovery suite (read-only by design)"
 )]
 struct Cli {
+    /// Case folder (from `case new`): record this command and its result in the case log
+    #[arg(long, global = true, value_name = "FOLDER")]
+    case: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -84,6 +87,50 @@ enum Cmd {
         #[arg(long)]
         restore: Option<PathBuf>,
     },
+    /// List file activity in time order (created and modified, live and deleted) as CSV
+    Timeline {
+        source: PathBuf,
+        /// CSV file to write
+        out: PathBuf,
+        /// First day, YYYY-MM-DD (UTC)
+        #[arg(long)]
+        from: Option<String>,
+        /// Last day, YYYY-MM-DD (UTC)
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// Search every sector for words, including deleted space
+    Search {
+        source: PathBuf,
+        /// Words or phrases (not case-sensitive for A-Z)
+        #[arg(required = true)]
+        words: Vec<String>,
+        /// Stop after this many matches
+        #[arg(long, default_value_t = 10_000)]
+        limit: usize,
+        /// Write all matches as CSV
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
+    /// Compare files with hash lists (MD5, SHA-1 or SHA-256; text or CSV)
+    HashCheck {
+        /// Folder of files, or a disk or image (live and deleted files are checked)
+        source: PathBuf,
+        /// List of hashes to flag
+        #[arg(long)]
+        flag: Option<PathBuf>,
+        /// List of known-good hashes to leave out of the results
+        #[arg(long)]
+        ignore: Option<PathBuf>,
+        /// Write the results as CSV
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
+    /// Check an E01 evidence image against the hashes stored inside it
+    Verify { image: PathBuf },
+    /// Case records with a tamper-evident log
+    #[command(subcommand)]
+    Case(CaseCmd),
     /// Print SHA-256 and BLAKE3 of a file
     Hash { file: PathBuf },
     /// Ransomware triage and recovery
@@ -92,6 +139,28 @@ enum Cmd {
     /// Safe repair: preview, journal, verify and undo (the only command that writes to a disk)
     #[command(subcommand)]
     Repair(RepairCmd),
+}
+
+#[derive(Subcommand)]
+enum CaseCmd {
+    /// Start a case in a new folder
+    New {
+        dir: PathBuf,
+        #[arg(long)]
+        number: String,
+        #[arg(long)]
+        examiner: String,
+        #[arg(long, default_value = "")]
+        agency: String,
+        #[arg(long, default_value = "")]
+        description: String,
+    },
+    /// Add a note to the log, e.g. who handed over a disk
+    Note { dir: PathBuf, text: String },
+    /// Check that the log has not been altered and print its seal
+    Check { dir: PathBuf },
+    /// Write a printable HTML report
+    Report { dir: PathBuf, out: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -208,7 +277,347 @@ fn guard_output(source: &Path, out: &Path) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    match cli.cmd {
+    let Some(dir) = &cli.case else {
+        return run_cmd(cli.cmd);
+    };
+    let case = rx_forensic::case::Case::open(dir)?;
+    let args: Vec<String> = std::env::args().skip(1).map(|a| format!("{a:?}")).collect();
+    case.log("command started", &args.join(" "))?;
+    let r = run_cmd(cli.cmd);
+    match &r {
+        Ok(()) => case.log("command finished", &NOTES.lock().unwrap().join("\n"))?,
+        Err(e) => case.log("command failed", &format!("{e:#}"))?,
+    };
+    r
+}
+
+/// Results worth keeping in the case log.
+static NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Print a result line and keep it for the case log.
+fn outcome(s: String) {
+    println!("{s}");
+    NOTES.lock().unwrap().push(s);
+}
+
+fn progress_line() -> impl FnMut(&str, u64, u64) {
+    let mut last = std::time::Instant::now();
+    move |phase, done, total| {
+        if last.elapsed().as_millis() > 500 {
+            last = std::time::Instant::now();
+            eprint!(
+                "\r{phase}: {:.1}%      ",
+                done as f64 * 100.0 / total.max(1) as f64
+            );
+        }
+    }
+}
+
+/// Every file on a source, live and deleted.
+fn list_files(src: &FileSource) -> rx_fs::undelete::ScanResult {
+    let opts = rx_fs::undelete::Options {
+        include_live: true,
+        cancel: None,
+    };
+    let r = rx_fs::undelete::scan_source(src, &opts, &mut progress_line());
+    eprintln!();
+    for v in &r.volumes {
+        if let Some(e) = &v.error {
+            outcome(format!(
+                "volume @{} {} could not be read: {e}",
+                v.offset, v.fs
+            ));
+        }
+    }
+    r
+}
+
+fn day(s: &Option<String>) -> Result<Option<i64>> {
+    s.as_ref()
+        .map(|s| {
+            rx_forensic::timeline::parse_day(s)
+                .with_context(|| format!("'{s}' is not a date like 2026-12-31"))
+        })
+        .transpose()
+}
+
+fn file_hash_note(what: &str, p: &Path) -> Result<()> {
+    let (h, n) = hash_file(p)?;
+    outcome(format!(
+        "{what}: {} ({n} bytes) SHA-256 {}",
+        p.display(),
+        h.sha256
+    ));
+    Ok(())
+}
+
+fn hash_check(
+    source: &Path,
+    flag: Option<&Path>,
+    ignore: Option<&Path>,
+    csv: Option<&Path>,
+) -> Result<()> {
+    use rx_forensic::hashset::{hash_reader, Digests, HashSetList, Hasher};
+    if flag.is_none() && ignore.is_none() {
+        bail!("give at least one list: --flag or --ignore");
+    }
+    let flag = flag.map(HashSetList::load).transpose()?;
+    let ignore = ignore.map(HashSetList::load).transpose()?;
+    let mut rows: Vec<(&str, String, Digests)> = vec![];
+    let (mut known, mut failed) = (0usize, 0usize);
+    let mut add = |path: String, d: Digests| {
+        if flag.as_ref().is_some_and(|f| f.contains(&d)) {
+            rows.push(("FLAGGED", path, d));
+        } else if ignore.as_ref().is_some_and(|i| i.contains(&d)) {
+            known += 1;
+        } else {
+            rows.push(("unknown", path, d));
+        }
+    };
+    if source.is_dir() {
+        for e in walkdir::WalkDir::new(source) {
+            match e {
+                Ok(e) if e.file_type().is_file() => {
+                    match std::fs::File::open(e.path()).and_then(hash_reader) {
+                        Ok(d) => add(e.path().display().to_string(), d),
+                        Err(_) => failed += 1,
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => failed += 1,
+            }
+        }
+    } else {
+        let src = FileSource::open(source)?;
+        let r = list_files(&src);
+        if r.volumes.is_empty() {
+            bail!("no supported filesystem found");
+        }
+        for e in r.entries.iter().filter(|e| !e.is_dir) {
+            let mut h = Hasher::default();
+            // Damaged deleted files can't match, but are still listed.
+            match rx_fs::undelete::recover(&src, e, &mut h) {
+                Ok(_) => add(
+                    format!("{}{}", e.path, if e.deleted { " (deleted)" } else { "" }),
+                    h.finish(),
+                ),
+                Err(_) => failed += 1,
+            }
+        }
+    }
+    rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let hits = rows.iter().filter(|r| r.0 == "FLAGGED").count();
+    for r in rows.iter().filter(|r| r.0 == "FLAGGED") {
+        outcome(format!("FLAGGED  {}  SHA-256 {}", r.1, r.2.sha256));
+    }
+    outcome(format!(
+        "{hits} flagged, {} unknown, {known} known-good left out, {failed} could not be read",
+        rows.len() - hits
+    ));
+    if let Some(p) = csv {
+        let mut s = String::from("status,md5,sha1,sha256,path\n");
+        for (st, path, d) in &rows {
+            s += &format!(
+                "{st},{},{},{},{}\n",
+                d.md5,
+                d.sha1,
+                d.sha256,
+                rx_forensic::csv(path)
+            );
+        }
+        std::fs::write(p, s)?;
+        file_hash_note("results", p)?;
+    }
+    Ok(())
+}
+
+fn case_cmd(c: CaseCmd) -> Result<()> {
+    use rx_forensic::case::{Case, Details};
+    match c {
+        CaseCmd::New {
+            dir,
+            number,
+            examiner,
+            agency,
+            description,
+        } => {
+            Case::create(
+                &dir,
+                Details {
+                    number,
+                    examiner,
+                    agency,
+                    description,
+                    created: String::new(),
+                },
+            )?;
+            println!(
+                "case started. Add --case \"{}\" to any command to log it.",
+                dir.display()
+            );
+        }
+        CaseCmd::Note { dir, text } => {
+            let e = Case::open(&dir)?.log("note", &text)?;
+            println!("entry {} added", e.seq);
+        }
+        CaseCmd::Check { dir } => {
+            let c = Case::open(&dir)?.check();
+            if let Some(p) = c.problem {
+                bail!("THE CASE LOG HAS BEEN ALTERED: {p}");
+            }
+            println!("log intact: {} entries", c.events);
+            println!("seal: {}", c.seal);
+            println!("Write the seal down outside this folder; it proves the log was not rewritten later.");
+        }
+        CaseCmd::Report { dir, out } => {
+            std::fs::write(&out, Case::open(&dir)?.report_html()?)?;
+            println!("report written to {}", out.display());
+        }
+    }
+    Ok(())
+}
+
+fn run_cmd(cmd: Cmd) -> Result<()> {
+    match cmd {
+        Cmd::Case(c) => case_cmd(c)?,
+        Cmd::HashCheck {
+            source,
+            flag,
+            ignore,
+            csv,
+        } => hash_check(&source, flag.as_deref(), ignore.as_deref(), csv.as_deref())?,
+        Cmd::Verify { image } => {
+            let src = FileSource::open(&image)?;
+            let Some(e) = src.evidence() else {
+                bail!("{} is not an E01 evidence image", image.display());
+            };
+            let i = &e.info;
+            for (k, v) in [
+                ("case number", &i.case_number),
+                ("evidence number", &i.evidence_number),
+                ("description", &i.description),
+                ("examiner", &i.examiner),
+                ("notes", &i.notes),
+            ] {
+                if !v.is_empty() {
+                    println!("{k}: {v}");
+                }
+            }
+            println!("{} in {} segment file(s)", human(e.size()), i.segments);
+            let mut p = progress_line();
+            let v = e.verify(|d, t| p("verifying", d, t));
+            eprintln!();
+            let stored = |s: &Option<String>| s.clone().unwrap_or_else(|| "not stored".into());
+            outcome(format!(
+                "MD5   computed {}  stored {}",
+                v.md5,
+                stored(&i.stored_md5)
+            ));
+            outcome(format!(
+                "SHA-1 computed {}  stored {}",
+                v.sha1,
+                stored(&i.stored_sha1)
+            ));
+            for (o, n) in &v.damaged {
+                outcome(format!("damaged: {n} bytes at offset {o}"));
+            }
+            match v.matches {
+                Some(true) => {
+                    outcome("VERIFIED: the data matches the hashes stored in the image".into())
+                }
+                Some(false) => {
+                    bail!("NOT VERIFIED: the data does not match the hashes stored in the image")
+                }
+                None => {
+                    outcome("the image holds no hash, so there is nothing to compare with".into())
+                }
+            }
+        }
+        Cmd::Timeline {
+            source,
+            out,
+            from,
+            to,
+        } => {
+            guard_output(&source, &out)?;
+            let (from, to) = (day(&from)?, day(&to)?.map(|t| t + 86399));
+            let src = FileSource::open(&source)?;
+            let r = list_files(&src);
+            if r.volumes.is_empty() {
+                bail!("no supported filesystem found");
+            }
+            let ev = rx_forensic::timeline::build(&r.entries, from, to);
+            let mut w = std::io::BufWriter::new(std::fs::File::create(&out)?);
+            rx_forensic::timeline::write_csv(&ev, &mut w)?;
+            std::io::Write::flush(&mut w)?;
+            outcome(format!("{} events", ev.len()));
+            if ev.iter().any(|e| e.fs.starts_with("FAT")) {
+                outcome("FAT stores local time, so its times are not true UTC".into());
+            }
+            file_hash_note("timeline", &out)?;
+        }
+        Cmd::Search {
+            source,
+            words,
+            limit,
+            csv,
+        } => {
+            let src = FileSource::open(&source)?;
+            let r = list_files(&src);
+            let mut p = progress_line();
+            let f = rx_forensic::search::search(&src, &words, &r.entries, limit, |d, t| {
+                p("searching", d, t);
+                true
+            })?;
+            eprintln!();
+            for h in f.hits.iter().take(200) {
+                println!(
+                    "{:>14}  {:<6}  {}{}  |{}|",
+                    h.offset,
+                    h.encoding,
+                    h.file
+                        .as_deref()
+                        .unwrap_or("(no file: unallocated or system area)"),
+                    if h.deleted { " (deleted)" } else { "" },
+                    h.context
+                );
+            }
+            if f.hits.len() > 200 {
+                println!("… {} more; use --csv for all of them", f.hits.len() - 200);
+            }
+            outcome(format!(
+                "{} match(es){}",
+                f.hits.len(),
+                if f.truncated {
+                    "; stopped at the limit, there are more"
+                } else {
+                    ""
+                }
+            ));
+            for (o, n) in &f.unreadable {
+                outcome(format!("not searched: {n} unreadable bytes at offset {o}"));
+            }
+            if let Some(p) = csv {
+                let mut s = String::from("offset,word,encoding,state,file,context\n");
+                for h in &f.hits {
+                    s += &format!(
+                        "{},{},{},{},{},{}\n",
+                        h.offset,
+                        rx_forensic::csv(&h.word),
+                        h.encoding,
+                        match (&h.file, h.deleted) {
+                            (None, _) => "no file",
+                            (_, true) => "deleted",
+                            _ => "live",
+                        },
+                        rx_forensic::csv(h.file.as_deref().unwrap_or("")),
+                        rx_forensic::csv(&h.context)
+                    );
+                }
+                std::fs::write(&p, s)?;
+                file_hash_note("results", &p)?;
+            }
+        }
         Cmd::Info { source } => {
             let src = FileSource::open(&source)
                 .with_context(|| format!("opening {}", source.display()))?;
@@ -295,6 +704,7 @@ fn run(cli: Cli) -> Result<()> {
                 m.bad.len(),
                 map.display()
             );
+            file_hash_note("image", &dest)?;
         }
         Cmd::Carve {
             source,
@@ -882,7 +1292,8 @@ fn undelete(
         }
     }
     report.write_json(&out.join("diskwitness-report.json"))?;
-    println!("recovered {ok} file(s) to {}", out.display());
+    outcome(format!("recovered {ok} file(s) to {}", out.display()));
+    file_hash_note("recovery report", &out.join("diskwitness-report.json"))?;
     Ok(())
 }
 

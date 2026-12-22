@@ -714,6 +714,7 @@ dependencies = [
  "clap",
  "rx-carve",
  "rx-evidence",
+ "rx-forensic",
  "rx-fs",
  "rx-media",
  "rx-partition",
@@ -1845,6 +1846,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2600,6 +2611,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rx-forensic"
+version = "0.4.0"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "hex",
+ "md-5",
+ "rx-fs",
+ "rx-media",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "rx-fs"
 version = "0.4.0"
 dependencies = [
@@ -2616,8 +2645,11 @@ name = "rx-media"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "flate2",
+ "md-5",
  "serde",
  "serde_json",
+ "sha1",
  "tempfile",
  "thiserror 1.0.69",
 ]
@@ -2868,6 +2900,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4eceb519ec34d8290aaf6e46f435102f2bfa63f22b05a144fb16ab266d3b198"
 dependencies = [
  "stable_deref_trait",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
 ]
 
 [[package]]
