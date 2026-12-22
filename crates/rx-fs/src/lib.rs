@@ -1,5 +1,5 @@
 //! Filesystem engines: deleted-file recovery for NTFS, FAT12/16/32, exFAT,
-//! ReFS, ext2/3/4, XFS, Btrfs, HFS+ and APFS ([`undelete`]), the Recycle Bin parser and boot-sector identification.
+//! ReFS, ext2/3/4, XFS, Btrfs, HFS+, APFS and discs ([`undelete`]), the Recycle Bin parser and boot-sector identification.
 
 pub mod apfs;
 pub mod bootsector;
@@ -9,6 +9,7 @@ pub mod ext4;
 pub mod fat;
 pub mod hfsplus;
 pub mod ntfs;
+pub mod optical;
 pub mod packed;
 pub mod raidscan;
 pub mod recyclebin;

@@ -97,19 +97,33 @@ fn looks_like_volume(b: &[u8]) -> bool {
         && ((b[510] == 0x55 && b[511] == 0xAA)
             || b[32..36] == *b"NXSB"
             || le16(b, 1024 + 56) == 0xEF53
-            || matches!(&b[1024..1028], b"H+\0\x04" | b"HX\0\x05"))
+            || matches!(&b[1024..1028], b"H+\0\x04" | b"HX\0\x05")
+            || b.starts_with(b"XFSB")
+            || &b[3..8] == b"ReFS\0")
+}
+
+/// Btrfs leaves the start of the volume alone; its header comes after 64 KiB.
+const BTRFS_AT: usize = 64 << 10;
+
+fn btrfs_header(b: &[u8]) -> bool {
+    // Copies elsewhere record their own place.
+    b.len() >= 72 && &b[64..72] == b"_BHRfS_M" && le64(b, 48) == BTRFS_AT as u64
 }
 
 /// Is there a real volume starting at `off`? Checks its structures.
 fn probe(src: &dyn BlockSource, off: u64) -> Option<Volume> {
     let b = read(src, off, 4096)?;
-    if !looks_like_volume(&b) {
+    let v = btrfs(src, off);
+    if v.is_none() && !looks_like_volume(&b) {
         return None;
     }
-    let v = microsoft(src, off, &b)
+    let v = v
+        .or_else(|| microsoft(src, off, &b))
         .or_else(|| ext(src, off, &b))
         .or_else(|| hfsplus(src, off, &b))
-        .or_else(|| apfs(src, off, &b))?;
+        .or_else(|| apfs(src, off, &b))
+        .or_else(|| xfs(src, off, &b))
+        .or_else(|| refs(src, off, &b))?;
     (v.len >= 64 * SECTOR && v.len.is_multiple_of(SECTOR) && v.end() <= src.size()).then_some(v)
 }
 
@@ -234,6 +248,65 @@ fn apfs(src: &dyn BlockSource, off: u64, b: &[u8]) -> Option<Volume> {
     Some(v)
 }
 
+fn btrfs(src: &dyn BlockSource, off: u64) -> Option<Volume> {
+    let at = off.checked_add(BTRFS_AT as u64)?;
+    if !btrfs_header(&read(src, at, 512)?) {
+        return None;
+    }
+    let s = read(src, at, 4096)?;
+    // Type 0 is the usual checksum; the others are rare and not checked.
+    if le16(&s, 196) == 0 && le32(&s, 0) != rx_media::vdisk::crc32c(&s[32..], 0..0) {
+        return None;
+    }
+    // The size of this disk's share, for volumes spread over several disks.
+    let mut v = volume(off, le64(&s, 209), "Btrfs", 0x83, LINUX);
+    v.label = text(&s[299..555]);
+    v.uuid = s[267..283].to_vec();
+    Some(v)
+}
+
+fn xfs(src: &dyn BlockSource, off: u64, b: &[u8]) -> Option<Volume> {
+    let bs = be32(b, 4);
+    let sector = u16::from_be_bytes([b[102], b[103]]);
+    if !b.starts_with(b"XFSB")
+        || !(512..=65536).contains(&bs)
+        || !bs.is_power_of_two()
+        || !(512..=32768).contains(&sector)
+        || !sector.is_power_of_two()
+    {
+        return None;
+    }
+    // Every group starts with a copy; the next sector says which group it is.
+    let g = read(src, off + sector as u64, 512)?;
+    if !g.starts_with(b"XAGF") || be32(&g, 8) != 0 {
+        return None;
+    }
+    let blocks = u64::from_be_bytes(b[8..16].try_into().unwrap());
+    let mut v = volume(off, blocks.checked_mul(bs as u64)?, "XFS", 0x83, LINUX);
+    v.label = text(&b[108..120]);
+    v.uuid = b[32..48].to_vec();
+    Some(v)
+}
+
+fn refs(src: &dyn BlockSource, off: u64, b: &[u8]) -> Option<Volume> {
+    if &b[3..8] != b"ReFS\0" || &b[16..20] != b"FSRS" {
+        return None;
+    }
+    let (sector, per) = (le32(b, 32), le32(b, 36));
+    if !matches!(sector, 512 | 4096) || !matches!(sector as u64 * per as u64, 4096 | 65536) {
+        return None;
+    }
+    // The first real structure is always in cluster 30.
+    let at = off + 30 * sector as u64 * per as u64;
+    if !read(src, at, 512)?.starts_with(b"SUPB") {
+        return None;
+    }
+    let len = le64(b, 24).checked_mul(sector as u64)?;
+    let mut v = volume(off, len, "ReFS", 0x07, BASIC);
+    v.sector = sector;
+    Some(v)
+}
+
 // ------------------------------------------------------------ what is in use
 
 /// Space the current table already uses.
@@ -305,8 +378,11 @@ fn classify(v: &mut Volume, used: &[Used]) {
         };
     } else {
         v.status = Status::Lost;
-        v.restorable = v.sector as u64 == SECTOR;
-        if !v.restorable {
+        v.restorable = v.sector as u64 == SECTOR && v.fs != "ReFS";
+        if v.fs == "ReFS" {
+            v.note =
+                "Putting ReFS volumes back is not supported yet. Recover its files instead.".into();
+        } else if !v.restorable {
             v.note = "This drive uses 4096-byte sectors, which restoring does not support yet. Recover its files instead.".into();
         }
     }
@@ -333,13 +409,12 @@ pub fn find(src: &dyn BlockSource, mut progress: impl FnMut(u64)) -> Vec<Volume>
         }
     };
     let mut scan = |base: u64, found: &mut Vec<Volume>, follow: &mut Vec<u64>| {
-        let chunk = read(src, base, (TRACK + 2048) as usize);
+        let chunk = read(src, base, BTRFS_AT + 512);
         for at in [0, TRACK] {
             // An unreadable or short chunk is checked piece by piece.
-            if chunk
-                .as_ref()
-                .is_none_or(|c| looks_like_volume(&c[at as usize..]))
-            {
+            if chunk.as_ref().is_none_or(|c| {
+                looks_like_volume(&c[at as usize..]) || (at == 0 && btrfs_header(&c[BTRFS_AT..]))
+            }) {
                 check(base + at, found, follow);
             }
         }

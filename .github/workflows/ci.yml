@@ -81,7 +81,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y jq ntfs-3g dosfstools exfatprogs hfsprogs
+      - run: sudo apt-get update && sudo apt-get install -y jq ntfs-3g dosfstools exfatprogs hfsprogs xfsprogs btrfs-progs
       - run: cargo build -p diskwitness
       - run: tests/lost-roundtrip.sh
 
@@ -111,6 +111,17 @@ jobs:
       - run: git clone -q --depth 1 --branch v2.8.9 https://gitlab.com/cryptsetup/cryptsetup.git ../cryptsetup
       - run: cargo build -p diskwitness
       - run: tests/bitlocker-roundtrip.sh ../cryptsetup/tests/bitlk-images.tar.xz
+
+  discs:
+    name: discs round-trip (ISO 9660, Joliet, Rock Ridge, sessions, UDF)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y genisoimage xorriso udftools "linux-modules-extra-$(uname -r)"
+      - run: cargo build -p diskwitness
+      - run: tests/disc-roundtrip.sh
 
   luks:
     name: LUKS and LVM round-trip (Linux encryption, logical volumes)
@@ -186,7 +197,7 @@ jobs:
 
   refs:
     # Only Windows can make these.
-    name: undelete round-trip (ReFS, ${{ matrix.os }})
+    name: undelete round-trip (ReFS and UDF, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -199,6 +210,9 @@ jobs:
       - run: cargo build -p diskwitness
       - shell: pwsh
         run: tests/refs-roundtrip.ps1
+      - shell: pwsh
+        if: always()
+        run: tests/udf-roundtrip.ps1
 
   capacity:
     name: fake flash-drive test (wrapping, lost and failing writes)

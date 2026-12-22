@@ -84,6 +84,11 @@ fn entries(b: &[u8], head: usize) -> impl Iterator<Item = usize> + '_ {
         .map(move |o| head + u16_(b, o))
 }
 
+/// Size of the file a row describes.
+fn size_of_row(value: &[u8]) -> u64 {
+    value.get(0x58..0x60).map_or(0, |b| u64_(b, 0))
+}
+
 /// Files whose rows are still in a page although nothing points to them any
 /// more. Removing or moving a row leaves its bytes until they are needed.
 fn leftovers(b: &[u8], head: usize) -> Vec<Row<'_>> {
@@ -487,7 +492,12 @@ pub fn scan(
         .map(|(d, n, f)| (*d, n.as_str(), f.created))
         .collect();
     let same: HashSet<_> = live.iter().map(|l| l.2.same()).collect();
-    let live_since: HashSet<u64> = live.iter().map(|l| l.2.created).collect();
+    // Creation times are too coarse to tell files apart: many written in one
+    // go share one. Together with the size they are good enough.
+    let live_since: HashSet<(u64, u64)> = live
+        .iter()
+        .flat_map(|l| [(l.2.created, l.2.size), (l.2.created, 0)])
+        .collect();
 
     // ---- what older pages say
     let whole = src.size() <= SEARCH_ALL;
@@ -554,7 +564,9 @@ pub fn scan(
                     if let Some(Item::File(name)) = item(r.key, r.value) {
                         let created = u64_(r.value, 0x28);
                         // It may be an early record of a file renamed since.
-                        if !live_since.contains(&created) {
+                        if !live_since.contains(&(created, size_of_row(r.value)))
+                            && !known.contains(&(dir, name.as_str(), created))
+                        {
                             let e = loose.entry((dir, name, created)).or_default();
                             if e.1.is_empty() || e.0 < clock {
                                 *e = (clock, r.value.to_vec());
@@ -565,9 +577,9 @@ pub fn scan(
             }
         }
     }
-    let proper: HashSet<u64> = old.keys().map(|k| k.2).collect();
-    loose.retain(|k, _| !proper.contains(&k.2));
-    let extra: HashSet<u64> = loose.keys().map(|k| k.2).collect();
+    let proper: HashSet<(u64, u64)> = old.iter().map(|(k, v)| (k.2, size_of_row(&v.1))).collect();
+    loose.retain(|k, v| !old.contains_key(k) && !proper.contains(&(k.2, size_of_row(&v.1))));
+    let extra: HashSet<(u64, String, u64)> = loose.keys().cloned().collect();
     old.extend(loose);
 
     // ---- listing
@@ -582,6 +594,7 @@ pub fn scan(
     gone.sort_by(|a, b| a.0.cmp(&b.0));
     for ((dir, name, created), (_, v)) in gone {
         let f = vol.file(&v);
+        let extra = extra.contains(&(dir, name.clone(), created));
         if same.contains(&f.same()) {
             continue;
         }
@@ -608,7 +621,7 @@ pub fn scan(
             e.intact_percent = crate::undelete::percent(all - lost.min(all), all);
             e.chance = Chance::from_percent(e.intact_percent);
         }
-        if extra.contains(&created) && e.note.is_none() {
+        if extra && e.note.is_none() {
             e.note = Some("from a leftover record; check that the file opens".into());
         }
         out.push(e);

@@ -145,6 +145,7 @@ enum Volume {
     Xfs,
     Btrfs,
     Refs,
+    Optical,
 }
 
 impl Volume {
@@ -164,7 +165,9 @@ impl Volume {
             Some(Volume::Ext)
         } else {
             // Last: spare Btrfs headers outlive a new format.
-            crate::btrfs::detect(vol).then_some(Volume::Btrfs)
+            crate::btrfs::detect(vol)
+                .then_some(Volume::Btrfs)
+                .or_else(|| crate::optical::detect(vol).then_some(Volume::Optical))
         }
     }
 
@@ -177,6 +180,7 @@ impl Volume {
             Volume::Xfs => "XFS".into(),
             Volume::Btrfs => "Btrfs".into(),
             Volume::Refs => "ReFS".into(),
+            Volume::Optical => "ISO/UDF".into(),
         }
     }
 }
@@ -199,6 +203,7 @@ fn scan_volume(
         Volume::Xfs => crate::xfs::scan(vol, opts, progress),
         Volume::Btrfs => crate::btrfs::scan(vol, opts, progress),
         Volume::Refs => crate::refs::scan(vol, opts, progress),
+        Volume::Optical => crate::optical::scan(vol, opts, progress),
     }
 }
 
@@ -213,6 +218,16 @@ pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) ->
     } else if let Ok(t) = rx_partition::volumes(src) {
         for p in t.partitions {
             targets.push((p.offset(), p.len()));
+        }
+    }
+    // Discs that a computer can start from have a partition table as well,
+    // which describes parts of the disc.
+    if !targets.is_empty() {
+        let disc = src
+            .read_vec(32768, 6)
+            .is_ok_and(|b| b.len() == 6 && &b[1..] == b"CD001");
+        if disc && Volume::detect(src).is_some_and(|v| matches!(v, Volume::Optical)) {
+            targets = vec![(0, src.size())];
         }
     }
     if targets.is_empty() && Volume::detect(src).is_some() {
