@@ -25,8 +25,12 @@ foreach ($rev in '1.02', '2.01', '2.50') {
   Invoke-DiskPart "select vdisk file=$v", 'detach vdisk'
   $before = (Get-FileHash $v).Hash
   & $bin undelete $v --out "$work\out" 2>"$work\err.txt" | Select-Object -Last 6
-  $bad = @($gone.Keys | Where-Object { -not (Test-Path -LiteralPath "$work\out\$_") -or (Get-FileHash -LiteralPath "$work\out\$_").Hash -ne $gone[$_] })
-  Test-That "${n}: all $($gone.Count) deleted files recovered intact" ($bad.Count -eq 0); $bad
+  # Windows wipes most deleted names from the disc, so the contents decide.
+  $got = @(Get-ChildItem "$work\out" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash })
+  $bad = @($gone.Keys | Where-Object { $gone[$_] -notin $got })
+  Test-That "${n}: contents of all $($gone.Count) deleted files recovered intact" ($bad.Count -eq 0 -and $gone.Count -eq 3); $bad
+  $extra = @($stay.Values | Where-Object { $_ -in $got })
+  Test-That "${n}: live files not listed as deleted" ($extra.Count -eq 0)
   & $bin undelete $v --all --out "$work\all" 2>"$work\err.txt" | Out-Null
   $bad = @($stay.Keys | Where-Object { -not (Test-Path -LiteralPath "$work\all\$_") -or (Get-FileHash -LiteralPath "$work\all\$_").Hash -ne $stay[$_] })
   Test-That "${n}: all $($stay.Count) live files read back" ($bad.Count -eq 0 -and $stay.Count -ge 60); $bad | Select-Object -First 5

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Small volumes with a few live and deleted files, and small files and images.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "seeds.sh failed at line $LINENO: $BASH_COMMAND"' ERR
 mkdir -p "$1"; O=$(realpath "$1"); mkdir -p "$O"/{volumes,filesystems,containers,files} mnt src/Docs/deep
 head -c 3000 /dev/urandom > src/Docs/deep/a.bin; echo hello > src/hello.txt; head -c 20000 /dev/urandom > "src/Docs/A longer file name.jpg"
 fill() { sudo cp -r src/. mnt/; for i in $(seq 1 25); do echo "text $i" | sudo tee "mnt/Docs/gone $i.txt" >/dev/null; done; sync; sudo sh -c 'rm mnt/Docs/gone*1*.txt mnt/hello.txt'; sudo umount mnt; }
-vol() { truncate -s "$2" "$O/volumes/$1.img"; "${@:3}" "$O/volumes/$1.img" >/dev/null 2>&1; }
+vol() { truncate -s "$2" "$O/volumes/$1.img"; if ! "${@:3}" "$O/volumes/$1.img" >log 2>&1; then echo "SKIP $1:"; cat log; rm "$O/volumes/$1.img"; fi; }
 vol ntfs 4M mkntfs -F -Q; sudo mount -t ntfs-3g -o loop "$O/volumes/ntfs.img" mnt && fill
 vol fat16 5M mkfs.vfat -F 16; sudo mount -o loop "$O/volumes/fat16.img" mnt && fill
 vol fat12 1M mkfs.vfat -F 12; sudo mount -o loop "$O/volumes/fat12.img" mnt && fill
@@ -24,4 +25,5 @@ truncate -s 2200K luks; printf pass | cryptsetup luksFormat -q --type luks1 --pb
 (cd src && zip -qr "$O/files/z.zip" .); cp "$O"/containers/[a-f] "$O/files/"
 printf '%%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\nxref\n0 1\ntrailer<<>>\nstartxref\n9\n%%%%EOF\n' > "$O/files/p.pdf"
 printf 'BEGIN:VCARD\r\nFN:A\r\nEND:VCARD\r\n' > "$O/files/c.vcf"
-rm -rf src mnt small.raw ev.E01 luks; ls -la "$O"/*
+rm -rf src mnt small.raw ev.E01 luks log; ls -la "$O"/*
+[ "$(ls "$O/volumes" | wc -l)" -ge 8 ] || { echo "too few volumes to start from"; exit 1; }
