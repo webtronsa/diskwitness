@@ -95,6 +95,14 @@ impl FileSource {
         Ok(s)
     }
 
+    /// Open with exactly these volumes decrypted.
+    pub fn open_with(path: impl AsRef<Path>, mut overlays: Vec<overlay::Overlay>) -> Result<Self> {
+        let mut s = Self::open_raw(path)?;
+        overlays.sort_by_key(|o| o.start);
+        s.overlays = overlays;
+        Ok(s)
+    }
+
     /// Open without decrypting anything: the bytes really on the disk. The
     /// repair engine must use this, because that is what it writes back to.
     pub fn open_raw(path: impl AsRef<Path>) -> Result<Self> {

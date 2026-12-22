@@ -33,10 +33,7 @@ pub fn scan(
     // Discs with both hold the same files twice; UDF has the better names.
     if let Some(u) = Udf::open(src) {
         let label = u.label.clone();
-        let e = u.scan(opts, progress);
-        if !e.is_empty() {
-            return Ok((label, e));
-        }
+        return Ok((label, u.scan(opts, progress)));
     }
     iso(src, opts, progress)
 }
@@ -435,6 +432,32 @@ struct Node {
     complete: bool,
 }
 
+/// Partition and block of a record.
+type Ref = (u16, u32);
+
+/// The names in a folder's list: flags, name and where each leads.
+fn names(b: &[u8]) -> Vec<(u8, String, Ref)> {
+    let mut out = Vec::new();
+    let mut p = 0;
+    while p + 38 <= b.len() {
+        let d = &b[p..];
+        // Step over damage to the next record.
+        p += 4;
+        if !tagged(d, 257) {
+            continue;
+        }
+        let (flags, len, skip) = (d[18], d[19] as usize, 38 + le16(d, 36) as usize);
+        let Some(name) = d.get(skip..skip + len) else {
+            continue;
+        };
+        p += (skip + len).next_multiple_of(4) - 4;
+        if flags & 8 == 0 && len > 0 {
+            out.push((flags, udf_text(name), (le16(d, 28), le32(d, 24))));
+        }
+    }
+    out
+}
+
 impl<'a> Udf<'a> {
     fn open(src: &'a dyn BlockSource) -> Option<Self> {
         for block in [2048u64, 512, 4096] {
@@ -803,6 +826,8 @@ impl<'a> Udf<'a> {
     fn scan(&self, opts: &Options, progress: Progress) -> Vec<Entry> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
+        let mut folders = HashMap::new();
+        let mut live = HashSet::new();
         let mut todo = vec![(self.root.1, self.root.0, String::new(), false)];
         while let Some((part, pos, folder, gone)) = todo.pop() {
             if opts.cancelled() || seen.len() > FOLDERS || !seen.insert((part, pos)) {
@@ -820,28 +845,16 @@ impl<'a> Udf<'a> {
             else {
                 continue;
             };
-            let mut p = 0;
-            while p + 38 <= b.len() {
-                let d = &b[p..];
-                if !tagged(d, 257) {
-                    // Look for the next record after a damaged one.
-                    p += 4;
-                    continue;
-                }
-                let (flags, name, skip) = (d[18], d[19] as usize, 38 + le16(d, 36) as usize);
-                let Some(name) = d.get(skip..skip + name) else {
-                    break;
-                };
-                p += (skip + name.len()).next_multiple_of(4);
-                if flags & 8 != 0 || name.is_empty() {
-                    continue;
-                }
+            folders.insert((part, pos), folder.clone());
+            for (flags, name, (part, pos)) in names(&b) {
                 let gone = gone || flags & 4 != 0;
-                let path = join(&folder, &udf_text(name));
-                let (pos, part) = (le32(d, 24), le16(d, 28));
+                let path = join(&folder, &name);
                 let Some(n) = self.entry_at(part, pos) else {
                     continue;
                 };
+                if !gone {
+                    live.insert((part, pos));
+                }
                 if n.folder {
                     todo.push((part, pos, path, gone));
                     continue;
@@ -849,25 +862,118 @@ impl<'a> Udf<'a> {
                 if !n.file || (gone && n.size == 0) || !(gone || opts.include_live) {
                     continue;
                 }
-                let mut e = entry("UDF", path, n.size, Vec::new());
-                e.modified = n.time;
-                e.deleted = gone;
-                if gone {
-                    match self.untouched(&n) {
-                        Some(p) => (e.intact_percent, e.chance) = (p, Chance::from_percent(p)),
-                        None => (e.intact_percent, e.chance) = (0, Chance::Unknown),
-                    }
-                }
-                if !n.complete {
-                    (e.intact_percent, e.chance) = (0, Chance::Unknown);
-                    e.note = Some("the list of its blocks is damaged".into());
-                }
-                e.resident = n.inline;
-                e.extents = n.runs;
-                out.push(e);
+                live.insert((part, pos));
+                out.push(self.listed(path, n, gone));
             }
         }
+        self.leftovers(&folders, &live, opts, progress, &mut out);
         out
+    }
+
+    fn listed(&self, path: String, n: Node, gone: bool) -> Entry {
+        let mut e = entry("UDF", path, n.size, Vec::new());
+        e.modified = n.time;
+        e.deleted = gone;
+        if gone {
+            match self.untouched(&n) {
+                Some(p) => (e.intact_percent, e.chance) = (p, Chance::from_percent(p)),
+                None => (e.intact_percent, e.chance) = (0, Chance::Unknown),
+            }
+        }
+        if !n.complete {
+            (e.intact_percent, e.chance) = (0, Chance::Unknown);
+            e.note = Some("the list of its blocks is damaged".into());
+        }
+        e.resident = n.inline;
+        e.extents = n.runs;
+        e
+    }
+
+    /// Windows takes a deleted file out of its folder's list, but its record
+    /// and often the old list stay until the space is needed.
+    fn leftovers(
+        &self,
+        folders: &HashMap<Ref, String>,
+        live: &HashSet<Ref>,
+        opts: &Options,
+        progress: Progress,
+        out: &mut Vec<Entry>,
+    ) {
+        let mut files = Vec::new();
+        // Child: its folder, if known, and its name.
+        let mut called: HashMap<Ref, (Option<Ref>, String)> = HashMap::new();
+        for (part, p) in self.parts.iter().enumerate() {
+            let part = part as u16;
+            let len = match &p.map {
+                Map::Virtual(_) => continue,
+                Map::Metadata(runs) => runs.iter().map(|r| r.1).sum(),
+                _ => p.len,
+            };
+            let mut pos = 0u64;
+            while pos < len && !opts.cancelled() {
+                progress("udf old records", pos, len);
+                let Some((at, run)) = self.place(part, pos as u32) else {
+                    pos += 1;
+                    continue;
+                };
+                let count = run.min((4 << 20) / self.block).min(len - pos).max(1);
+                let b = self
+                    .src
+                    .read_vec(at, (count * self.block) as usize)
+                    .unwrap_or_default();
+                for (i, b) in b.chunks_exact(self.block as usize).enumerate() {
+                    let here = (part, pos as u32 + i as u32);
+                    let record = (tagged(b, 261) || tagged(b, 266)) && le32(b, 12) == here.1;
+                    if !record && !b.as_chunks::<4>().0.iter().any(|w| w[..2] == [1, 1]) {
+                        continue;
+                    }
+                    let mut from = None;
+                    if record && b[27] == 5 && !live.contains(&here) {
+                        files.push(here);
+                    }
+                    if record && b[27] == 4 {
+                        from = Some(here);
+                        // Lists too long for the record itself.
+                        let list = self.entry_at(here.0, here.1).filter(|n| n.inline.is_none());
+                        for (_, name, to) in list
+                            .and_then(|n| self.contents(&n))
+                            .map_or(vec![], |b| names(&b))
+                        {
+                            called.insert(to, (from, name));
+                        }
+                    }
+                    for (_, name, to) in names(b) {
+                        let e = called.entry(to).or_insert((from, name.clone()));
+                        if e.0.is_none() && from.is_some() {
+                            *e = (from, name);
+                        }
+                    }
+                }
+                pos += count;
+            }
+        }
+        for r in files {
+            let Some(n) = self.entry_at(r.0, r.1).filter(|n| n.size > 0) else {
+                continue;
+            };
+            let (mut path, mut up) = match called.get(&r) {
+                Some((up, name)) => (join("", name), *up),
+                None => (format!("/file {}-{}", r.0, r.1), None),
+            };
+            for _ in 0..64 {
+                if let Some(f) = up.and_then(|u| folders.get(&u)) {
+                    path = format!("{f}{path}");
+                    break;
+                }
+                let Some((next, name)) = up.and_then(|u| called.get(&u)) else {
+                    path = format!("/$Orphan{path}");
+                    break;
+                };
+                path = join("", name) + &path;
+                up = *next;
+            }
+            out.push(self.listed(path, n, true));
+        }
     }
 }
 

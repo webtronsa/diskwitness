@@ -1375,6 +1375,28 @@ async fn bitlocker_unlock(
     .await
 }
 
+/// Shadow copies on a drive or in an image, read without Windows.
+#[tauri::command]
+async fn snapshots_in(path: String) -> CmdResult<Vec<rx_fs::vss::Snapshot>> {
+    blocking(move || rx_fs::vss::list(Path::new(&path)).map_err(err)).await
+}
+
+/// Show the drive as it was in a shadow copy; no number: as it is now.
+#[tauri::command]
+async fn snapshot_show(path: String, number: Option<usize>) -> CmdResult<()> {
+    blocking(move || {
+        let path = Path::new(&path);
+        match number {
+            Some(n) => rx_fs::vss::show(path, n).map(|_| ()).map_err(err),
+            None => {
+                rx_fs::vss::hide(path);
+                Ok(())
+            }
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 fn bitlocker_lock(path: String) -> usize {
     rx_media::overlay::detach(Path::new(&path))
@@ -2138,6 +2160,8 @@ fn main() {
             bitlocker_find,
             bitlocker_unlock,
             bitlocker_lock,
+            snapshots_in,
+            snapshot_show,
             repair_check,
             repair_apply,
             capacity_test,

@@ -199,7 +199,7 @@ jobs:
 
   refs:
     # Only Windows can make these.
-    name: undelete round-trip (ReFS and UDF, ${{ matrix.os }})
+    name: undelete round-trip (ReFS, UDF, shadow copies, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -215,6 +215,9 @@ jobs:
       - shell: pwsh
         if: always()
         run: tests/udf-roundtrip.ps1
+      - shell: pwsh
+        if: always()
+        run: tests/vss-roundtrip.ps1
 
   capacity:
     name: fake flash-drive test (wrapping, lost and failing writes)

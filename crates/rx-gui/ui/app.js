@@ -760,7 +760,24 @@ function ransomShadows(root) {
   const dest = folderField("Copy to", "Folder on another drive");
   root.innerHTML = `
     <div class="card card-pad"><div class="row"><div class="grow"><div class="card-title">${ico("history")} Volume Shadow Copies</div><p class="card-sub" style="margin:0">Windows snapshots taken before the attack. Ransomware tries to delete them but often fails. A surviving snapshot restores files completely.</p></div><button class="btn primary" data-list>${ico("refresh")} Find snapshots</button></div></div>
-    <div data-out class="mt"></div>`;
+    <div data-out class="mt"></div>
+    <div class="card card-pad mt"><div class="card-title">Snapshots on another drive or in an image</div><p class="card-sub">For a drive taken from another computer, or an image of one. Choose a snapshot and DiskWitness shows that drive as it was on that day.</p><div data-src></div><div data-snaps class="mt"></div></div>`;
+  const snaps = $("[data-snaps]", root);
+  const look = async (src) => {
+    let l;
+    snaps.innerHTML = `<div class="row small muted"><div class="spinner"></div> Looking for snapshots…</div>`;
+    try { l = await call("snapshots_in", { path: src.path }); } catch { snaps.innerHTML = ""; return; }
+    if (!l.length) { snaps.innerHTML = `<div class="callout warn">${ico("history")}<div>No snapshots on this drive. If it is locked, <a href="#" data-unlock>unlock it</a> first.</div></div>`; $("[data-unlock]", snaps).onclick = (e) => { e.preventDefault(); go("bitlocker"); }; return; }
+    const shown = l.find((s) => s.shown);
+    snaps.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Made on</th><th>Size of the drive</th><th></th></tr></thead><tbody>${l.map((s) => `<tr><td class="primary-cell">${esc(new Date(s.created * 1000).toLocaleString())}</td><td>${bytes(s.size)}</td><td style="text-align:right">${s.shown ? `<span class="pill">Showing now</span>` : `<button class="btn" data-show="${s.number}">Show the drive as it was</button>`}</td></tr>`).join("")}</tbody></table></div>
+      ${shown ? `<div class="callout good mt">${ico("check")}<div><b>Every page now reads this drive as it was on ${esc(new Date(shown.created * 1000).toLocaleString())}.</b> <a href="#" data-files>Get files back</a> with "Also list files that are not deleted" on, or <a href="#" data-now>go back to how it is now</a>.</div></div>` : ""}`;
+    snaps.querySelectorAll("[data-show]").forEach((b) => (b.onclick = async () => { b.disabled = true; try { await call("snapshot_show", { path: src.path, number: +b.dataset.show }); } catch { b.disabled = false; return; } look(src); }));
+    if (shown) {
+      $("[data-files]", snaps).onclick = (e) => { e.preventDefault(); S.selected = src; go("undelete"); };
+      $("[data-now]", snaps).onclick = async (e) => { e.preventDefault(); await call("snapshot_show", { path: src.path, number: null }); look(src); };
+    }
+  };
+  drivePicker($("[data-src]", root), { kinds: ["disk", "image"], onPick: look });
   $("[data-list]", root).onclick = async () => {
     const out = $("[data-out]", root);
     out.innerHTML = `<div class="card card-pad row"><div class="spinner"></div> Looking for snapshots…</div>`;
@@ -1548,7 +1565,8 @@ async function mockInvoke(cmd) {
     raid_save: null,
     bitlocker_find: [ { kind: "BitLocker", offset: 122683392, length: 499900000256, label: "OFFICE-PC C: 2026/03/02", method: "XTS-AES-128", protectors: ["tpm", "recovery_key"], recovery_ids: ["1A2B3C4D-0000-4000-8000-1234567890AB"], error: null } ],
     bitlocker_unlock: [ { offset: 122683392, error: null } ],
-    bitlocker_lock: 1,
+    bitlocker_lock: 1, snapshot_show: null,
+    snapshots_in: [ { number: 1, volume: 1048576, id: "1", created: 1790000000, size: 499900000256, shown: false }, { number: 2, volume: 1048576, id: "2", created: 1791000000, size: 499900000256, shown: true } ],
     surface_scan: { size: 5e11, done: 5e11, bad: [[2.1e11, 1048576], [2.2e11, 4096]], slow: [[2.3e11, 5242880]], average_ms: 7.4, worst_ms: 2210, cells: Array.from({ length: 600 }, (_, i) => (i === 252 || i === 264 ? 3 : i === 276 ? 2 : 1)) },
     capacity_test: { verdict: "fake", claimed: 2e12, real: 32e9, wraps: true, tested: 512, failed: 470, restored: true, journal: "D:\\Journals\\diskwitness-repair-1-capacity.json" },
     repair_check: [

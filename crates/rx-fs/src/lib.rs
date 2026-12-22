@@ -15,6 +15,7 @@ pub mod raidscan;
 pub mod recyclebin;
 pub mod refs;
 pub mod undelete;
+pub mod vss;
 pub mod xfs;
 
 /// Convert a Windows FILETIME (100 ns since 1601) to Unix seconds.

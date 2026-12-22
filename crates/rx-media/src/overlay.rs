@@ -16,6 +16,12 @@ pub type ReadBelow<'a> = &'a dyn Fn(u64, &mut [u8]) -> Result<()>;
 pub trait Decrypt: Send + Sync {
     /// Fill `buf` with decrypted data from `offset` inside the volume.
     fn read(&self, offset: u64, buf: &mut [u8], below: ReadBelow) -> Result<()>;
+
+    /// For a view of a shadow copy: its number, and the unlocked volume it is
+    /// a copy of, if that one is encrypted.
+    fn snapshot_of(&self) -> Option<(usize, Option<Arc<dyn Decrypt>>)> {
+        None
+    }
 }
 
 #[derive(Clone)]

@@ -21,6 +21,9 @@ struct Cli {
     /// passphrase or recovery key; `-` asks for it, so it never appears in the command or the case log
     #[arg(long, global = true, value_name = "FILE")]
     unlock: Option<PathBuf>,
+    /// Read the drive as it was in this Windows shadow copy; `snapshots` lists them
+    #[arg(long, global = true, value_name = "NUMBER")]
+    snapshot: Option<usize>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -194,6 +197,8 @@ enum Cmd {
     /// Show BitLocker and LUKS (Linux) volumes and what unlocks them. Add --unlock to check a key
     #[command(alias = "luks")]
     Bitlocker { source: PathBuf },
+    /// List the Windows shadow copies on a drive or image. Works on any computer
+    Snapshots { source: PathBuf },
     /// Rebuild RAID arrays from their disks or disk images. Read-only.
     #[command(subcommand)]
     Raid(RaidCmd),
@@ -411,12 +416,22 @@ fn guard_output(source: &Path, out: &Path) -> Result<()> {
 }
 
 /// The password or key given with `--unlock`.
+static SNAPSHOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 static SECRET: std::sync::OnceLock<rx_crypt::Secret> = std::sync::OnceLock::new();
 
 /// Open a source for recovery. BitLocker volumes on it are unlocked first when
 /// a key was given, or when their protection is suspended.
 fn open(path: &Path) -> Result<FileSource> {
     unlock(path)?;
+    if let Some(&n) = SNAPSHOT.get() {
+        if !rx_fs::vss::list(path)?.iter().any(|s| s.shown) {
+            let s = rx_fs::vss::show(path, n)?;
+            eprintln!(
+                "showing shadow copy {n}, made {}",
+                rx_forensic::utc(s.created)
+            );
+        }
+    }
     Ok(FileSource::open(path)?)
 }
 
@@ -451,6 +466,9 @@ fn read_secret(from: &Path) -> Result<rx_crypt::Secret> {
 fn run(cli: Cli) -> Result<()> {
     if let Some(f) = &cli.unlock {
         let _ = SECRET.set(read_secret(f)?);
+    }
+    if let Some(n) = cli.snapshot {
+        let _ = SNAPSHOT.set(n);
     }
     let Some(dir) = &cli.case else {
         return run_cmd(cli.cmd);
@@ -881,6 +899,24 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Case(c) => case_cmd(c)?,
         Cmd::Raid(c) => raid_cmd(c)?,
+        Cmd::Snapshots { source } => {
+            unlock(&source)?;
+            let all = rx_fs::vss::list(&source)?;
+            for s in &all {
+                println!(
+                    "{:>3}  {}  volume at byte {}  {}  {}",
+                    s.number,
+                    rx_forensic::utc(s.created),
+                    s.volume,
+                    human(s.size),
+                    s.id
+                );
+            }
+            println!("{} shadow copies", all.len());
+            if !all.is_empty() {
+                println!("To get files back as they were: diskwitness --snapshot <number> undelete {} --all --out <folder on another drive>", source.display());
+            }
+        }
         Cmd::Bitlocker { source } => {
             let found = rx_crypt::find(&source)?;
             if found.is_empty() {
@@ -1563,7 +1599,7 @@ fn ransom(rc: RansomCmd) -> Result<()> {
             match copy {
                 None => {
                     if list.is_empty() {
-                        println!("No shadow copies found. (Ransomware usually deletes them; Phase 2 will search disk images for VSS remnants.)");
+                        println!("No shadow copies found. (Ransomware usually deletes them. For another drive or an image: diskwitness snapshots <drive or image>)");
                     }
                     for s in &list {
                         println!(

@@ -5,8 +5,8 @@
 //!
 //! Listing uses `vssadmin list shadows` (needs an elevated prompt). Files are
 //! copied out through the snapshot's device path, which is read-only by
-//! nature. Phase 2 adds parsing VSS stores straight from a disk image, so
-//! snapshots can be recovered even from a non-booting machine.
+//! nature. For drives of other computers and for images, `rx_fs::vss` reads the
+//! copies without Windows.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
