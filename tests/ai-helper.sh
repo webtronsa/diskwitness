@@ -48,6 +48,9 @@ has "failing drive: copy it first" '^next: image' "$W/a"
 has "deleted files: right tool" '^next: undelete' "$W/a"
 grep -qiE 'chkdsk|format (it|the (stick|drive))' "$W/a" && bad "harmful advice" || ok "no harmful advice"
 
+if [ -x /usr/bin/time ]; then
+  /usr/bin/time -f 'memory used at most: %M KB' "$BIN" ai ask "What is a partition?" 2>&1 >/dev/null | grep memory || true
+fi
 (cd "$D" && sha256sum --quiet -c "$W/before") && ok "documents unchanged" || bad "documents changed"
 grep -qiE 'Thabo|Naidoo|geyser' "$W/ai/engine.log" && bad "document text in the engine log" || ok "no document text in the engine log"
 sleep 1

@@ -52,6 +52,7 @@ const ICONS = {
   layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
   history: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7.5V12l3 2"/>',
+  spark: '<path d="M12 3.5 13.9 10l6.6 2-6.6 2L12 20.5 10.1 14l-6.6-2 6.6-2z"/><path d="M19 3v4M17 5h4"/>',
   bolt: '<path d="M13 2.5 4.5 13.5H12l-1 8 8.5-11H12z"/>',
 };
 const ico = (n, cls = "ico") => `<span class="${cls}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[n] || ""}</svg></span>`;
@@ -65,7 +66,7 @@ function toast(msg, kind = "error") {
   setTimeout(() => { t.style.opacity = "0"; t.style.transition = "opacity .3s"; setTimeout(() => t.remove(), 300); }, kind === "error" ? 7000 : 4000);
 }
 async function call(cmd, args) {
-  try { return await invoke(cmd, args); }
+  try { const r = await invoke(cmd, args); aiNote(cmd, r); return r; }
   catch (e) { toast(typeof e === "string" ? e : e?.message || String(e)); throw e; }
 }
 async function pickFolder(title) { return dialog.open({ directory: true, title }); }
@@ -179,6 +180,7 @@ const PAGES = {};
 const NAV = [
   { group: "Recover" },
   { id: "home", label: "Home", icon: "home" },
+  { id: "ai", label: "AI helper", icon: "spark" },
   { id: "undelete", label: "Deleted files", icon: "files" },
   { id: "carve", label: "Deep scan (carving)", icon: "radar" },
   { id: "ransom", label: "Ransomware", icon: "shield" },
@@ -249,6 +251,7 @@ PAGES.home = {
       ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
       ["raid", "layers", "blue", "Broken RAID or NAS", "Rebuild an array from its disks or their images, even with a disk missing, then recover from it."],
       ["bitlocker", "lock", "amber", "Locked by BitLocker", "Open a damaged BitLocker drive with your own password, recovery key or key file."],
+      ["ai", "spark", "violet", "Not sure what to do?", "Ask the AI helper. It runs on this computer, explains results and finds recovered documents by what they say."],
       ["evidence", "key", "slate", "Investigate a drive", "Search every sector, build a timeline, compare hash lists, check E01 images and keep a case log."],
       ["drives", "layers", "slate", "Inspect a drive", "Partition map, filesystem details and a sector-level hex view."],
     ];
@@ -1247,6 +1250,148 @@ async function evCase(root, refresh) {
   };
 }
 
+// ============================================================ AI HELPER
+// The last results, shortened, so the helper can explain them. They stay in
+// this app and the engine it starts on this computer.
+const AI_SOURCES = {
+  fs_scan: "Deleted files scan", disk_health: "Drive health check", ransom_scan: "Ransomware scan", find_partitions: "Lost partitions scan",
+  repair_check: "Repair check", raid_find: "RAID search", bitlocker_find: "BitLocker search", disk_info: "Drive details", recycle_scan: "Recycle Bin scan",
+};
+function aiSlim(v, depth = 0) {
+  if (Array.isArray(v)) return v.length > 8 ? { total: v.length, first: v.slice(0, 6).map((x) => aiSlim(x, depth + 1)) } : v.map((x) => aiSlim(x, depth + 1));
+  if (v && typeof v === "object") return depth > 5 ? "…" : Object.fromEntries(Object.entries(v).filter(([k, x]) => x != null && x !== "" && !/^(hash|sha256|md5|serial|extents|id)$/.test(k)).map(([k, x]) => [k, aiSlim(x, depth + 1)]));
+  return typeof v === "string" ? v.slice(0, 200) : v;
+}
+function aiNote(cmd, r) {
+  if (!AI_SOURCES[cmd] || !r) return;
+  const facts = { page: AI_SOURCES[cmd], result: aiSlim(r) };
+  if (cmd === "fs_scan") {
+    const c = {};
+    r.entries.filter((e) => e.deleted && !e.is_dir).forEach((e) => (c[e.chance] = (c[e.chance] || 0) + 1));
+    facts.deleted_files_by_chance_of_recovery = c;
+  }
+  S.aiFacts = { name: AI_SOURCES[cmd], text: JSON.stringify(facts).slice(0, 9000) };
+}
+
+PAGES.ai = {
+  title: "AI helper",
+  sub: "Explains results in plain language, suggests what to do next, and finds recovered documents by what they say. It runs on this computer and never changes a drive.",
+  async render(root, opts) {
+    const st = await call("ai_status").catch(() => null);
+    if (!st) return;
+    if (!st.supported) {
+      root.innerHTML = `<div class="callout warn">${ico("alert")}<div><b>Not available on this computer.</b> The AI helper needs Windows, Linux or a Mac with an Apple chip. Everything else in DiskWitness works without it.</div></div>`;
+      return;
+    }
+    if (!st.ready) return aiSetup(root, st);
+    root.innerHTML = `<div class="segmented" data-tabs><button data-t="ask">Ask</button><button data-t="docs">Sort and find documents</button></div><div data-tab class="mt"></div>`;
+    const show = (id) => {
+      if (S.busy) return toast("Stop the running job first.", "info");
+      $$("[data-t]", root).forEach((b) => b.classList.toggle("on", b.dataset.t === id));
+      const el = document.createElement("div");
+      $("[data-tab]", root).replaceChildren(el);
+      (id === "docs" ? aiDocs : aiAsk)(el);
+    };
+    $$("[data-t]", root).forEach((b) => (b.onclick = () => show(b.dataset.t)));
+    show(opts.tab || "ask");
+  },
+};
+
+/** Runs an AI command with a progress card in `run`; null if it failed or was stopped. */
+async function aiRun(run, title, cmd, args) {
+  run.innerHTML = "";
+  const pc = progressCard({ title, determinate: false, labels: [] });
+  run.appendChild(pc.el);
+  progressSink = (p) => { if (p.task === "ai") pc.set(null, p.total ? `${p.message} · ${cmd === "ai_setup" ? `${bytes(p.pos)} of ${bytes(p.total)}` : `${num(p.pos)} of ${num(p.total)}`}` : `${p.message}…`); };
+  try { return { value: await invoke(cmd, args) }; }
+  catch (e) { const m = String(e?.message || e); toast(m === "stopped" ? "Stopped." : m, m === "stopped" ? "info" : "error"); return null; }
+  finally { progressSink = null; pc.el.remove(); }
+}
+
+function aiSetup(root, st) {
+  const dir = folderField("Where to keep it", "Choose a folder", st.folder);
+  root.innerHTML = `
+    <div class="card card-pad"><div class="card-title">Set up the AI helper</div>
+      <p class="card-sub">This is optional: a one-time download of ${bytes(st.missing)}. It needs about 6 GB of free memory while in use. After that it works without the internet, and nothing about your drives or files is ever sent anywhere.</p>
+      <div class="callout warn">${ico("alert")}<div><b>Do not save it on a drive you want files back from.</b> The download could overwrite them. If you lost files on this computer's own drive, choose a folder on a different drive, or skip this.</div></div>
+      <div class="mt">${dir.html}</div>
+      <div class="row mt"><div class="muted small grow">Uses llama.cpp (MIT licence) and Google's Gemma 4 E2B (Apache 2.0). Downloaded from GitHub and Hugging Face, and checked before use.</div><button class="btn primary lg" data-get>${ico("check")} Download</button></div></div>
+    <div data-run class="mt"></div>`;
+  const getDir = dir.bind(root);
+  $("[data-get]", root).onclick = async (e) => {
+    if (!getDir()) return toast("Choose a folder first.", "info");
+    e.target.closest("button").disabled = true;
+    const r = await runTask(() => aiRun($("[data-run]", root), "Setting up the AI helper", "ai_setup", { folder: getDir() }));
+    if (r) toast("The AI helper is ready.", "ok");
+    if (current === "ai") go("ai");
+  };
+}
+
+function aiAsk(root) {
+  const f = S.aiFacts;
+  const ideas = f ? ["What does this mean?", "What should I do next?", "What are my chances?"] : ["I deleted files by accident. What now?", "My drive asks to be formatted. What now?", "My files were encrypted by ransomware. What now?"];
+  root.innerHTML = `
+    <div class="card card-pad">
+      <div class="callout info">${ico("info")}<div>${f ? `The helper can see your last result: <b>${esc(f.name)}</b>.` : "Nothing has been scanned yet. Run a scan first and the helper can explain the result, or just describe what happened."}</div></div>
+      <div class="field mt"><label class="label" for="ai-q">Your question</label><textarea class="input" id="ai-q" rows="3" style="height:auto;padding-top:10px;resize:vertical" maxlength="1500"></textarea></div>
+      <div class="row" style="flex-wrap:wrap;gap:8px">${ideas.map((t) => `<button class="btn sm" data-idea>${esc(t)}</button>`).join("")}<div class="grow"></div><button class="btn primary" data-ask>${ico("spark")} Ask</button></div></div>
+    <div data-run class="mt"></div>`;
+  const q = $("#ai-q", root), run = $("[data-run]", root);
+  const ask = () => runTask(async () => {
+    const question = q.value.trim();
+    if (!question) return toast("Type a question first.", "info");
+    $("[data-ask]", root).disabled = true;
+    const r = await aiRun(run, "The AI helper is thinking", "ai_ask", { facts: f?.text || "Nothing has been scanned yet.", question });
+    $("[data-ask]", root).disabled = false;
+    if (!r) return;
+    const steps = r.value.next_steps.map((s) => [NAV.find((n) => n.id === s.tool), s.why]).filter((s) => s[0]);
+    run.innerHTML = `<div class="card card-pad"><div class="card-title">Answer</div><p style="white-space:pre-wrap;line-height:1.6">${esc(r.value.answer)}</p>
+      ${steps.length ? `<div class="card-title mt">Next</div>${steps.map(([n, why]) => `<div class="row mt"><button class="btn" data-goto="${n.id}">${ico(n.icon)} ${esc(n.label)}</button><span class="muted small grow">${esc(why)}</span></div>`).join("")}` : ""}
+      <p class="muted small mt">Written by AI, so it can be wrong. The scan results themselves are not made by AI.</p></div>`;
+    $$("[data-goto]", run).forEach((b) => (b.onclick = () => go(b.dataset.goto)));
+  });
+  $("[data-ask]", root).onclick = ask;
+  $$("[data-idea]", root).forEach((b) => (b.onclick = () => { q.value = b.textContent; ask(); }));
+}
+
+function aiDocs(root) {
+  const dir = folderField("Folder with recovered files", "The folder you recovered files to");
+  root.innerHTML = `
+    <div class="card card-pad"><p class="card-sub">Reads the start of each document and says what it is, which helps when a deep scan brought files back without their names. Reads text, web pages, email, Word, Excel, PowerPoint and OpenDocument files; PDFs, scans and photos are not read yet. Files are not moved or changed. Expect several seconds for each document.</p>
+      ${dir.html}<div class="row mt"><div class="grow"></div><button class="btn primary" data-sort>${ico("spark")} Sort documents</button></div></div>
+    <div data-run class="mt"></div><div data-out></div>`;
+  const getDir = dir.bind(root), run = $("[data-run]", root), out = $("[data-out]", root);
+  let r = S.aiDocs || null;
+  const table = (idx) => evTable(`${num(idx.length)} file(s)`, ["What it is", "File", "About (by AI)"], idx.slice(0, 2000).map((i) => { const f = r.files[i]; return [`<span class="pill">${esc(f.kind)}</span>`, esc(f.path), f.summary ? esc(f.summary) : '<span class="muted">Not read</span>']; }), idx.length).replace(" Save as CSV to get them all.", "");
+  const draw = () => {
+    if (!r) return;
+    const all = r.files.map((_, i) => i).sort((a, b) => !r.files[a].summary - !r.files[b].summary || r.files[a].kind.localeCompare(r.files[b].kind));
+    out.innerHTML = `${r.cancelled ? `<div class="callout warn">${ico("alert")}<div>Stopped early; not every file was looked at.</div></div>` : ""}
+      ${r.failed ? `<div class="callout warn mt">${ico("alert")}<div>${num(r.failed)} document(s) could not be described.</div></div>` : ""}
+      <div class="row mt"><input class="input grow" data-w aria-label="What are you looking for?" placeholder="What are you looking for? e.g. the plumber's invoice"><button class="btn primary" data-find>${ico("radar")} Find</button><button class="btn" data-all>Show all</button></div>
+      <div data-list>${table(all)}</div>`;
+    const find = () => runTask(async () => {
+      const wanted = $("[data-w]", out).value.trim();
+      if (!wanted) return;
+      const h = await aiRun(run, "Looking for documents that fit", "ai_find", { files: r.files, wanted });
+      if (h) $("[data-list]", out).innerHTML = table(h.value);
+    });
+    $("[data-find]", out).onclick = find;
+    $("[data-w]", out).onkeydown = (e) => { if (e.key === "Enter") find(); };
+    $("[data-all]", out).onclick = () => { $("[data-list]", out).innerHTML = table(all); };
+  };
+  $("[data-sort]", root).onclick = () => runTask(async () => {
+    if (!getDir()) return toast("Choose the folder first.", "info");
+    out.innerHTML = "";
+    $("[data-sort]", root).disabled = true;
+    const x = await aiRun(run, "Reading documents", "ai_sort", { folder: getDir() });
+    $("[data-sort]", root).disabled = false;
+    if (x) { r = S.aiDocs = x.value; }
+    draw();
+  });
+  draw();
+}
+
 // ------------------------------------------------------------ boot
 (async function boot() {
   hydrateIcons();
@@ -1286,6 +1431,10 @@ async function mockInvoke(cmd) {
     evidence_search: { truncated: false, unreadable: [], hits: [
       { offset: 73400320, word: "account-7731", encoding: "text", context: "….transfer to ACCOUNT-7731 tonight….", file: "/office/letter.txt", deleted: true },
       { offset: 98112004, word: "account-7731", encoding: "utf-16", context: "ref account-7731 paid", file: null, deleted: false } ] },
+    ai_status: { supported: true, ready: !/ai-setup/.test(location.hash), folder: "C:\\Users\\Ann\\AppData\\Local\\DiskWitness\\ai", missing: 3377266127 },
+    ai_ask: { answer: "Your drive is starting to fail. It has already replaced 1,840 damaged areas and has more it cannot read.\n\nStop using it now. Make a full copy first, then recover your files from the copy.", next_steps: [{ tool: "image", why: "Copy the drive once, before it gets worse." }, { tool: "undelete", why: "Then look for your files in the copy." }] },
+    ai_sort: { cancelled: false, failed: 0, files: [ { path: "D:\\Recovered\\file0001.docx", kind: "invoice or receipt", summary: "Invoice 7731 from Thabo Plumbing to Ann Smith for R4,250, due 30 June 2026." }, { path: "D:\\Recovered\\file0002.txt", kind: "medical", summary: "Blood test results for Ann Smith, sent to Dr Naidoo." }, { path: "D:\\Recovered\\img01.jpg", kind: "photo or picture", summary: "" } ] },
+    ai_find: [0],
     evidence_activity: { total: 3, failed: [], cancelled: false, counts: [["web", 1], ["download", 0], ["usb", 1], ["program", 0], ["file", 0], ["photo", 1], ["system", 0]], rows: [
       { kind: "web", time: 1782000000, user: "Ann", what: "https://example.org/page", detail: "Example page", source: "/Users/Ann/AppData/Local/Google/Chrome/User Data/Default/History", deleted: false },
       { kind: "usb", time: 1781990000, user: "", what: "SanDisk Ultra USB Device", detail: "last connected, serial 4C530001", source: "/Windows/System32/config/SYSTEM", deleted: false },

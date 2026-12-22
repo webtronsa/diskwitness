@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -1739,6 +1739,109 @@ async fn evidence_hashes(
     .await
 }
 
+// ------------------------------------------------------------------ AI helper
+
+/// The engine, started at the first question and kept until the app closes.
+#[derive(Default)]
+struct AiState(Arc<std::sync::Mutex<Option<rx_ai::Helper>>>);
+
+#[derive(Serialize)]
+struct AiStatus {
+    supported: bool,
+    ready: bool,
+    folder: String,
+    missing: u64,
+}
+
+#[tauri::command]
+fn ai_status() -> CmdResult<AiStatus> {
+    let dir = rx_ai::setup::folder().map_err(err)?;
+    Ok(AiStatus {
+        supported: rx_ai::setup::engine().is_some(),
+        ready: rx_ai::setup::ready(&dir),
+        missing: rx_ai::setup::missing(&dir),
+        folder: dir.display().to_string(),
+    })
+}
+
+#[tauri::command]
+async fn ai_setup(app: AppHandle, c: State<'_, Cancel>, folder: String) -> CmdResult<()> {
+    let flag = c.fresh();
+    blocking(move || {
+        rx_ai::setup::install(Path::new(&folder), reporter(app, flag, "ai")).map_err(err)
+    })
+    .await
+}
+
+/// Run a job with the engine, starting it first if needed.
+async fn with_ai<T: Send + 'static>(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    ai: State<'_, AiState>,
+    job: impl FnOnce(&rx_ai::Helper, &AtomicBool, &mut dyn FnMut(&str, u64, u64)) -> anyhow::Result<T>
+        + Send
+        + 'static,
+) -> CmdResult<T> {
+    let (flag, ai) = (c.fresh(), ai.0.clone());
+    blocking(move || {
+        let mut rep = reporter(app, flag.clone(), "ai");
+        let mut slot = ai.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_mut().is_none_or(|h| !h.running()) {
+            rep("Starting the AI helper", 0, 0);
+            let dir = rx_ai::setup::folder().map_err(err)?;
+            *slot = Some(rx_ai::Helper::start(&dir, &flag).map_err(err)?);
+        }
+        let helper = slot.as_ref().ok_or("the AI helper did not start")?;
+        job(helper, &flag, &mut |s, d, t| {
+            rep(s, d, t);
+        })
+        .map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn ai_ask(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    ai: State<'_, AiState>,
+    facts: String,
+    question: String,
+) -> CmdResult<rx_ai::Advice> {
+    with_ai(app, c, ai, move |h, stop, rep| {
+        rep("Thinking", 0, 0);
+        h.explain(&facts, &question, stop)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn ai_sort(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    ai: State<'_, AiState>,
+    folder: String,
+) -> CmdResult<rx_ai::SortedFolder> {
+    with_ai(app, c, ai, move |h, stop, rep| {
+        h.sort(Path::new(&folder), stop, rep)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn ai_find(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    ai: State<'_, AiState>,
+    files: Vec<rx_ai::Sorted>,
+    wanted: String,
+) -> CmdResult<Vec<usize>> {
+    with_ai(app, c, ai, move |h, stop, rep| {
+        h.find(&files, &wanted, stop, |d, t| rep("Searching", d, t))
+    })
+    .await
+}
+
 #[derive(Serialize)]
 struct ActivityView {
     total: usize,
@@ -1810,6 +1913,7 @@ fn main() {
         .manage(Cancel::default())
         .manage(FsState::default())
         .manage(CaseState::default())
+        .manage(AiState::default())
         .invoke_handler(tauri::generate_handler![
             system_info,
             list_sources,
@@ -1855,7 +1959,18 @@ fn main() {
             evidence_timeline,
             evidence_hashes,
             evidence_activity,
+            ai_status,
+            ai_setup,
+            ai_ask,
+            ai_sort,
+            ai_find,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running DiskWitness");
+        .build(tauri::generate_context!())
+        .expect("error while starting DiskWitness")
+        .run(|app, event| {
+            // The AI engine is a program of its own; do not leave it behind.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<AiState>().0.lock().unwrap().take();
+            }
+        });
 }

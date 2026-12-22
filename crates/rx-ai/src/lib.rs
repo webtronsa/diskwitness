@@ -87,6 +87,11 @@ impl Helper {
         }
     }
 
+    /// Still there? It may have been closed or have run out of memory.
+    pub fn running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     fn http(
         &self,
         method: &str,
