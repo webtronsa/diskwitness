@@ -64,6 +64,9 @@ pub struct FileSource {
     /// Raw devices only accept sector-aligned reads (Windows in particular).
     raw: bool,
     inner: Inner,
+    /// The last part of the drive that could not be read, start and end.
+    #[cfg(target_os = "linux")]
+    trouble: Mutex<(u64, u64)>,
     /// Unlocked encrypted volumes, shown decrypted in place.
     overlays: Vec<overlay::Overlay>,
 }
@@ -128,6 +131,8 @@ impl FileSource {
             size,
             raw,
             inner,
+            #[cfg(target_os = "linux")]
+            trouble: Mutex::new((0, 0)),
             overlays: Vec::new(),
         })
     }
@@ -210,9 +215,8 @@ impl FileSource {
         let aligned =
             offset.is_multiple_of(RAW_ALIGN) && (buf.len() as u64).is_multiple_of(RAW_ALIGN);
         if !self.raw || aligned {
-            return f
-                .seek(SeekFrom::Start(offset))
-                .and_then(|_| f.read_exact(buf))
+            return self
+                .read_file(&mut f, offset, buf)
                 .map_err(|e| MediaError::Io { offset, source: e });
         }
         // Bounce through an aligned buffer.
@@ -222,13 +226,59 @@ impl FileSource {
             .saturating_mul(RAW_ALIGN)
             .min(self.size);
         let mut tmp = vec![0u8; (end - start) as usize];
-        f.seek(SeekFrom::Start(start))
-            .and_then(|_| f.read_exact(&mut tmp))
+        self.read_file(&mut f, start, &mut tmp)
             .map_err(|e| MediaError::Io { offset, source: e })?;
         let o = (offset - start) as usize;
         buf.copy_from_slice(&tmp[o..o + buf.len()]);
         Ok(())
     }
+
+    fn read_file(&self, f: &mut File, at: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        let mut usual = |buf: &mut [u8]| {
+            f.seek(SeekFrom::Start(at))?;
+            f.read_exact(buf)
+        };
+        // Linux reads drives through a cache in pieces of up to 1 MiB or more,
+        // and gives up on the whole piece for one bad sector. Near a bad spot,
+        // ask the drive itself, so that everything around it is still read.
+        #[cfg(target_os = "linux")]
+        if self.raw {
+            const SMALL: usize = 64 << 10;
+            let end = at + buf.len() as u64;
+            let mut t = self.trouble.lock().expect("media lock poisoned");
+            if buf.len() <= SMALL && at < t.1 && end > t.0 {
+                return read_direct(&self.path, at, buf);
+            }
+            return usual(buf).or_else(|e| {
+                // The piece that failed may be larger than what was asked for.
+                const PIECE: u64 = 4 << 20;
+                *t = (at - at % PIECE, end.next_multiple_of(PIECE));
+                if buf.len() <= SMALL {
+                    read_direct(&self.path, at, buf)
+                } else {
+                    Err(e)
+                }
+            });
+        }
+        usual(buf)
+    }
+}
+
+/// Read from a drive without the system's cache.
+#[cfg(target_os = "linux")]
+fn read_direct(path: &Path, at: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECT)
+        .open(path)?;
+    // The memory must be aligned as well.
+    let mut b = vec![0u8; buf.len() + RAW_ALIGN as usize];
+    let skip = b.as_ptr().align_offset(RAW_ALIGN as usize);
+    let b = &mut b[skip..skip + buf.len()];
+    f.read_exact_at(b, at)?;
+    buf.copy_from_slice(b);
+    Ok(())
 }
 
 /// An in-memory source, used by tests and by decoded/decrypted layers.

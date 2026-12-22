@@ -28,6 +28,9 @@ serde_json = "1"
 sha2 = "0.10"
 sha1 = "0.10"
 aes = "0.8"
+base64 = "0.21"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 md-5 = "0.10"
 flate2 = "1"
 ruzstd = "0.8"
@@ -59,4 +62,10 @@ codegen-units = 1
 [profile.dev.package.sha2]
 opt-level = 3
 [profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
 opt-level = 3

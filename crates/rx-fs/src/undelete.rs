@@ -210,7 +210,7 @@ pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) ->
     let head = src.read_vec(0, 512).ok();
     if head.as_deref().and_then(identify).is_some() {
         targets.push((0, src.size()));
-    } else if let Ok(t) = rx_partition::read_table(src) {
+    } else if let Ok(t) = rx_partition::volumes(src) {
         for p in t.partitions {
             targets.push((p.offset(), p.len()));
         }

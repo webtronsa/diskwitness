@@ -55,6 +55,8 @@ pub enum Protector {
     TpmPin,
     RecoveryKey,
     Password,
+    /// LUKS: a passphrase or a key file; the volume does not say which.
+    Passphrase,
     Other,
 }
 
@@ -78,6 +80,7 @@ impl Protector {
             Protector::TpmPin => "TPM chip and PIN",
             Protector::RecoveryKey => "recovery key",
             Protector::Password => "password",
+            Protector::Passphrase => "passphrase or key file",
             Protector::Other => "other",
         }
     }

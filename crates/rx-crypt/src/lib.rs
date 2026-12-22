@@ -3,19 +3,22 @@
 
 pub mod bitlocker;
 mod cipher;
+pub mod luks;
 
 pub use bitlocker::{Protector, Secret};
 
 use anyhow::Result;
-use rx_media::overlay::{attach, Overlay};
+use rx_media::overlay::{attach, Decrypt, Overlay};
 use rx_media::{BlockSource, FileSource, SliceSource};
 use serde::Serialize;
 use std::path::Path;
 use std::sync::Arc;
 
-/// A BitLocker volume found on a disk or image.
+/// An encrypted volume found on a disk or image.
 #[derive(Debug, Clone, Serialize)]
 pub struct Locked {
+    /// BitLocker or LUKS.
+    pub kind: &'static str,
     pub offset: u64,
     pub length: u64,
     pub label: String,
@@ -27,11 +30,14 @@ pub struct Locked {
 }
 
 fn areas(src: &FileSource) -> Vec<(u64, u64)> {
-    let is = |o: u64| src.read_vec(o, 512).is_ok_and(|h| bitlocker::detect(&h));
+    let is = |o: u64| {
+        src.read_vec(o, 512)
+            .is_ok_and(|h| bitlocker::detect(&h) || luks::detect(&h))
+    };
     if is(0) {
         return vec![(0, src.size())];
     }
-    rx_partition::read_table(src)
+    rx_partition::volumes(src)
         .map(|t| t.partitions)
         .unwrap_or_default()
         .iter()
@@ -51,7 +57,9 @@ pub fn find(path: &Path) -> Result<Vec<Locked>> {
                 start: offset,
                 len: length,
             };
+            let linux = vol.read_vec(0, 512).is_ok_and(|h| luks::detect(&h));
             let mut l = Locked {
+                kind: if linux { "LUKS" } else { "BitLocker" },
                 offset,
                 length,
                 label: String::new(),
@@ -60,6 +68,17 @@ pub fn find(path: &Path) -> Result<Vec<Locked>> {
                 recovery_ids: vec![],
                 error: None,
             };
+            if linux {
+                match luks::Volume::open(&vol) {
+                    Ok(v) => {
+                        l.method = v.method();
+                        l.label = if v.label.is_empty() { v.uuid } else { v.label };
+                        l.protectors = vec![Protector::Passphrase];
+                    }
+                    Err(e) => l.error = Some(format!("{e:#}")),
+                }
+                return l;
+            }
             match bitlocker::Volume::open(&vol) {
                 Ok(v) => {
                     l.label = v.label;
@@ -86,18 +105,13 @@ pub fn unlock(path: &Path, secret: Option<&Secret>) -> Result<Vec<(u64, Result<(
                 start,
                 len,
             };
-            let r = bitlocker::Volume::open(&vol)
-                .and_then(|v| v.unlock(secret))
-                .map(|u| {
-                    attach(
-                        path,
-                        Overlay {
-                            start,
-                            len,
-                            volume: Arc::new(u),
-                        },
-                    )
-                });
+            let open = || -> Result<Arc<dyn Decrypt>> {
+                if vol.read_vec(0, 512).is_ok_and(|h| luks::detect(&h)) {
+                    return Ok(Arc::new(luks::Volume::open(&vol)?.unlock(&vol, secret)?));
+                }
+                Ok(Arc::new(bitlocker::Volume::open(&vol)?.unlock(secret)?))
+            };
+            let r = open().map(|volume| attach(path, Overlay { start, len, volume }));
             (start, r)
         })
         .collect())

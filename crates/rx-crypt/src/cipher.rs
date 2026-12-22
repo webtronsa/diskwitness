@@ -1,4 +1,4 @@
-//! The block-cipher modes BitLocker uses, on top of the `aes` crate:
+//! The block-cipher modes BitLocker and LUKS use, on top of the `aes` crate:
 //! XTS, CBC with an encrypted-offset IV, the Elephant diffuser, and CCM for
 //! the wrapped keys.
 
@@ -64,15 +64,7 @@ impl SectorCipher {
     pub fn decrypt(&self, offset: u64, s: &mut [u8]) {
         match self {
             SectorCipher::Xts { data, tweak } => {
-                let mut t = wide(offset / s.len() as u64);
-                tweak.encrypt(&mut t);
-                for b in s.as_chunks_mut::<16>().0 {
-                    xor(b, &t);
-                    data.decrypt(b);
-                    xor(b, &t);
-                    let n = u128::from_le_bytes(t);
-                    t = ((n << 1) ^ if n >> 127 != 0 { 0x87 } else { 0 }).to_le_bytes();
-                }
+                xts(data, tweak, offset / s.len() as u64, s);
             }
             SectorCipher::Cbc { data } => cbc(data, offset, s),
             SectorCipher::Diffuser { data, sector } => {
@@ -92,6 +84,24 @@ impl SectorCipher {
 fn cbc(k: &Aes, offset: u64, s: &mut [u8]) {
     let mut prev = wide(offset);
     k.encrypt(&mut prev);
+    cbc_from(k, prev, s);
+}
+
+/// XTS for the sector with this number.
+pub fn xts(data: &Aes, tweak: &Aes, number: u64, s: &mut [u8]) {
+    let mut t = wide(number);
+    tweak.encrypt(&mut t);
+    for b in s.as_chunks_mut::<16>().0 {
+        xor(b, &t);
+        data.decrypt(b);
+        xor(b, &t);
+        let n = u128::from_le_bytes(t);
+        t = ((n << 1) ^ if n >> 127 != 0 { 0x87 } else { 0 }).to_le_bytes();
+    }
+}
+
+/// CBC with this starting value.
+pub fn cbc_from(k: &Aes, mut prev: [u8; 16], s: &mut [u8]) {
     for b in s.as_chunks_mut::<16>().0 {
         let c = *b;
         k.decrypt(b);

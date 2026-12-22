@@ -14,5 +14,8 @@ flate2.workspace = true
 md-5.workspace = true
 sha1.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true

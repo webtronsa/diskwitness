@@ -17,8 +17,8 @@ struct Cli {
     /// Case folder (from `case new`): record this command and its result in the case log
     #[arg(long, global = true, value_name = "FOLDER")]
     case: Option<PathBuf>,
-    /// Open BitLocker volumes with this .BEK key file, or a text file holding the password
-    /// or recovery key; `-` asks for it, so it never appears in the command or the case log
+    /// Open BitLocker and LUKS volumes with this key file, or a text file holding the password,
+    /// passphrase or recovery key; `-` asks for it, so it never appears in the command or the case log
     #[arg(long, global = true, value_name = "FILE")]
     unlock: Option<PathBuf>,
     #[command(subcommand)]
@@ -191,7 +191,8 @@ enum Cmd {
     /// Case records with a tamper-evident log
     #[command(subcommand)]
     Case(CaseCmd),
-    /// Show BitLocker volumes and what unlocks them. Add --unlock to check a key
+    /// Show BitLocker and LUKS (Linux) volumes and what unlocks them. Add --unlock to check a key
+    #[command(alias = "luks")]
     Bitlocker { source: PathBuf },
     /// Rebuild RAID arrays from their disks or disk images. Read-only.
     #[command(subcommand)]
@@ -422,9 +423,9 @@ fn unlock(path: &Path) -> Result<()> {
     let any = all.iter().any(|(_, r)| r.is_ok());
     for (at, r) in &all {
         match r {
-            Ok(()) => eprintln!("BitLocker volume at byte {at} unlocked for this command"),
-            Err(e) if secret.is_some() && !any => bail!("BitLocker volume at byte {at}: {e:#}"),
-            Err(e) => eprintln!("BitLocker volume at byte {at} stays locked: {e:#} (see --unlock)"),
+            Ok(()) => eprintln!("encrypted volume at byte {at} unlocked for this command"),
+            Err(e) if secret.is_some() && !any => bail!("encrypted volume at byte {at}: {e:#}"),
+            Err(e) => eprintln!("encrypted volume at byte {at} stays locked: {e:#} (see --unlock)"),
         }
     }
     Ok(())
@@ -435,7 +436,7 @@ fn read_secret(from: &Path) -> Result<rx_crypt::Secret> {
         let b = std::fs::read(from).with_context(|| format!("reading {}", from.display()))?;
         return Ok(rx_crypt::read_secret(b));
     }
-    eprint!("BitLocker password or recovery key (shown as you type): ");
+    eprint!("Password, passphrase or recovery key (shown as you type): ");
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     Ok(rx_crypt::read_secret(line.into_bytes()))
@@ -877,11 +878,12 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
         Cmd::Bitlocker { source } => {
             let found = rx_crypt::find(&source)?;
             if found.is_empty() {
-                println!("no BitLocker volumes found");
+                println!("no BitLocker or LUKS volumes found");
             }
             for v in &found {
                 println!(
-                    "BitLocker volume at byte {}  {}  {}  {}",
+                    "{} volume at byte {}  {}  {}  {}",
+                    v.kind,
                     v.offset,
                     human(v.length),
                     v.method,
@@ -1093,7 +1095,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
         Cmd::Info { source } => {
             let src = open(&source).with_context(|| format!("opening {}", source.display()))?;
             println!("{}: {}", src.describe(), human(src.size()));
-            let t = rx_partition::read_table(&src)?;
+            let t = rx_partition::volumes(&src)?;
             for w in &t.warnings {
                 println!("  warning: {w}");
             }

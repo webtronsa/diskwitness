@@ -352,7 +352,7 @@ struct DiskView {
 async fn disk_info(path: String) -> CmdResult<DiskView> {
     blocking(move || {
         let src = FileSource::open(&path).map_err(err)?;
-        let t = rx_partition::read_table(&src).map_err(err)?;
+        let t = rx_partition::volumes(&src).map_err(err)?;
         let partitions = t
             .partitions
             .into_iter()

@@ -112,6 +112,17 @@ jobs:
       - run: cargo build -p diskwitness
       - run: tests/bitlocker-roundtrip.sh ../cryptsetup/tests/bitlk-images.tar.xz
 
+  luks:
+    name: LUKS and LVM round-trip (Linux encryption, logical volumes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y cryptsetup-bin lvm2
+      - run: cargo build -p diskwitness
+      - run: tests/luks-roundtrip.sh
+
   forensics:
     # Evidence images made by libewf, an independent tool.
     name: forensic tools (E01, search, documents, surface scan, hash sets, case log)

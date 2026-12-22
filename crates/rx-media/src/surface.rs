@@ -43,8 +43,8 @@ impl Surface {
     fn mark(&mut self, at: u64, len: u64, state: u8) {
         let n = self.cells.len() as u128;
         let cell = |o: u64| ((o as u128 * n / self.size as u128) as usize).min(n as usize - 1);
-        for c in cell(at)..=cell(at + len - 1) {
-            self.cells[c] = self.cells[c].max(state);
+        for c in &mut self.cells[cell(at)..=cell(at + len - 1)] {
+            *c = state.max(*c);
         }
     }
 }

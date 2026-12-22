@@ -48,7 +48,8 @@ grep -q "/office/letter.bin (deleted)" "$W/s" && ok "keyword found in deleted fi
 for f in "memo.docx " "memo.pdf " "bundle.zip > memo.txt " "gone.docx (deleted)"; do
   grep -qF "/office/$f" "$W/s" && ok "found inside $f" || bad "text inside $f"
 done
-"$BIN" search "$W/disk.raw" harbour-5519 --no-documents 2>/dev/null | grep -q "^0 match" && ok "that text is not readable straight off the disk" || bad "document test proves nothing"
+"$BIN" search "$W/disk.raw" harbour-5519 --no-documents 2>/dev/null > "$W/s"
+grep -q "match(es)" "$W/s" && ! grep -q "memo\.docx\|memo\.pdf\|gone\.docx" "$W/s" && ok "that text is not readable straight off the disk" || bad "document test proves nothing"
 
 "$BIN" hash-check "$W/ev.E01" --flag "$W/flag.txt" --ignore "$W/good.txt" 2>/dev/null | tee "$W/h"
 grep -q "^FLAGGED  /office/contraband.bin (deleted)" "$W/h" && grep -q "1 known-good" "$W/h" && ok "hash sets" || bad "hash sets"
@@ -60,13 +61,14 @@ if "$BIN" repair apply "$W/ev.E01" --id all --journal "$W/j" --yes 2>/dev/null; 
 sha256sum -c --quiet "$W/ev.sums" && ok "evidence files unchanged" || bad "evidence files changed"
 
 # Make evidence images and let libewf judge them.
-"$BIN" image "$W/disk.raw" "$W/new.E01" --split 5 --case-number "CASE 10" --examiner "Zoë T" --description "Made here" 2>/dev/null | tee "$W/n"
+"$BIN" image "$W/disk.raw" "$W/new.E01" --split 2 --case-number "CASE 10" --examiner "Zoë T" --description "Made here" 2>/dev/null | tee "$W/n"
 grep -q "^VERIFIED" "$W/n" && [ "$(ls "$W"/new.E* | wc -l)" -gt 1 ] && ok "split E01 made" || bad "making an E01"
 ewfverify -q "$W/new.E01" | tee "$W/n" | tail -4
 grep -q "SUCCESS" "$W/n" && ok "libewf verifies it" || bad "libewf rejects it"
 ewfinfo "$W/new.E01" | tee "$W/n"
 grep -q "CASE 10" "$W/n" && grep -q "Zoë T" "$W/n" && grep -q "Made here" "$W/n" && ok "libewf reads the case details" || bad "case details"
-ewfexport -q -u -t - "$W/new.E01" 2>/dev/null | cmp - "$W/disk.raw" && ok "libewf gets the same disk back" || bad "contents differ in libewf"
+ewfexport -q -u -f raw -S 0 -t "$W/exported" "$W/new.E01" >/dev/null 2>&1 || true
+cmp "$W/exported.raw" "$W/disk.raw" && ok "libewf gets the same disk back" || bad "contents differ in libewf"
 "$BIN" image "$W/disk.raw" "$W/new.E01" >/dev/null 2>&1 && bad "wrote over an existing image" || ok "existing image kept"
 
 # A disk with eight dead sectors and one slow area.

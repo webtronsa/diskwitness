@@ -190,7 +190,7 @@ const NAV = [
   { id: "drives", label: "Drives & partitions", icon: "layers" },
   { id: "lost", label: "Lost partitions", icon: "radar" },
   { id: "raid", label: "RAID arrays", icon: "layers" },
-  { id: "bitlocker", label: "BitLocker drives", icon: "lock" },
+  { id: "bitlocker", label: "Locked drives", icon: "lock" },
   { id: "image", label: "Disk imaging", icon: "copy" },
   { id: "health", label: "Drive health", icon: "bolt" },
   { id: "repair", label: "Repair", icon: "check" },
@@ -251,7 +251,7 @@ PAGES.home = {
       ["image", "copy", "violet", "Failing drive", "Clone a dying disk once, skipping bad sectors, then recover from the copy."],
       ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
       ["raid", "layers", "blue", "Broken RAID or NAS", "Rebuild an array from its disks or their images, even with a disk missing, then recover from it."],
-      ["bitlocker", "lock", "amber", "Locked by BitLocker", "Open a damaged BitLocker drive with your own password, recovery key or key file."],
+      ["bitlocker", "lock", "amber", "Locked by BitLocker or LUKS", "Open a damaged locked drive with your own password, recovery key or key file."],
       ["ai", "spark", "violet", "Not sure what to do?", "Ask the AI helper. It runs on this computer, explains results and finds recovered documents by what they say."],
       ["evidence", "key", "slate", "Investigate a drive", "Search every sector, build a timeline, compare hash lists, check E01 images and keep a case log."],
       ["drives", "layers", "slate", "Inspect a drive", "Partition map, filesystem details and a sector-level hex view."],
@@ -1073,8 +1073,8 @@ PAGES.raid = {
 
 // ============================================================ BITLOCKER
 PAGES.bitlocker = {
-  title: "Open a BitLocker drive",
-  sub: "Unlocks a drive with your own password, recovery key or key file, so the other tools can read it. Nothing is written to the drive.",
+  title: "Open a locked drive",
+  sub: "Unlocks a BitLocker (Windows) or LUKS (Linux) drive with your own password, recovery key or key file, so the other tools can read it. Nothing is written to the drive.",
   render(root) {
     root.innerHTML = `<div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Choose the locked drive or image</div><p class="card-sub">Pick the whole disk, not a drive letter.</p><div data-src></div></div><div data-run class="mt"></div>`;
     const run = $("[data-run]", root);
@@ -1083,13 +1083,13 @@ PAGES.bitlocker = {
       run.innerHTML = "";
       let v;
       try { v = await call("bitlocker_find", { path: src.path }); } catch { return; }
-      if (!v.length) { run.innerHTML = `<div class="card"><div class="empty">${ico("lock")}<h3>No BitLocker volume here</h3><div>If you expected one, its header may be damaged.</div></div></div>`; return; }
-      const names = { suspended: "Protection is suspended, no key needed", tpm: "TPM chip (needs the original computer)", tpm_pin: "TPM chip and PIN (needs the original computer)", key_file: "Key file (.BEK)", recovery_key: "48-digit recovery key", password: "Password", other: "Another method" };
-      run.innerHTML = `${v.map((x) => `<div class="card card-pad mt"><div class="card-title">${esc(x.label || "BitLocker volume")}</div><p class="card-sub">${[bytes(x.length), x.method].filter(Boolean).map(esc).join(" · ")}</p>
+      if (!v.length) { run.innerHTML = `<div class="card"><div class="empty">${ico("lock")}<h3>No BitLocker or LUKS volume here</h3><div>If you expected one, its header may be damaged.</div></div></div>`; return; }
+      const names = { suspended: "Protection is suspended, no key needed", tpm: "TPM chip (needs the original computer)", tpm_pin: "TPM chip and PIN (needs the original computer)", key_file: "Key file (.BEK)", recovery_key: "48-digit recovery key", password: "Password", passphrase: "Passphrase or key file", other: "Another method" };
+      run.innerHTML = `${v.map((x) => `<div class="card card-pad mt"><div class="card-title">${esc(x.label || x.kind + " volume")}</div><p class="card-sub">${[bytes(x.length), x.method].filter(Boolean).map(esc).join(" · ")}</p>
           ${x.error ? `<div class="callout bad">${ico("alert")}<div>${esc(x.error)}</div></div>` : x.protectors.map((p) => `<span class="pill">${esc(names[p] || p)}</span> `).join("")}
           ${x.recovery_ids.map((id) => `<div class="small" style="margin-top:8px">Recovery key ID: <span class="mono" style="overflow-wrap:anywhere">${esc(id)}</span></div>`).join("")}</div>`).join("")}
-        <div class="card card-pad mt"><div class="card-title"><span class="step-num">2</span>Unlock</div><p class="card-sub">Your key stays in this computer's memory until you lock the drive or close DiskWitness. Recovery keys are often saved at account.microsoft.com/devices/recoverykey.</p>
-          <div class="field"><label class="label" for="bl-key">Password or recovery key</label><input class="input" id="bl-key" type="password" autocomplete="off" spellcheck="false"></div>
+        <div class="card card-pad mt"><div class="card-title"><span class="step-num">2</span>Unlock</div><p class="card-sub">Your key stays in this computer's memory until you lock the drive or close DiskWitness. Windows recovery keys are often saved at account.microsoft.com/devices/recoverykey.</p>
+          <div class="field"><label class="label" for="bl-key">Password, passphrase or recovery key</label><input class="input" id="bl-key" type="password" autocomplete="off" spellcheck="false"></div>
           <div class="row mt"><label class="row small muted" style="gap:6px"><input type="checkbox" data-see> Show</label><button class="btn" data-file>${ico("key")} Use a key file…</button><button class="btn" data-lock>Lock again</button><div class="grow"></div><button class="btn primary" data-go>${ico("lock")} Unlock</button></div><div data-res class="mt"></div></div>`;
       const key = $("#bl-key", run), res = $("[data-res]", run), btn = $("[data-go]", run);
       $("[data-see]", run).onchange = (e) => (key.type = e.target.checked ? "text" : "password");
@@ -1107,7 +1107,7 @@ PAGES.bitlocker = {
       });
       btn.onclick = () => unlock(null);
       key.onkeydown = (e) => { if (e.key === "Enter") unlock(null); };
-      $("[data-file]", run).onclick = async () => { const f = await pickFile("BitLocker key file", [{ name: "BitLocker key", extensions: ["BEK", "bek", "txt"] }]); if (f) unlock(f); };
+      $("[data-file]", run).onclick = async () => { const f = await pickFile("Key file", [{ name: "All files", extensions: ["*"] }]); if (f) unlock(f); };
       $("[data-lock]", run).onclick = async () => { const n = await call("bitlocker_lock", { path: src.path }); res.innerHTML = ""; toast(n ? "Locked. The key is forgotten." : "This drive was not unlocked.", n ? "ok" : "info"); };
     }
   },
@@ -1383,7 +1383,7 @@ async function evCase(root, refresh) {
 // this app and the engine it starts on this computer.
 const AI_SOURCES = {
   fs_scan: "Deleted files scan", disk_health: "Drive health check", ransom_scan: "Ransomware scan", find_partitions: "Lost partitions scan",
-  repair_check: "Repair check", raid_find: "RAID search", bitlocker_find: "BitLocker search", disk_info: "Drive details", recycle_scan: "Recycle Bin scan",
+  repair_check: "Repair check", raid_find: "RAID search", bitlocker_find: "Locked drive search", disk_info: "Drive details", recycle_scan: "Recycle Bin scan",
 };
 function aiSlim(v, depth = 0) {
   if (Array.isArray(v)) return v.length > 8 ? { total: v.length, first: v.slice(0, 6).map((x) => aiSlim(x, depth + 1)) } : v.map((x) => aiSlim(x, depth + 1));
@@ -1546,7 +1546,7 @@ async function mockInvoke(cmd) {
     partitions_restore: "D:\\Undo\\diskwitness-repair-1782000000-lost-partitions.json",
     raid_find: { stored: true, problems: [], options: [ { title: 'RAID 5 "nas:2"', level: "RAID 5", layout: "left-symmetric", size: 8001000000000, notes: ["disk 3 of 3 is missing"], config: { diskwitness_raid: 1, level: "5", chunk: 65536, layout: "left-symmetric", members: [ { path: "\\\\.\\PhysicalDrive1", offset: 0, size: 4000500000000 }, { path: "D:\\nas\\disk2.img", offset: 0, size: 4000500000000 }, null ] } } ] },
     raid_save: null,
-    bitlocker_find: [ { offset: 122683392, length: 499900000256, label: "OFFICE-PC C: 2026/03/02", method: "XTS-AES-128", protectors: ["tpm", "recovery_key"], recovery_ids: ["1A2B3C4D-0000-4000-8000-1234567890AB"], error: null } ],
+    bitlocker_find: [ { kind: "BitLocker", offset: 122683392, length: 499900000256, label: "OFFICE-PC C: 2026/03/02", method: "XTS-AES-128", protectors: ["tpm", "recovery_key"], recovery_ids: ["1A2B3C4D-0000-4000-8000-1234567890AB"], error: null } ],
     bitlocker_unlock: [ { offset: 122683392, error: null } ],
     bitlocker_lock: 1,
     surface_scan: { size: 5e11, done: 5e11, bad: [[2.1e11, 1048576], [2.2e11, 4096]], slow: [[2.3e11, 5242880]], average_ms: 7.4, worst_ms: 2210, cells: Array.from({ length: 600 }, (_, i) => (i === 252 || i === 264 ? 3 : i === 276 ? 2 : 1)) },
