@@ -96,6 +96,121 @@ impl HashSetList {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Row {
+    pub flagged: bool,
+    pub path: String,
+    pub deleted: bool,
+    #[serde(flatten)]
+    pub digests: Digests,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct Checked {
+    /// Flagged files first, then files on neither list.
+    pub rows: Vec<Row>,
+    pub flagged: usize,
+    pub known: usize,
+    /// Files that could not be read, so were not compared.
+    pub failed: Vec<String>,
+    pub cancelled: bool,
+}
+
+/// Hash every file in a folder, or every live and deleted file on a disk or
+/// image, and compare with the lists. `progress` gets (stage, done, total)
+/// and returns false to stop.
+pub fn check(
+    source: &Path,
+    flag: Option<&HashSetList>,
+    ignore: Option<&HashSetList>,
+    mut progress: impl FnMut(&str, u64, u64) -> bool,
+) -> Result<Checked> {
+    let mut out = Checked::default();
+    let add = |out: &mut Checked, path: String, deleted: bool, d: Digests| {
+        let flagged = flag.is_some_and(|f| f.contains(&d));
+        if !flagged && ignore.is_some_and(|i| i.contains(&d)) {
+            out.known += 1;
+            return;
+        }
+        out.flagged += flagged as usize;
+        out.rows.push(Row {
+            flagged,
+            path,
+            deleted,
+            digests: d,
+        });
+    };
+    if source.is_dir() {
+        for (n, e) in walkdir::WalkDir::new(source).into_iter().enumerate() {
+            if !progress("files", n as u64, 0) {
+                out.cancelled = true;
+                break;
+            }
+            match e {
+                Ok(e) if e.file_type().is_file() => {
+                    let p = e.path().display().to_string();
+                    match std::fs::File::open(e.path()).and_then(hash_reader) {
+                        Ok(d) => add(&mut out, p, false, d),
+                        Err(_) => out.failed.push(p),
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => out.failed.push(e.to_string()),
+            }
+        }
+    } else {
+        let src = rx_media::FileSource::open(source)?;
+        let opts = rx_fs::undelete::Options {
+            include_live: true,
+            cancel: None,
+        };
+        let r = rx_fs::undelete::scan_source(&src, &opts, &mut |s, d, t| {
+            progress(s, d, t);
+        });
+        if r.volumes.is_empty() {
+            bail!("no supported filesystem found");
+        }
+        for v in &r.volumes {
+            if let Some(e) = &v.error {
+                out.failed.push(format!("volume at {}: {e}", v.offset));
+            }
+        }
+        let files: Vec<_> = r.entries.iter().filter(|e| !e.is_dir).collect();
+        for (n, e) in files.iter().enumerate() {
+            if !progress("hashing", n as u64, files.len() as u64) {
+                out.cancelled = true;
+                break;
+            }
+            let mut h = Hasher::default();
+            match rx_fs::undelete::recover(&src, e, &mut h) {
+                Ok(_) => add(&mut out, e.path.clone(), e.deleted, h.finish()),
+                Err(_) => out.failed.push(e.path.clone()),
+            }
+        }
+    }
+    out.rows
+        .sort_by(|a, b| (!a.flagged, &a.path).cmp(&(!b.flagged, &b.path)));
+    Ok(out)
+}
+
+pub fn write_csv(c: &Checked, mut w: impl Write) -> std::io::Result<()> {
+    writeln!(w, "status,state,md5,sha1,sha256,path")?;
+    for r in &c.rows {
+        let d = &r.digests;
+        writeln!(
+            w,
+            "{},{},{},{},{},{}",
+            if r.flagged { "FLAGGED" } else { "unknown" },
+            if r.deleted { "deleted" } else { "live" },
+            d.md5,
+            d.sha1,
+            d.sha256,
+            crate::csv(&r.path)
+        )?;
+    }
+    Ok(())
+}
+
 fn decode<const N: usize>(t: &[u8]) -> Option<[u8; N]> {
     let mut a = [0u8; N];
     hex::decode_to_slice(t, &mut a).ok().map(|_| a)

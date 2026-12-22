@@ -136,6 +136,27 @@ pub fn search(
     Ok(out)
 }
 
+pub fn write_csv(f: &Found, mut w: impl std::io::Write) -> std::io::Result<()> {
+    writeln!(w, "offset,word,encoding,state,file,context")?;
+    for h in &f.hits {
+        writeln!(
+            w,
+            "{},{},{},{},{},{}",
+            h.offset,
+            crate::csv(&h.word),
+            h.encoding,
+            match (&h.file, h.deleted) {
+                (None, _) => "no file",
+                (_, true) => "deleted",
+                _ => "live",
+            },
+            crate::csv(h.file.as_deref().unwrap_or("")),
+            crate::csv(&h.context)
+        )?;
+    }
+    Ok(())
+}
+
 fn context(b: &[u8], start: usize, end: usize, wide: bool) -> String {
     let step = if wide { 2 } else { 1 };
     let from = start - (start / step).min(32) * step;

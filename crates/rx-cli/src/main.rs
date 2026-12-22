@@ -357,75 +357,35 @@ fn hash_check(
     ignore: Option<&Path>,
     csv: Option<&Path>,
 ) -> Result<()> {
-    use rx_forensic::hashset::{hash_reader, Digests, HashSetList, Hasher};
+    use rx_forensic::hashset::{check, write_csv, HashSetList};
     if flag.is_none() && ignore.is_none() {
         bail!("give at least one list: --flag or --ignore");
     }
     let flag = flag.map(HashSetList::load).transpose()?;
     let ignore = ignore.map(HashSetList::load).transpose()?;
-    let mut rows: Vec<(&str, String, Digests)> = vec![];
-    let (mut known, mut failed) = (0usize, 0usize);
-    let mut add = |path: String, d: Digests| {
-        if flag.as_ref().is_some_and(|f| f.contains(&d)) {
-            rows.push(("FLAGGED", path, d));
-        } else if ignore.as_ref().is_some_and(|i| i.contains(&d)) {
-            known += 1;
-        } else {
-            rows.push(("unknown", path, d));
-        }
-    };
-    if source.is_dir() {
-        for e in walkdir::WalkDir::new(source) {
-            match e {
-                Ok(e) if e.file_type().is_file() => {
-                    match std::fs::File::open(e.path()).and_then(hash_reader) {
-                        Ok(d) => add(e.path().display().to_string(), d),
-                        Err(_) => failed += 1,
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => failed += 1,
-            }
-        }
-    } else {
-        let src = FileSource::open(source)?;
-        let r = list_files(&src);
-        if r.volumes.is_empty() {
-            bail!("no supported filesystem found");
-        }
-        for e in r.entries.iter().filter(|e| !e.is_dir) {
-            let mut h = Hasher::default();
-            // Damaged deleted files can't match, but are still listed.
-            match rx_fs::undelete::recover(&src, e, &mut h) {
-                Ok(_) => add(
-                    format!("{}{}", e.path, if e.deleted { " (deleted)" } else { "" }),
-                    h.finish(),
-                ),
-                Err(_) => failed += 1,
-            }
-        }
-    }
-    rows.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    let hits = rows.iter().filter(|r| r.0 == "FLAGGED").count();
-    for r in rows.iter().filter(|r| r.0 == "FLAGGED") {
-        outcome(format!("FLAGGED  {}  SHA-256 {}", r.1, r.2.sha256));
+    let mut p = progress_line();
+    let c = check(source, flag.as_ref(), ignore.as_ref(), |s, d, t| {
+        p(s, d, t);
+        true
+    })?;
+    eprintln!();
+    for r in c.rows.iter().filter(|r| r.flagged) {
+        outcome(format!(
+            "FLAGGED  {}{}  SHA-256 {}",
+            r.path,
+            if r.deleted { " (deleted)" } else { "" },
+            r.digests.sha256
+        ));
     }
     outcome(format!(
-        "{hits} flagged, {} unknown, {known} known-good left out, {failed} could not be read",
-        rows.len() - hits
+        "{} flagged, {} unknown, {} known-good left out, {} could not be read",
+        c.flagged,
+        c.rows.len() - c.flagged,
+        c.known,
+        c.failed.len()
     ));
     if let Some(p) = csv {
-        let mut s = String::from("status,md5,sha1,sha256,path\n");
-        for (st, path, d) in &rows {
-            s += &format!(
-                "{st},{},{},{},{}\n",
-                d.md5,
-                d.sha1,
-                d.sha256,
-                rx_forensic::csv(path)
-            );
-        }
-        std::fs::write(p, s)?;
+        write_csv(&c, std::fs::File::create(p)?)?;
         file_hash_note("results", p)?;
     }
     Ok(())
@@ -598,23 +558,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
                 outcome(format!("not searched: {n} unreadable bytes at offset {o}"));
             }
             if let Some(p) = csv {
-                let mut s = String::from("offset,word,encoding,state,file,context\n");
-                for h in &f.hits {
-                    s += &format!(
-                        "{},{},{},{},{},{}\n",
-                        h.offset,
-                        rx_forensic::csv(&h.word),
-                        h.encoding,
-                        match (&h.file, h.deleted) {
-                            (None, _) => "no file",
-                            (_, true) => "deleted",
-                            _ => "live",
-                        },
-                        rx_forensic::csv(h.file.as_deref().unwrap_or("")),
-                        rx_forensic::csv(&h.context)
-                    );
-                }
-                std::fs::write(&p, s)?;
+                rx_forensic::search::write_csv(&f, std::fs::File::create(&p)?)?;
                 file_hash_note("results", &p)?;
             }
         }

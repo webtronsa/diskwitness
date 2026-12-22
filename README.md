@@ -23,6 +23,7 @@ Deleted files, formatted and damaged drives, and Windows ransomware. Windows, ma
 - **Copies failing disks** around bad sectors, and can resume.
 - **Checks drive health** and says plainly whether to copy the drive first.
 - **Repairs partition tables and boot sectors.** You see each change first, and any repair can be undone.
+- **Supports investigations** with the core tools examiners use: E01 evidence images, whole-disk keyword search, timelines, hash lists and a tamper-evident case log.
 - **Helps after ransomware** by recovering what can be recovered without the attacker's key.
 
 Recovery never writes to the source drive. Nothing leaves your computer.
@@ -57,11 +58,25 @@ Get the Windows installer or the Mac disk image from the **[download page](https
 | `diskwitness info <disk or image>` | Partitions and filesystems, using the backup GPT if needed |
 | `diskwitness find-partitions <disk>` | Search for lost NTFS, FAT and exFAT partitions |
 | `diskwitness repair check`, `apply`, `undo` | Repair GPT and NTFS/FAT32/exFAT boot sectors from their own backups. The only command that writes to a disk |
+| `diskwitness search <disk or image> <words…>` | Find text in every sector, including deleted files and unused space |
+| `diskwitness timeline <disk or image> <file.csv>` | When files were created and changed, live and deleted |
+| `diskwitness hash-check <source> --flag <list>` | Flag files on a hash list; `--ignore` leaves out known-good ones |
+| `diskwitness verify <image.E01>` | Check an evidence image against its stored hashes |
+| `diskwitness case new`, `note`, `check`, `report` | Case record. Add `--case <folder>` to any command to log it |
 | `diskwitness recycle-bin <folder>` | List and restore Windows Recycle Bin items with original names |
 | `diskwitness ransom …` | Ransomware triage and recovery (below) |
 | `diskwitness hash <file>` | SHA-256 and BLAKE3 |
 
 Whole drives are `\\.\PhysicalDrive0` or `\\.\C:` on Windows (from an administrator prompt) and `/dev/sdX` on Linux. Run any command with `--help` for its options.
+
+## Forensic use
+
+- **E01 images** (EnCase, FTK Imager, `ewfacquire`), including split sets, open anywhere a disk image does. Repair refuses to write to them. Tested against images made by libewf.
+- **Case log:** each entry is chained to the one before it, so edits, removals and reordering are detected. Someone who can rewrite the whole file could rebuild the chain, so record the *seal* (the last hash) somewhere else.
+- **Keyword search** matches plain text and UTF-16. It does not look inside compressed files such as `.docx` and most PDFs.
+- **Not included yet:** writing E01, Windows registry and browser history, photo location data, phones, and memory analysis.
+
+DiskWitness has not been independently validated or certified for court use. Use a hardware write blocker on original evidence, and confirm important findings with a second tool.
 
 ## Ransomware recovery (Windows)
 
@@ -97,11 +112,12 @@ The desktop app is in `crates/rx-gui`. With the [Tauri CLI](https://tauri.app) i
 
 ```
 crates/
-  rx-media      read-only disk access, imaging, drive health
+  rx-media      read-only disk access, E01 images, imaging, drive health
   rx-partition  MBR, EBR, GPT
   rx-fs         deleted-file recovery, Recycle Bin, boot sectors
   rx-carve      finding files by content
   rx-repair     previewed, undoable repair (the only code that writes to a disk)
+  rx-forensic   case log, timeline, keyword search, hash lists
   rx-ransom     ransomware triage, shadow copies, salvage
   rx-evidence   hashes and reports
   rx-cli        the diskwitness command

@@ -732,6 +732,7 @@ dependencies = [
  "anyhow",
  "rx-carve",
  "rx-evidence",
+ "rx-forensic",
  "rx-fs",
  "rx-media",
  "rx-partition",

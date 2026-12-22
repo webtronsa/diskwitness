@@ -559,13 +559,20 @@ async fn start_carve(
 async fn start_image(
     app: AppHandle,
     c: State<'_, Cancel>,
+    case: State<'_, CaseState>,
     source: String,
     dest: String,
 ) -> CmdResult<rx_media::imaging::ImageMap> {
     let flag = c.fresh();
+    let case = case.0.clone();
     blocking(move || {
         let dest = PathBuf::from(dest);
         guard_output(&source, &dest)?;
+        case_log(
+            &case,
+            "imaging started",
+            &format!("{source} to {}", dest.display()),
+        )?;
         let src = FileSource::open(&source).map_err(err)?;
         let map = PathBuf::from(format!("{}.map.json", dest.display()));
         let opts = rx_media::imaging::ImagingOptions {
@@ -573,7 +580,7 @@ async fn start_image(
             ..Default::default()
         };
         let mut th = Throttle::new();
-        rx_media::imaging::image(&src, &dest, &map, &opts, |m| {
+        let m = rx_media::imaging::image(&src, &dest, &map, &opts, |m| {
             if th.ready() {
                 emit(
                     &app,
@@ -587,7 +594,26 @@ async fn start_image(
                 );
             }
         })
-        .map_err(err)
+        .map_err(err)?;
+        // Hashing re-reads the whole image, so only do it for a case.
+        if case.lock().unwrap().is_some() {
+            let note = if m.complete() {
+                let (h, _) = hash_file(&dest).map_err(err)?;
+                format!("complete, SHA-256 {}", h.sha256)
+            } else {
+                format!("stopped at {} of {} bytes", m.next_offset, m.size)
+            };
+            case_log(
+                &case,
+                "imaging finished",
+                &format!(
+                    "{}: {note}; {} unreadable bytes",
+                    dest.display(),
+                    m.bad_bytes()
+                ),
+            )?;
+        }
+        Ok(m)
     })
     .await
 }
@@ -937,11 +963,13 @@ async fn fs_recover(
     app: AppHandle,
     c: State<'_, Cancel>,
     st: State<'_, FsState>,
+    case: State<'_, CaseState>,
     ids: Vec<usize>,
     out_dir: String,
 ) -> CmdResult<FsRecoverSummary> {
     let flag = c.fresh();
     let store = st.0.clone();
+    let case = case.0.clone();
     blocking(move || {
         let guard = store.lock().unwrap();
         let Some((source, entries)) = guard.as_ref() else {
@@ -949,6 +977,11 @@ async fn fs_recover(
         };
         let out = PathBuf::from(&out_dir);
         guard_output(source, &out)?;
+        case_log(
+            &case,
+            "file recovery started",
+            &format!("{source}: {} file(s) selected", ids.len()),
+        )?;
         std::fs::create_dir_all(&out).map_err(err)?;
         let src = FileSource::open(source).map_err(err)?;
         let multi = entries
@@ -1020,7 +1053,19 @@ async fn fs_recover(
                 Err(x) => failed.push(format!("{}: {x:#}", e.path)),
             }
         }
-        let _ = report.write_json(&out.join("diskwitness-report.json"));
+        let rp = out.join("diskwitness-report.json");
+        report.write_json(&rp).map_err(err)?;
+        let (h, _) = hash_file(&rp).map_err(err)?;
+        case_log(
+            &case,
+            "file recovery finished",
+            &format!(
+                "{} saved to {out_dir}, {} failed; report SHA-256 {}",
+                report.items.len(),
+                failed.len(),
+                h.sha256
+            ),
+        )?;
         Ok(FsRecoverSummary {
             out_dir,
             saved: report.items.len(),
@@ -1120,11 +1165,410 @@ async fn repair_undo(path: String) -> CmdResult<rx_repair::UndoReport> {
     blocking(move || rx_repair::undo(Path::new(&path), None).map_err(err)).await
 }
 
+// ------------------------------------------------------------ evidence tools
+
+/// The open case, if any. Work done while it is open is written to its log.
+#[derive(Default)]
+struct CaseState(Arc<std::sync::Mutex<Option<PathBuf>>>);
+
+type OpenCase = Arc<std::sync::Mutex<Option<PathBuf>>>;
+
+/// Log to the open case. A failure is an error: unlogged work must not look logged.
+fn case_log(st: &OpenCase, action: &str, detail: &str) -> CmdResult<()> {
+    let dir = st.lock().unwrap().clone();
+    if let Some(d) = dir {
+        rx_forensic::case::Case::open(&d)
+            .and_then(|c| c.log(action, detail))
+            .map_err(|e| format!("Could not write to the case log: {e:#}"))?;
+    }
+    Ok(())
+}
+
+/// Log the start of a job, run it, then log its result or error.
+fn logged<T>(
+    st: &OpenCase,
+    action: &str,
+    detail: &str,
+    job: impl FnOnce() -> CmdResult<T>,
+    summary: impl FnOnce(&T) -> String,
+) -> CmdResult<T> {
+    case_log(st, &format!("{action} started"), detail)?;
+    let r = job();
+    match &r {
+        Ok(v) => case_log(st, &format!("{action} finished"), &summary(v))?,
+        Err(e) => case_log(st, &format!("{action} failed"), e)?,
+    }
+    r
+}
+
+#[derive(Serialize)]
+struct CaseView {
+    dir: String,
+    details: rx_forensic::case::Details,
+    events: Vec<rx_forensic::case::Event>,
+    seal: String,
+    problem: Option<String>,
+}
+
+fn case_view(dir: &Path) -> CmdResult<CaseView> {
+    let c = rx_forensic::case::Case::open(dir).map_err(err)?;
+    let k = c.check();
+    Ok(CaseView {
+        dir: dir.display().to_string(),
+        events: c.events().unwrap_or_default(),
+        details: c.details,
+        seal: k.seal,
+        problem: k.problem,
+    })
+}
+
+#[tauri::command]
+async fn case_new(
+    st: State<'_, CaseState>,
+    dir: String,
+    details: rx_forensic::case::Details,
+) -> CmdResult<CaseView> {
+    let st = st.0.clone();
+    blocking(move || {
+        let dir = PathBuf::from(dir);
+        rx_forensic::case::Case::create(&dir, details).map_err(err)?;
+        *st.lock().unwrap() = Some(dir.clone());
+        case_view(&dir)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn case_open(st: State<'_, CaseState>, dir: String) -> CmdResult<CaseView> {
+    let st = st.0.clone();
+    blocking(move || {
+        let dir = PathBuf::from(dir);
+        let v = case_view(&dir)?;
+        *st.lock().unwrap() = Some(dir);
+        Ok(v)
+    })
+    .await
+}
+
+#[tauri::command]
+fn case_close(st: State<'_, CaseState>) {
+    *st.0.lock().unwrap() = None;
+}
+
+#[tauri::command]
+async fn case_current(st: State<'_, CaseState>) -> CmdResult<Option<CaseView>> {
+    let dir = st.0.lock().unwrap().clone();
+    dir.map(|d| case_view(&d)).transpose()
+}
+
+#[tauri::command]
+async fn case_note(st: State<'_, CaseState>, text: String) -> CmdResult<()> {
+    if st.0.lock().unwrap().is_none() {
+        return Err("Open a case first.".into());
+    }
+    case_log(&st.0, "note", &text)
+}
+
+#[tauri::command]
+async fn case_report(st: State<'_, CaseState>, out: String) -> CmdResult<()> {
+    let dir = st.0.lock().unwrap().clone().ok_or("Open a case first.")?;
+    let c = rx_forensic::case::Case::open(&dir).map_err(err)?;
+    std::fs::write(&out, c.report_html().map_err(err)?).map_err(err)
+}
+
+/// A (stage, done, total) callback that feeds the UI and reports Stop.
+fn reporter(
+    app: AppHandle,
+    flag: Arc<AtomicBool>,
+    task: &'static str,
+) -> impl FnMut(&str, u64, u64) -> bool {
+    let mut th = Throttle::new();
+    move |stage, pos, total| {
+        if th.ready() {
+            emit(
+                &app,
+                Progress {
+                    task,
+                    pos,
+                    total,
+                    found: 0,
+                    message: stage.to_string(),
+                },
+            );
+        }
+        !flag.load(Ordering::Relaxed)
+    }
+}
+
+fn list_all(
+    src: &FileSource,
+    flag: Arc<AtomicBool>,
+    report: &mut impl FnMut(&str, u64, u64) -> bool,
+) -> rx_fs::undelete::ScanResult {
+    let opts = rx_fs::undelete::Options {
+        include_live: true,
+        cancel: Some(flag),
+    };
+    rx_fs::undelete::scan_source(src, &opts, &mut |s, d, t| {
+        report(s, d, t);
+    })
+}
+
+/// Save a result file and return a line describing it for the log.
+fn save_csv(
+    out: &str,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
+) -> CmdResult<String> {
+    let mut w = std::io::BufWriter::new(std::fs::File::create(out).map_err(err)?);
+    write(&mut w).map_err(err)?;
+    std::io::Write::flush(&mut w).map_err(err)?;
+    drop(w);
+    let (h, _) = hash_file(Path::new(out)).map_err(err)?;
+    Ok(format!("; saved {out}, SHA-256 {}", h.sha256))
+}
+
+#[derive(Serialize)]
+struct EvidenceReport {
+    info: rx_media::ewf::EwfInfo,
+    size: u64,
+    result: rx_media::ewf::Verification,
+}
+
+#[tauri::command]
+async fn evidence_verify(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    st: State<'_, CaseState>,
+    source: String,
+) -> CmdResult<EvidenceReport> {
+    let (flag, st) = (c.fresh(), st.0.clone());
+    blocking(move || {
+        let mut rep = reporter(app, flag, "evidence");
+        let job = || {
+            let src = FileSource::open(&source).map_err(err)?;
+            let e = src.evidence().ok_or("This is not an E01 evidence image.")?;
+            Ok(EvidenceReport {
+                info: e.info.clone(),
+                size: e.size(),
+                result: e.verify(|d, t| {
+                    rep("Checking", d, t);
+                }),
+            })
+        };
+        logged(&st, "evidence check", &source, job, |r| {
+            format!(
+                "MD5 {} SHA-1 {}: {}",
+                r.result.md5,
+                r.result.sha1,
+                match r.result.matches {
+                    Some(true) => "matches the stored hashes",
+                    Some(false) => "DOES NOT MATCH the stored hashes",
+                    None => "no stored hash to compare with",
+                }
+            )
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn evidence_search(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    st: State<'_, CaseState>,
+    source: String,
+    words: Vec<String>,
+    out: Option<String>,
+) -> CmdResult<rx_forensic::search::Found> {
+    let (flag, st) = (c.fresh(), st.0.clone());
+    blocking(move || {
+        if let Some(o) = &out {
+            guard_output(&source, Path::new(o))?;
+        }
+        let mut saved = String::new();
+        let detail = format!("{source}: {words:?}");
+        let mut rep = reporter(app, flag.clone(), "evidence");
+        let job = || {
+            let src = FileSource::open(&source).map_err(err)?;
+            let r = list_all(&src, flag.clone(), &mut rep);
+            let f = rx_forensic::search::search(&src, &words, &r.entries, 5000, |d, t| {
+                rep("Searching", d, t)
+            })
+            .map_err(err)?;
+            if let Some(o) = &out {
+                saved = save_csv(o, |w| rx_forensic::search::write_csv(&f, w))?;
+            }
+            Ok((f, saved))
+        };
+        let stopped = flag.clone();
+        logged(&st, "keyword search", &detail, job, |(f, saved)| {
+            format!(
+                "{} match(es){}{}{saved}",
+                f.hits.len(),
+                if f.truncated {
+                    ", stopped at the limit"
+                } else {
+                    ""
+                },
+                if stopped.load(Ordering::Relaxed) {
+                    ", stopped early by the user"
+                } else {
+                    ""
+                },
+            )
+        })
+        .map(|r| r.0)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct TimelineRow {
+    time: i64,
+    what: &'static str,
+    path: String,
+    size: u64,
+    deleted: bool,
+    fs: &'static str,
+}
+
+#[derive(Serialize)]
+struct TimelineView {
+    total: usize,
+    /// The newest events; the saved CSV holds all of them.
+    rows: Vec<TimelineRow>,
+    cancelled: bool,
+}
+
+#[tauri::command]
+async fn evidence_timeline(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    st: State<'_, CaseState>,
+    source: String,
+    from: Option<String>,
+    to: Option<String>,
+    out: Option<String>,
+) -> CmdResult<TimelineView> {
+    let (flag, st) = (c.fresh(), st.0.clone());
+    blocking(move || {
+        use rx_forensic::timeline::{build, parse_day, write_csv};
+        if let Some(o) = &out {
+            guard_output(&source, Path::new(o))?;
+        }
+        let day = |s: &Option<String>| match s.as_deref() {
+            None | Some("") => Ok(None),
+            Some(d) => parse_day(d)
+                .map(Some)
+                .ok_or(format!("{d} is not a valid date")),
+        };
+        let (a, b) = (day(&from)?, day(&to)?.map(|t| t + 86399));
+        let mut rep = reporter(app, flag.clone(), "evidence");
+        let job = || {
+            let src = FileSource::open(&source).map_err(err)?;
+            let r = list_all(&src, flag.clone(), &mut rep);
+            if r.volumes.is_empty() {
+                return Err("No supported filesystem found.".to_string());
+            }
+            let ev = build(&r.entries, a, b);
+            let saved = match &out {
+                Some(o) => save_csv(o, |w| write_csv(&ev, w))?,
+                None => String::new(),
+            };
+            let rows = ev
+                .iter()
+                .rev()
+                .take(2000)
+                .map(|e| TimelineRow {
+                    time: e.time,
+                    what: e.what,
+                    path: e.path.to_string(),
+                    size: e.size,
+                    deleted: e.deleted,
+                    fs: e.fs,
+                })
+                .collect();
+            Ok((
+                TimelineView {
+                    total: ev.len(),
+                    rows,
+                    cancelled: r.cancelled,
+                },
+                saved,
+            ))
+        };
+        logged(&st, "timeline", &source, job, |(t, saved)| {
+            format!("{} events{saved}", t.total)
+        })
+        .map(|r| r.0)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn evidence_hashes(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    st: State<'_, CaseState>,
+    source: String,
+    flag_list: Option<String>,
+    ignore_list: Option<String>,
+    out: Option<String>,
+) -> CmdResult<rx_forensic::hashset::Checked> {
+    let (flag, st) = (c.fresh(), st.0.clone());
+    blocking(move || {
+        use rx_forensic::hashset::{check, write_csv, HashSetList};
+        let load = |p: &Option<String>| {
+            p.as_ref()
+                .map(|p| HashSetList::load(Path::new(p)))
+                .transpose()
+                .map_err(err)
+        };
+        let (bad, good) = (load(&flag_list)?, load(&ignore_list)?);
+        if bad.is_none() && good.is_none() {
+            return Err("Choose at least one hash list.".into());
+        }
+        if let Some(o) = &out {
+            guard_output(&source, Path::new(o))?;
+        }
+        let rep = reporter(app, flag, "evidence");
+        let detail = format!("{source}; flag list {flag_list:?}; known-good list {ignore_list:?}");
+        let job = || {
+            let r = check(Path::new(&source), bad.as_ref(), good.as_ref(), rep).map_err(err)?;
+            let saved = match &out {
+                Some(o) => save_csv(o, |w| write_csv(&r, w))?,
+                None => String::new(),
+            };
+            Ok((r, saved))
+        };
+        logged(&st, "hash check", &detail, job, |(r, saved)| {
+            format!(
+                "{} flagged, {} unknown, {} known-good, {} unreadable{}{saved}",
+                r.flagged,
+                r.rows.len() - r.flagged,
+                r.known,
+                r.failed.len(),
+                if r.cancelled {
+                    ", stopped early by the user"
+                } else {
+                    ""
+                },
+            )
+        })
+        .map(|mut r| {
+            r.0.rows.truncate(3000);
+            r.0
+        })
+    })
+    .await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Cancel::default())
         .manage(FsState::default())
+        .manage(CaseState::default())
         .invoke_handler(tauri::generate_handler![
             system_info,
             list_sources,
@@ -1152,6 +1596,16 @@ fn main() {
             repair_apply,
             repair_journal,
             repair_undo,
+            case_new,
+            case_open,
+            case_close,
+            case_current,
+            case_note,
+            case_report,
+            evidence_verify,
+            evidence_search,
+            evidence_timeline,
+            evidence_hashes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DiskWitness");

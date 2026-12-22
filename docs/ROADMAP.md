@@ -31,8 +31,23 @@ Phases are not tied to dates; each ships only when its gate passes (golden image
 - [ ] Put a lost partition back into the table
 - [ ] Flash fake-capacity test
 - [ ] XFS, Btrfs, ReFS, ISO/UDF
-- [ ] VMDK, VHD/VHDX, QCOW2, VDI, E01
+- [ ] VMDK, VHD/VHDX, QCOW2, VDI
 - [ ] VSS parsing from images
+
+### Forensic tools
+Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet AXIOM, Autopsy).
+
+- [x] Read and verify E01 evidence images, including split sets
+- [x] Case record with a tamper-evident log and printable report
+- [x] Whole-disk keyword search, matched to live and deleted files
+- [x] File activity timeline
+- [x] Hash lists: flag known files, leave out known-good ones
+- [ ] Create E01 images
+- [ ] Photo details: camera, time and location (EXIF)
+- [ ] Windows activity: registry, event logs, USB history, recent files
+- [ ] Browser history and downloads
+- [ ] Search inside documents and archives
+- [ ] Independent validation against public NIST test images
 
 ## Phase 3 — partition manager, RAID, encryption, tape
 Resize/move/convert; RAID 0/1/5/6/10 with parameter detection; BitLocker, LUKS, FileVault with user keys; LTO/DLT drives, LTFS, tar, MTF, NetBackup.

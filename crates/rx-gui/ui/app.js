@@ -144,7 +144,7 @@ function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], a
     $$("[data-i]", container).forEach((b) => (b.onclick = () => { S.selected = items[+b.dataset.i]; render(list); onPick(S.selected); }));
     const add = $("[data-add]", container);
     if (add) add.onclick = async () => {
-      const f = await pickFile("Open disk image", [{ name: "Disk images", extensions: ["img", "dd", "raw", "bin", "iso", "001", "vhd"] }, { name: "All files", extensions: ["*"] }]);
+      const f = await pickFile("Open disk image", [{ name: "Disk images", extensions: ["img", "dd", "raw", "bin", "iso", "001", "vhd", "E01", "e01"] }, { name: "All files", extensions: ["*"] }]);
       if (!f) return;
       const src = { path: f, kind: "image", title: basename(f), detail: "Disk image file", size: 0 };
       S.extraSources = [src, ...S.extraSources.filter((x) => x.path !== f)];
@@ -163,9 +163,9 @@ function folderField(label, placeholder, value = "") {
     html: `<div class="field"><label class="label" for="${id}">${esc(label)}</label>
       <div class="input-group"><input class="input" id="${id}" placeholder="${esc(placeholder)}" value="${esc(value)}"/>
       <button class="btn" data-browse="${id}">${ico("folder")} Browse</button></div></div>`,
-    bind(root, { file = false, save = false, filters } = {}) {
+    bind(root, { file = false, save = false, filters, name = "disk.img" } = {}) {
       $(`[data-browse="${id}"]`, root).onclick = async () => {
-        const v = save ? await dialog.save({ title: label, defaultPath: $(`#${id}`, root).value || "disk.img" })
+        const v = save ? await dialog.save({ title: label, defaultPath: $(`#${id}`, root).value || name })
           : file ? await pickFile(label, filters) : await pickFolder(label);
         if (v) { $(`#${id}`, root).value = v; $(`#${id}`, root).dispatchEvent(new Event("input")); }
       };
@@ -189,6 +189,8 @@ const NAV = [
   { id: "image", label: "Disk imaging", icon: "copy" },
   { id: "health", label: "Drive health", icon: "bolt" },
   { id: "repair", label: "Repair", icon: "check" },
+  { group: "Examine" },
+  { id: "evidence", label: "Evidence tools", icon: "key" },
 ];
 let current = null;
 function go(id, opts) {
@@ -243,6 +245,7 @@ PAGES.home = {
       ["health", "bolt", "violet", "Is my drive failing?", "Read SMART and reliability counters and get a plain answer before you start."],
       ["image", "copy", "violet", "Failing drive", "Clone a dying disk once, skipping bad sectors, then recover from the copy."],
       ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
+      ["evidence", "key", "slate", "Investigate a drive", "Search every sector, build a timeline, compare hash lists, check E01 images and keep a case log."],
       ["drives", "layers", "slate", "Inspect a drive", "Partition map, filesystem details and a sector-level hex view."],
     ];
     root.innerHTML = `
@@ -913,13 +916,182 @@ PAGES.image = {
   },
 };
 
+// ============================================================ EVIDENCE TOOLS
+const EV_TABS = [["search", "Keyword search"], ["timeline", "Timeline"], ["hashes", "Hash lists"], ["verify", "Check E01"], ["case", "Case record"]];
+const utc = (t) => new Date(t * 1000).toISOString().replace("T", " ").slice(0, 19);
+const state = (d) => d ? '<span class="pill amber">deleted</span>' : '<span class="pill">live</span>';
+PAGES.evidence = {
+  title: "Evidence tools",
+  sub: "For examinations others must be able to check: search every sector, build a timeline, compare hash lists, check E01 images and keep a case log.",
+  render(root, opts) {
+    root.innerHTML = `<div data-casebar></div>
+      <div class="segmented mt" data-tabs>${EV_TABS.map(([id, l]) => `<button data-t="${id}">${l}</button>`).join("")}</div>
+      <div data-tab class="mt"></div>`;
+    const show = (id) => {
+      if (S.busy) return toast("Stop the running job first.", "info");
+      $$("[data-t]", root).forEach((b) => b.classList.toggle("on", b.dataset.t === id));
+      const el = document.createElement("div");
+      $("[data-tab]", root).replaceChildren(el);
+      if (id === "case") evCase(el, bar); else evJob(el, id, bar);
+    };
+    const bar = async () => {
+      S.case = await call("case_current").catch(() => null);
+      const c = S.case;
+      $("[data-casebar]", root).innerHTML = !c
+        ? `<div class="callout info">${ico("info")}<div><b>No case is open.</b> You can use these tools without one, but nothing is logged. <a href="#" data-tocase>Start or open a case</a></div></div>`
+        : `<div class="callout ${c.problem ? "bad" : "good"}">${ico(c.problem ? "alert" : "check")}<div><b>Case ${esc(c.details.number)}</b> · ${esc(c.details.examiner)}. ${c.problem ? `The case log has been altered: ${esc(c.problem)}.` : `Evidence tools, deleted-file recovery and imaging are being logged (${num(c.events.length)} entries).`}</div></div>`;
+      const a = $("[data-tocase]", root);
+      if (a) a.onclick = (e) => { e.preventDefault(); show("case"); };
+    };
+    $$("[data-t]", root).forEach((b) => (b.onclick = () => show(b.dataset.t)));
+    bar();
+    show(opts.tab || "search");
+  },
+};
+
+const EV_JOBS = {
+  search: {
+    intro: "Finds words anywhere on the drive, including deleted files and unused space. It reads the whole drive, so large drives take a while. Text inside compressed files, such as Word documents and most PDFs, is not searched.",
+    fields: () => `<div class="field"><label class="label" for="ev-words">Words or phrases, one per line</label><textarea class="input" id="ev-words" rows="3" style="height:auto;padding-top:10px;resize:vertical" placeholder="invoice 7731&#10;name@example.com"></textarea></div>`,
+    button: "Search", csv: "keyword-search.csv", cmd: "evidence_search",
+    args: (root) => {
+      const words = $("#ev-words", root).value.split("\n").map((w) => w.trim()).filter(Boolean);
+      if (!words.length) throw "Enter at least one word to search for.";
+      return { words };
+    },
+    show: (r) => `
+      ${r.truncated ? `<div class="callout warn">${ico("alert")}<div>Stopped at ${num(r.hits.length)} matches; there are more. Use a more specific word.</div></div>` : ""}
+      ${r.unreadable.length ? `<div class="callout warn mt">${ico("alert")}<div>${num(r.unreadable.length)} unreadable area(s), ${bytes(r.unreadable.reduce((a, x) => a + x[1], 0))} in total, could not be searched.</div></div>` : ""}
+      ${evTable(`${num(r.hits.length)} match(es)`, ["Word", "Text around it", "File", "Position"], r.hits.slice(0, 2000).map((h) => [esc(h.word), `<span class="mono small">${esc(h.context)}</span>`, h.file ? `${esc(h.file)} ${state(h.deleted)}` : '<span class="muted">No file: unused or system area</span>', `<span class="mono" style="white-space:nowrap">${num(h.offset)}</span>`]), r.hits.length)}`,
+  },
+  timeline: {
+    intro: "Lists when files were created and last changed, live and deleted, newest first. Dates come from the drive and can be wrong if its computer's clock was wrong or someone changed them.",
+    fields: () => `<div class="grid-2"><div class="field"><label class="label" for="ev-from">From day (optional)</label><input class="input" type="date" id="ev-from"></div><div class="field"><label class="label" for="ev-to">To day (optional)</label><input class="input" type="date" id="ev-to"></div></div>`,
+    button: "Build timeline", csv: "timeline.csv", cmd: "evidence_timeline",
+    args: (root) => ({ from: $("#ev-from", root).value || null, to: $("#ev-to", root).value || null }),
+    show: (r) => `${r.rows.some((e) => e.fs.startsWith("FAT")) ? `<div class="callout info">${ico("info")}<div>FAT drives store local time, so their times are not true UTC.</div></div>` : ""}
+      ${evTable(`${num(r.total)} event(s)`, ["Time (UTC)", "Event", "File", "Size"], r.rows.map((e) => [`<span class="mono" style="white-space:nowrap">${utc(e.time)}</span>`, e.what === "created" ? "Created" : "Changed", `${esc(e.path)} ${state(e.deleted)}`, bytes(e.size)]), r.total)}`,
+  },
+  hashes: {
+    intro: "Compares every file, live and deleted, with lists of known files. A match means identical content, whatever the file is called. Lists can be text or CSV with MD5, SHA-1 or SHA-256 values.",
+    folder: true,
+    fields: (f) => `<div class="grid-2">${f.bad.html}${f.good.html}</div>`,
+    button: "Compare files", csv: "hash-check.csv", cmd: "evidence_hashes",
+    args: (root, f) => {
+      const a = { flagList: f.getBad() || null, ignoreList: f.getGood() || null };
+      if (!a.flagList && !a.ignoreList) throw "Choose at least one hash list.";
+      return a;
+    },
+    show: (r) => `<div class="grid-4"><div class="stat"><span><i style="background:var(--bad)"></i>Flagged</span><b>${num(r.flagged)}</b></div><div class="stat"><span><i style="background:var(--ok)"></i>Known good, left out</span><b>${num(r.known)}</b></div><div class="stat"><span><i style="background:var(--warn)"></i>Could not be read</span><b>${num(r.failed.length)}</b></div></div>
+      ${evTable("Files to look at", ["Result", "File", "SHA-256"], r.rows.map((x) => [x.flagged ? '<span class="pill red">Flagged</span>' : '<span class="pill">Unknown</span>', `${esc(x.path)} ${state(x.deleted)}`, `<span class="mono small">${esc(x.sha256)}</span>`]), r.rows.length)}`,
+  },
+  verify: {
+    intro: "E01 is the evidence format of EnCase and FTK. This reads the whole image and compares it with the hashes stored when it was made. Choose the first file (.E01); the rest of a split set is found by itself. E01 images also open on every other page.",
+    images: true, fields: () => "", button: "Check image", cmd: "evidence_verify", args: () => ({}),
+    show: (r) => {
+      const v = r.result, i = r.info;
+      const head = v.matches === true ? ["good", "check", "Verified.", "The data matches the hashes stored when the image was made."]
+        : v.matches === false ? ["bad", "alert", "Not verified.", "The data does not match the stored hashes. The image has changed or is damaged."]
+        : ["warn", "info", "Nothing to compare with.", "This image holds no stored hash."];
+      const rows = [["Case number", i.case_number], ["Evidence number", i.evidence_number], ["Description", i.description], ["Examiner", i.examiner], ["Notes", i.notes], ["Size", `${bytes(r.size)} in ${num(i.segments)} file(s)`], ["MD5 now", v.md5], ["MD5 stored", i.stored_md5 || "none"], ["SHA-1 now", v.sha1], ["SHA-1 stored", i.stored_sha1 || "none"]].filter((x) => x[1]);
+      return `<div class="callout ${head[0]}">${ico(head[1])}<div><b>${head[2]}</b> ${head[3]}${v.damaged.length ? ` ${num(v.damaged.length)} damaged area(s) found.` : ""}</div></div>
+        ${evTable("Image details", ["", ""], rows.map(([k, x]) => [`<b>${k}</b>`, esc(x)]), rows.length)}`;
+    },
+  },
+};
+
+function evTable(title, heads, rows, total) {
+  return `<div class="card card-pad mt"><div class="card-title">${title}</div>${rows.length ? `
+    <div class="table-wrap" style="max-height:480px;overflow:auto"><table>${heads.some(Boolean) ? `<thead><tr>${heads.map((h) => `<th>${h}</th>`).join("")}</tr></thead>` : ""}<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td style="overflow-wrap:anywhere">${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+    ${total > rows.length ? `<p class="muted small">Showing ${num(rows.length)} of ${num(total)}. Save as CSV to get them all.</p>` : ""}` : `<div class="empty">${ico("files")}<h3>Nothing found</h3></div>`}</div>`;
+}
+
+function evJob(root, id, refresh) {
+  const J = EV_JOBS[id];
+  const lists = [{ name: "Hash lists", extensions: ["txt", "csv", "tsv", "md5", "sha1", "sha256"] }, { name: "All files", extensions: ["*"] }];
+  const f = { bad: folderField("Files to flag (hash list)", "Optional"), good: folderField("Known good files to leave out (hash list)", "Optional") };
+  const out = J.csv ? folderField("Save all results as CSV", "Optional: choose a file on a different drive") : null;
+  root.innerHTML = `
+    <div class="card card-pad"><p class="card-sub">${J.intro}</p>${J.fields(f)}
+      <div class="mt" data-src></div>
+      ${J.folder ? `<div class="row mt"><button class="btn" data-folder>${ico("folder")} Use a folder instead…</button><span class="muted small" data-fname></span></div>` : ""}
+      ${out ? `<div class="mt">${out.html}</div>` : ""}
+      <div class="row mt"><div class="grow"></div><button class="btn primary lg" data-go disabled>${ico("play")} ${J.button}</button></div></div>
+    <div data-run class="mt"></div>`;
+  if (id === "hashes") { f.getBad = f.bad.bind(root, { file: true, filters: lists }); f.getGood = f.good.bind(root, { file: true, filters: lists }); }
+  const getOut = out ? out.bind(root, { save: true, name: J.csv }) : null;
+  const start = $("[data-go]", root);
+  let src = null;
+  const pick = (s) => { src = s; start.disabled = false; const n = $("[data-fname]", root); if (n) n.textContent = s.kind === "folder" ? s.path : ""; };
+  const kinds = J.images ? ["image"] : ["disk", "volume", "image"];
+  drivePicker($("[data-src]", root), { onPick: pick, kinds, elevateNotice: !J.images });
+  // The picker shows the drive chosen earlier as selected, so use it.
+  if (S.selected && kinds.includes(S.selected.kind)) pick(S.selected);
+  const fb = $("[data-folder]", root);
+  if (fb) fb.onclick = async () => { const p = await pickFolder("Folder to check"); if (p) pick({ path: p, kind: "folder", title: basename(p) }); };
+  start.onclick = () => runTask(async () => {
+    let args;
+    try { args = J.args(root, f); } catch (e) { return toast(e, "info"); }
+    if (getOut) args.out = getOut() || null;
+    const run = $("[data-run]", root);
+    run.innerHTML = "";
+    start.disabled = true;
+    const pc = progressCard({ title: src.title, labels: ["Stage", "Progress"] });
+    run.appendChild(pc.el);
+    let stopped = false;
+    $("[data-stop]", pc.el).addEventListener("click", () => (stopped = true));
+    progressSink = (p) => { if (p.task === "evidence") pc.set(p.total ? (p.pos / p.total) * 100 : null, `${p.message}…`, [p.message, p.total ? `${num(p.pos)} / ${num(p.total)}` : num(p.pos)]); };
+    try {
+      const r = await call(J.cmd, { source: src.path, ...args });
+      run.innerHTML = (stopped ? `<div class="callout warn">${ico("alert")}<div>Stopped early, so these results are incomplete.</div></div>` : "") + J.show(r);
+      if (args.out) toast("Results saved.", "ok");
+    } catch { run.innerHTML = ""; }
+    progressSink = null;
+    start.disabled = false;
+    refresh();
+  });
+}
+
+async function evCase(root, refresh) {
+  await refresh();
+  const c = S.case;
+  const again = async () => { root.innerHTML = ""; await evCase(root, refresh); };
+  if (!c) {
+    const dir = folderField("Case folder", "An empty folder to keep the case record in");
+    root.innerHTML = `<div class="card card-pad"><div class="card-title">Start a case</div><p class="card-sub">A case records who did what and when. Each log entry is locked to the one before it, so later changes show up.</p>
+      <div class="grid-2">${[["number", "Case number"], ["examiner", "Examiner"], ["agency", "Organisation (optional)"], ["description", "Description (optional)"]].map(([k, l]) => `<div class="field"><label class="label" for="ev-${k}">${l}</label><input class="input" id="ev-${k}"></div>`).join("")}</div>
+      <div class="mt">${dir.html}</div>
+      <div class="row mt"><button class="btn" data-openc>${ico("folder")} Open an existing case…</button><div class="grow"></div><button class="btn primary" data-new>${ico("check")} Start case</button></div></div>`;
+    const getDir = dir.bind(root);
+    const v = (k) => $(`#ev-${k}`, root).value.trim();
+    $("[data-new]", root).onclick = async () => {
+      if (!v("number") || !v("examiner") || !getDir()) return toast("Enter a case number, an examiner and a folder.", "info");
+      try { await call("case_new", { dir: getDir(), details: { number: v("number"), examiner: v("examiner"), agency: v("agency"), description: v("description"), created: "" } }); again(); } catch {}
+    };
+    $("[data-openc]", root).onclick = async () => { const d = await pickFolder("Case folder"); if (d) try { await call("case_open", { dir: d }); again(); } catch {} };
+    return;
+  }
+  const d = c.details;
+  root.innerHTML = `<div class="card card-pad"><div class="row"><div class="grow"><div class="card-title">Case ${esc(d.number)}</div><p class="card-sub">${[d.examiner, d.agency, d.description].filter(Boolean).map(esc).join(" · ")}</p></div>
+      <button class="btn" data-rep>${ico("file")} Save report</button><button class="btn" data-close>Close case</button></div>
+      <div class="field"><label class="label">Seal</label><div class="mono small" style="overflow-wrap:anywhere">${esc(c.seal)}</div><p class="muted small">Write this down outside this computer. If the log is ever rewritten, its seal will no longer match your copy. It changes with every new entry.</p></div>
+      <div class="field"><label class="label" for="ev-note">Add a note</label><div class="input-group"><input class="input" id="ev-note" placeholder="e.g. Received disk ITEM-1 from J. Smith, seal intact"><button class="btn" data-note>Add</button></div></div></div>
+    ${evTable("Log", ["#", "Time (UTC)", "Action", "Detail"], c.events.slice().reverse().map((e) => [e.seq, `<span class="mono small">${esc(e.time.replace("T", " ").replace("Z", ""))}</span>`, esc(e.action), esc(e.detail)]), c.events.length)}`;
+  $("[data-note]", root).onclick = async () => { const t = $("#ev-note", root).value.trim(); if (t) try { await call("case_note", { text: t }); again(); } catch {} };
+  $("[data-close]", root).onclick = async () => { await call("case_close"); again(); };
+  $("[data-rep]", root).onclick = async () => {
+    const o = await dialog.save({ title: "Save case report", defaultPath: "case-report.html" });
+    if (o) try { await call("case_report", { out: o }); toast("Report saved. Open it in a browser to print it.", "ok"); } catch {}
+  };
+}
+
 // ------------------------------------------------------------ boot
 (async function boot() {
   hydrateIcons();
   renderNav();
   try { S.sys = await invoke("system_info"); } catch {}
   try { S.carvers = await invoke("list_carvers"); } catch {}
-  $("#version").textContent = `Version ${S.sys.version} · Phase 1`;
+  $("#version").textContent = `Version ${S.sys.version}`;
   renderAdmin();
   go("home");
 })();
@@ -935,6 +1107,14 @@ async function mockInvoke(cmd) {
       { id: "boot-ntfs@1048576", title: "Restore the NTFS boot sector of partition 2 “Data”", problem: "The NTFS boot sector of partition 2 “Data” (999.0 GB) is damaged, so Windows shows it as RAW and offers to format it. Do not format it.", fix: "Copy NTFS's own backup boot sector (the last sector of the volume) over the damaged one. The MFT and files are not touched.", severity: "critical", writes: [{ offset: 1048576, what: "NTFS boot sector of partition 2 “Data”", len: 512, bytes_changed: 498 }] },
       { id: "gpt-backup", title: "Rebuild the backup GPT", problem: "The backup GPT at the end of the disk is missing or damaged.", fix: "Write a fresh backup copy from the intact primary table.", severity: "advisory", writes: [{ offset: 1000204885504, what: "backup GPT header (LBA 1953525167)", len: 512, bytes_changed: 92 }] },
     ],
+    case_current: { dir: "D:\\Cases\\0042", problem: null, seal: "c09d97678ed59b52b8fa97052d126faf73de5b72d150a9a25706a7cc88e645f5", details: { number: "2026/0042", examiner: "A. Example", agency: "Example Unit", description: "Sample data", created: "2026-12-22T09:00:00Z" }, events: [
+      { seq: 1, time: "2026-12-22T09:00:00Z", action: "case opened", detail: "case.json SHA-256 5b1f…", hash: "" }, { seq: 2, time: "2026-12-22T09:04:10Z", action: "keyword search finished", detail: "2 match(es)", hash: "" } ] },
+    evidence_search: { truncated: false, unreadable: [], hits: [
+      { offset: 73400320, word: "account-7731", encoding: "text", context: "….transfer to ACCOUNT-7731 tonight….", file: "/office/letter.txt", deleted: true },
+      { offset: 98112004, word: "account-7731", encoding: "utf-16", context: "ref account-7731 paid", file: null, deleted: false } ] },
+    evidence_timeline: { total: 2, cancelled: false, rows: [ { time: 1782000000, what: "modified", path: "/office/letter.txt", size: 18032, deleted: true, fs: "NTFS" }, { time: 1781990000, what: "created", path: "/office/normal.docx", size: 50000, deleted: false, fs: "NTFS" } ] },
+    evidence_hashes: { flagged: 1, known: 214, failed: [], cancelled: false, rows: [ { flagged: true, path: "/office/tool.exe", deleted: true, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" } ] },
+    evidence_verify: { size: 67108864, info: { case_number: "CASE-9", evidence_number: "ITEM-1", description: "disk", examiner: "Tester", notes: "", segments: 4, stored_md5: "900150983cd24fb0d6963f7d28e17f72", stored_sha1: null }, result: { md5: "900150983cd24fb0d6963f7d28e17f72", sha1: "a9993e364706816aba3e25717850c26c9cd0d89d", matches: true, damaged: [] } },
     disk_health: [
       { device: "\\\\.\\PhysicalDrive0", model: "Samsung SSD 990 PRO 1TB", serial: "S6Z1NJ0W", media: "SSD", bus: "NVMe", size: 1000204886016, reported: "Healthy", temperature_c: 41, power_on_hours: 2210, wear_percent: 2, reallocated_sectors: null, pending_sectors: null, uncorrectable_errors: 0, verdict: "good", reasons: [], source: "Windows storage reliability counters" },
       { device: "\\\\.\\PhysicalDrive1", model: "WDC WD10EZEX", serial: "WCC6Y0", media: "HDD", bus: "SATA", size: 1000204886016, reported: "Warning", temperature_c: 47, power_on_hours: 38120, wear_percent: null, reallocated_sectors: 14, pending_sectors: 3, uncorrectable_errors: 2, verdict: "failing", reasons: ["The drive reports \"Warning\".", "3 sector(s) are waiting to be remapped (unstable).", "Image this disk to another drive now and recover from the image. Every extra read can make it worse."], source: "Windows storage reliability counters" },
