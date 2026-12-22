@@ -410,7 +410,7 @@ function fakeTest(root) {
     btn.disabled = !src || !getJ() || !ack;
     hint.textContent = !src ? "Choose the drive." : !getJ() ? "Choose a folder on a different drive." : !ack ? "Tick the box." : "Close any window or program that uses the drive.";
   };
-  drivePicker($("[data-fsrc]", box), { kinds: ["disk"], allowImage: false, only: (s) => s.removable, none: "No USB stick or memory card found. Plug it in, then open this page again.", onPick: (s) => { src = s; res.innerHTML = ""; check(); } });
+  drivePicker($("[data-fsrc]", box), { kinds: ["disk"], allowImage: false, only: (s) => s.removable, none: "No USB stick or memory card found. Plug it in, then open this page again.", onPick: (s) => { src = s; res.innerHTML = ""; check(); } }).refresh();
   box.addEventListener("input", check); box.addEventListener("change", check);
   twoStep(btn, btn.innerHTML, "Click again to write to the drive", () => runTask(async () => {
     btn.disabled = true;

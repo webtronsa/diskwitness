@@ -1,0 +1,48 @@
+# Temporary: makes small ReFS disks to develop the ReFS reader against.
+name: ReFS sample
+on:
+  push:
+    branches: [raid-bitlocker]
+    paths: [.github/workflows/refs-sample.yml]
+jobs:
+  make:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          mkdir D:\s | Out-Null; $v = 'D:\s\refs.vhdx'
+          "create vdisk file=$v maximum=6000 type=expandable`nselect vdisk file=$v`nattach vdisk" | Set-Content d.txt; diskpart /s d.txt
+          Start-Sleep 3
+          $n = (Get-DiskImage $v).Number
+          Initialize-Disk -Number $n -PartitionStyle GPT
+          $p = New-Partition -DiskNumber $n -UseMaximumSize -DriveLetter R
+          Format-Volume -DriveLetter R -FileSystem ReFS -NewFileSystemLabel DWTEST -Confirm:$false | Format-List
+          fsutil fsinfo refsinfo R:
+          mkdir R:\Docs\Reports, R:\Photos\2024, R:\Many, R:\Stay | Out-Null
+          $rng = [Random]::new(5)
+          function Put($path, $size) { $b = [byte[]]::new($size); $rng.NextBytes($b); [IO.File]::WriteAllBytes($path, $b) }
+          Put 'R:\tiny.txt' 300; Put 'R:\Photos\2024\Holiday picture.jpg' 350000; Put 'R:\Docs\Reports\Q3 report.pdf' 5242881
+          for ($i = 0; $i -lt 40; $i++) { foreach ($f in 'R:\Docs\Reports\pieces.bin', 'R:\Stay\other.bin') { $b = [byte[]]::new(100000); $rng.NextBytes($b); $s = [IO.File]::Open($f, 'Append'); $s.Write($b, 0, $b.Length); $s.Flush($true); $s.Close() } }
+          1..300 | % { Put "R:\Many\document number $_.txt" (200 + $_ * 7) }
+          1..20 | % { Put "R:\Stay\keep$_.bin" 9000 }
+          Write-VolumeCache R; Start-Sleep 5
+          Get-ChildItem R:\ -Recurse -File | Get-FileHash -Algorithm SHA256 | % { "$($_.Hash) $($_.Path)" } | Set-Content D:\s\files.txt -Encoding utf8
+          Get-ChildItem R:\ -Recurse | % { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.ToString('o'))|$($_.CreationTimeUtc.ToString('o'))" } | Set-Content D:\s\list.txt -Encoding utf8
+          "select vdisk file=$v`ndetach vdisk" | Set-Content e.txt; diskpart /s e.txt; Start-Sleep 2
+          Copy-Item $v D:\s\before.vhdx
+          "select vdisk file=$v`nattach vdisk" | Set-Content a.txt; diskpart /s a.txt; Start-Sleep 4
+          Get-Partition -DiskNumber (Get-DiskImage $v).Number | Format-Table
+          if (-not (Test-Path R:\)) { Get-Partition -DiskNumber (Get-DiskImage $v).Number | ? Type -eq Basic | Set-Partition -NewDriveLetter R }
+          Remove-Item R:\tiny.txt; Remove-Item R:\Photos -Recurse; Remove-Item R:\Docs\Reports -Recurse; Remove-Item 'R:\Many\*5.txt'
+          Write-VolumeCache R; Start-Sleep 5
+          diskpart /s e.txt; Start-Sleep 2
+          Move-Item $v D:\s\after.vhdx
+          7z a -mx=5 D:\refs-${{ matrix.os }}.7z D:\s\*
+          Get-Item D:\*.7z, D:\s\* | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with: { name: 'refs-${{ matrix.os }}', path: 'D:\refs-*.7z', compression-level: 0, retention-days: 3 }
