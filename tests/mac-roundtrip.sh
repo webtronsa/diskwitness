@@ -31,6 +31,7 @@ for fs in JHFS+ APFS; do
   head -c 5242881 /dev/urandom > "$m/Docs/Reports/Q3 report.pdf"
   head -c 70000   /dev/urandom > "$m/Docs/keep-me.bin"
   (cd "$m" && shasum -a 256 "tiny note.txt" "Photos/2024/Holiday picture.jpg" "Docs/Reports/Q3 report.pdf") > "$W/sums"
+  cp "$m/Docs/keep-me.bin" "$W/keep-$name"
   sync; sleep 2
   rm -f "$m/tiny note.txt"
   rm -rf "$m/Photos" "$m/Docs/Reports"
@@ -54,6 +55,22 @@ for fs in JHFS+ APFS; do
   else
     echo "FAIL $fs"; find "$out" -type f | head -30; fail=1
   fi
+  # Lose the partition table (the GPT signature survives, both copies are
+  # broken), put the partition back, and let macOS itself mount it.
+  lost="$W/lost.img"; cp "$img" "$lost"
+  last=$(($(stat -f %z "$lost") / 512 - 1))
+  dd if=/dev/zero of="$lost" bs=512 seek=2 count=32 conv=notrunc 2>/dev/null
+  dd if=/dev/zero of="$lost" bs=512 seek=$last count=1 conv=notrunc 2>/dev/null
+  "$BIN" find-partitions "$lost"
+  "$BIN" repair partitions "$lost" --at all --journal "$W/journal-$name" --yes
+  attach "$lost"
+  sleep 2; diskutil mountDisk "$DEV" >/dev/null || true
+  if cmp "$m/Docs/keep-me.bin" "$W/keep-$name"; then
+    echo "PASS $fs: lost partition put back and mounted by macOS"
+  else
+    echo "FAIL $fs: restored partition did not mount"; diskutil list "$DEV"; fail=1
+  fi
+  detach
   if find "$out" -name keep-me.bin | grep -q .; then echo "FAIL $fs: live file listed as deleted"; fail=1; fi
 done
 exit $fail

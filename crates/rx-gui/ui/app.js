@@ -241,7 +241,7 @@ PAGES.home = {
       ["carve", "radar", "blue", "Formatted or corrupted", "Find photos, documents, videos and archives by their content, even after a format."],
       ["ransom", "shield", "red", "Ransomware attack", "Identify the strain, find untouched shadow copies, salvage partly encrypted files."],
       ["recycle", "trash", "green", "Emptied Recycle Bin", "See what was deleted, from where and when, and restore with original names."],
-      ["lost", "radar", "amber", "Missing partition", "Scan a drive for NTFS, FAT and exFAT volumes that no longer show up."],
+      ["lost", "radar", "amber", "Missing partition", "Find partitions that no longer show up, and put them back into the partition table."],
       ["health", "bolt", "violet", "Is my drive failing?", "Read SMART and reliability counters and get a plain answer before you start."],
       ["image", "copy", "violet", "Failing drive", "Clone a dying disk once, skipping bad sectors, then recover from the copy."],
       ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
@@ -392,13 +392,16 @@ function twoStep(btn, label, confirmLabel, action) {
     clearTimeout(t); armed = false; btn.innerHTML = label; btn.classList.remove("danger"); action();
   };
 }
+function writesTable(p) {
+  return `<div class="table-wrap mt"><table><thead><tr><th>Sectors to write</th><th class="num">Location</th><th class="num">Size</th><th class="num">Bytes changing</th></tr></thead><tbody>${p.writes.map((w) => `<tr><td>${esc(w.what)}</td><td class="num mono">LBA ${num(Math.floor(w.offset / 512))}</td><td class="num">${bytes(w.len)}</td><td class="num">${num(w.bytes_changed)}</td></tr>`).join("")}</tbody></table></div>`;
+}
 PAGES.repair = {
   title: "Safe repair",
   sub: "Fixes damaged partition tables and boot sectors from the backups the disk keeps. You see every change first, the original sectors are saved, and any repair can be undone.",
   render(root) {
     const jf = folderField("Save the undo journal to", "A folder on a different drive");
     root.innerHTML = `
-      <div class="callout info">${ico("info")}<div><b>This is the only part of DiskWitness that writes to a drive.</b> If the drive holds irreplaceable data and may be failing, <a href="#" data-img>image it first</a> and repair the image, or recover files first.</div></div>
+      <div class="callout info">${ico("info")}<div><b>Repairs write to the drive.</b> If the drive holds irreplaceable data and may be failing, <a href="#" data-img>image it first</a> and repair the image, or recover files first.</div></div>
       <div class="card card-pad mt"><div class="card-title"><span class="step-num">1</span>Choose the drive</div><p class="card-sub">Pick the whole disk to check its partition table and every partition, or one volume.</p><div data-src></div>
         <div class="row mt"><div class="grow"></div><button class="btn primary" data-check disabled>${ico("radar")} Check for damage</button></div></div>
       <div data-out></div>
@@ -420,7 +423,7 @@ PAGES.repair = {
         ${plans.map((p, i) => `<div class="card card-pad mt"><label class="row" style="align-items:flex-start;gap:12px;cursor:pointer"><input type="checkbox" data-pl="${i}" ${p.severity === "critical" ? "checked" : ""} style="margin-top:5px">
           <div class="grow"><div class="row"><div class="card-title grow" style="margin:0">${esc(p.title)}</div><span class="pill ${p.severity === "critical" ? "red" : "amber"}">${p.severity === "critical" ? "Data unreachable" : "Advisory"}</span></div>
           <p class="small" style="margin:8px 0 4px"><b>Problem.</b> ${esc(p.problem)}</p><p class="small" style="margin:0"><b>Fix.</b> ${esc(p.fix)}</p>
-          <div class="table-wrap mt"><table><thead><tr><th>Sectors to write</th><th class="num">Location</th><th class="num">Size</th><th class="num">Bytes changing</th></tr></thead><tbody>${p.writes.map((w) => `<tr><td>${esc(w.what)}</td><td class="num mono">LBA ${num(Math.floor(w.offset / 512))}</td><td class="num">${bytes(w.len)}</td><td class="num">${num(w.bytes_changed)}</td></tr>`).join("")}</tbody></table></div></div></label></div>`).join("")}
+          ${writesTable(p)}</div></label></div>`).join("")}
         <div class="card card-pad mt"><div class="card-title"><span class="step-num">2</span>Apply</div>
           <div class="grid-2">${jf.html}<div class="field"><label class="label">&nbsp;</label><label class="row small" style="gap:8px"><input type="checkbox" data-ack> I understand DiskWitness will write to ${esc(src.title)}.</label></div></div>
           <div class="row mt"><div class="muted small grow" data-hint></div><button class="btn primary lg" data-apply disabled>${ico("check")} Repair selected</button></div></div>
@@ -843,9 +846,46 @@ async function showDisk(out, src) {
 }
 
 // ============================================================ LOST PARTITIONS
+function restorePartitions(run, src, found) {
+  const box = $("[data-plan]", run), prev = $("[data-prev]", run);
+  const ticks = $$("[data-v]", run);
+  const chosen = () => ticks.filter((c) => c.checked).map((c) => found[+c.dataset.v].offset);
+  const reset = () => { box.innerHTML = ""; prev.disabled = !chosen().length; };
+  ticks.forEach((c) => (c.onchange = reset));
+  reset();
+  prev.onclick = () => runTask(async () => {
+    const offsets = chosen();
+    let p;
+    try { p = await call("partitions_plan", { source: src.path, offsets }); } catch { return; }
+    const jf = folderField("Save the undo journal to", "A folder on a different drive");
+    box.innerHTML = `<div class="card card-pad mt"><div class="card-title"><span class="step-num">2</span>${esc(p.title)}</div>
+      <p class="small" style="margin:8px 0 4px">${esc(p.problem)}</p><p class="small" style="margin:0">${esc(p.fix)}</p>
+      ${writesTable(p)}
+      <div class="grid-2 mt">${jf.html}<div class="field"><label class="label">&nbsp;</label><label class="row small" style="gap:8px"><input type="checkbox" data-ack> I understand DiskWitness will write to ${esc(src.title)}.</label></div></div>
+      <div class="row mt"><div class="muted small grow" data-hint></div><button class="btn primary lg" data-apply disabled>${ico("check")} Put back</button></div></div><div data-res></div>`;
+    const getJ = jf.bind(box), btn = $("[data-apply]", box), hint = $("[data-hint]", box), ack = $("[data-ack]", box), card = box.firstElementChild;
+    const validate = () => {
+      btn.disabled = !getJ() || !ack.checked;
+      hint.textContent = !getJ() ? "Choose where to save the undo journal." : !ack.checked ? "Tick the confirmation box." : "Ready. You will be asked to click twice.";
+    };
+    card.addEventListener("input", validate); card.addEventListener("change", validate);
+    validate();
+    twoStep(btn, btn.innerHTML, `Click again to write to ${src.title}`, () => runTask(async () => {
+      btn.disabled = true;
+      const res = $("[data-res]", box);
+      res.innerHTML = `<div class="card card-pad mt row"><div class="spinner"></div> Saving journal, writing and verifying…</div>`;
+      try {
+        const j = await call("partitions_restore", { source: src.path, offsets, journalDir: getJ() });
+        res.innerHTML = `<div class="callout good mt">${ico("check")}<div><b>Done and verified.</b> Unplug and reconnect the drive, or restart, so the system reads the new table.<div class="small">Undo journal: <span class="mono">${esc(j)}</span>. To undo, open it on the Repair page.</div></div></div>`;
+        prev.disabled = true; ticks.forEach((c) => (c.disabled = true));
+      } catch { res.innerHTML = ""; btn.disabled = false; }
+    }));
+    box.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
 PAGES.lost = {
   title: "Find lost partitions",
-  sub: "Searches a whole drive for NTFS, FAT and exFAT boot sectors, including partitions missing from the table.",
+  sub: "Searches a whole drive for Windows, Linux and Mac volumes the partition table no longer lists, and puts them back. Undoable.",
   render(root) {
     root.innerHTML = `<div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Choose a physical disk or image</div><p class="card-sub">Scan the whole disk, not a volume: lost partitions are outside any volume.</p><div data-src></div>
       <div class="row mt"><div class="spacer"></div><button class="btn primary lg" data-start disabled>${ico("radar")} Search</button></div></div><div data-run class="mt"></div>`;
@@ -862,10 +902,17 @@ PAGES.lost = {
       try {
         const found = await call("find_partitions", { path: src.path });
         pc.set(100, `Finished. ${found.length} volume(s) found.`); pc.done();
-        run.insertAdjacentHTML("beforeend", found.length ? `<div class="table-wrap mt"><table><thead><tr><th>Filesystem</th><th class="num">Offset</th><th class="num">Start (LBA)</th><th class="num">Size</th><th>Label / OEM</th></tr></thead><tbody>${found.map((f) => `<tr><td><span class="pill blue">${esc(f.info.kind)}</span></td><td class="num mono">${hex(f.offset)}</td><td class="num mono">${num(f.offset / 512)}</td><td class="num">${bytes(f.info.total_sectors * f.info.bytes_per_sector)}</td><td>${esc(f.info.label_or_oem)}</td></tr>`).join("")}</tbody></table></div>
-          <div class="callout info mt">${ico("info")}<div>Compare these with the partition table under <a data-drv>Drives & partitions</a>. A volume found here but missing there is a lost partition. Rebuilding the table arrives with the repair engine (Phase 2). Until then, recover its files with Deleted files.</div></div>`
-          : `<div class="card mt"><div class="empty">${ico("radar")}<h3>No boot sectors found</h3><div>The disk may use a filesystem DiskWitness doesn't detect yet, or the boot sectors are overwritten. File carving can still find data.</div></div></div>`);
-        const dl = $("[data-drv]", run); if (dl) dl.onclick = () => go("drives");
+        if (!found.length) {
+          run.insertAdjacentHTML("beforeend", `<div class="card mt"><div class="empty">${ico("radar")}<h3>No intact volumes found</h3><div>The start of each volume may be damaged. <a href="#" data-go="repair">Repair</a> can fix boot sectors of partitions still in the table, and Deep scan can still find files.</div></div></div>`);
+        } else {
+          const lost = found.filter((f) => f.restorable);
+          const pill = (f) => f.status === "in_table" ? `<span class="pill green">In the table</span>` : f.status === "covered" ? `<span class="pill">Space reused</span>` : `<span class="pill amber">Lost</span>`;
+          run.insertAdjacentHTML("beforeend", `<div class="table-wrap mt"><table><thead><tr><th></th><th>Volume</th><th>Status</th><th class="num">Size</th><th class="num">Starts at (LBA)</th></tr></thead><tbody>${found.map((f, i) => `<tr><td>${f.restorable ? `<input type="checkbox" data-v="${i}" aria-label="Put back ${esc(f.fs)} volume at LBA ${num(f.offset / 512)}" ${f.conflict ? "" : "checked"}>` : ""}</td><td><span class="pill blue">${esc(f.fs)}</span> ${esc(f.label)}${f.note ? `<div class="muted small" style="white-space:normal;margin-top:4px">${esc(f.note)}</div>` : ""}</td><td>${pill(f)}</td><td class="num" style="white-space:nowrap">${bytes(f.len)}</td><td class="num mono">${num(f.offset / 512)}</td></tr>`).join("")}</tbody></table></div>
+            ${lost.length ? `<div class="row mt"><div class="muted small grow">Tick the partitions to put back. The next step shows every change before anything is written.</div><button class="btn primary" data-prev>${ico("radar")} Preview changes</button></div><div data-plan></div>`
+              : `<div class="callout good mt">${ico("check")}<div><b>No partition can be put back.</b> ${found.every((f) => f.status === "in_table") ? "Every volume found is already in the partition table." : "See the notes above."} If files are missing, try <a href="#" data-go="undelete">Deleted files</a>.</div></div>`}`);
+          if (lost.length) restorePartitions(run, src, found);
+        }
+        $$("[data-go]", run).forEach((a) => (a.onclick = (e) => { e.preventDefault(); go(a.dataset.go); }));
       } catch { pc.done(); }
       start.disabled = false;
     });
@@ -1102,6 +1149,13 @@ async function mockInvoke(cmd) {
   const M = {
     system_info: { is_admin: false, os: "windows", version: "0.4.0" },
     list_carvers: new Array(11).fill(0),
+    find_partitions: [
+      { offset: 1048576, len: 104857600, fs: "FAT32", label: "SYSTEM", status: "in_table", conflict: false, restorable: false, note: "" },
+      { offset: 122683392, len: 499900000256, fs: "NTFS", label: "", status: "lost", conflict: false, restorable: true, note: "" },
+      { offset: 500100000768, len: 250000000000, fs: "ext4", label: "home", status: "lost", conflict: true, restorable: true, note: "Overlaps another volume found here, so only one of them can be current. Check which holds your files before choosing." },
+      { offset: 760000000000, len: 9000000000, fs: "exFAT", label: "", status: "covered", conflict: false, restorable: false, note: "Its space now belongs to partition 3 (Linux filesystem). Recover its files instead." } ],
+    partitions_plan: { id: "lost-partitions", title: "Put back 1 lost partition(s)", problem: "The partition table does not list: NTFS, 499.9 GB. The volume(s) are still on the drive.", fix: "Add the volume(s) to the existing GPT. Only the partition table is written; the volumes and their files are not touched.", severity: "critical", writes: [{ offset: 1024, what: "primary GPT partition list", len: 16384, bytes_changed: 71 }, { offset: 512, what: "primary GPT header (LBA 1)", len: 512, bytes_changed: 8 }] },
+    partitions_restore: "D:\\Undo\\diskwitness-repair-1782000000-lost-partitions.json",
     repair_check: [
       { id: "gpt-primary", title: "Restore the primary GPT from its backup", problem: "The primary GPT partition table at the start of the disk is missing or damaged, so Windows and macOS may show the disk as empty or uninitialised.", fix: "Rebuild it from the intact backup copy at the end of the disk (128 partition slot(s)). Partitions and files are not touched.", severity: "critical", writes: [{ offset: 512, what: "primary GPT header (LBA 1)", len: 512, bytes_changed: 92 }] },
       { id: "boot-ntfs@1048576", title: "Restore the NTFS boot sector of partition 2 “Data”", problem: "The NTFS boot sector of partition 2 “Data” (999.0 GB) is damaged, so Windows shows it as RAW and offers to format it. Do not format it.", fix: "Copy NTFS's own backup boot sector (the last sector of the volume) over the damaged one. The MFT and files are not touched.", severity: "critical", writes: [{ offset: 1048576, what: "NTFS boot sector of partition 2 “Data”", len: 512, bytes_changed: 498 }] },

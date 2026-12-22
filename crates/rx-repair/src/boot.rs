@@ -23,7 +23,7 @@ fn read(src: &dyn BlockSource, off: u64, len: usize) -> Option<Vec<u8>> {
 }
 
 /// Do the structures this boot sector describes still exist at `off`?
-fn structures_ok(src: &dyn BlockSource, off: u64, b: &[u8], info: &BootInfo) -> bool {
+pub(crate) fn structures_ok(src: &dyn BlockSource, off: u64, b: &[u8], info: &BootInfo) -> bool {
     let bps = info.bytes_per_sector as u64;
     match info.kind {
         FsKind::Ntfs => {
@@ -51,7 +51,7 @@ fn exfat_checksum(region: &[u8], bps: usize) -> u32 {
         .fold(0u32, |c, (_, &b)| c.rotate_right(1).wrapping_add(b as u32))
 }
 
-fn exfat_region_ok(region: &[u8], bps: usize) -> bool {
+pub(crate) fn exfat_region_ok(region: &[u8], bps: usize) -> bool {
     if region.len() < bps * 12 {
         return false;
     }
@@ -195,12 +195,12 @@ pub fn diagnose(src: &dyn BlockSource) -> Vec<Plan> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rx_media::MemSource;
 
     /// Minimal FAT32 volume: boot sector + backup + FAT.
-    fn fat32(sectors: u64) -> Vec<u8> {
+    pub fn fat32(sectors: u64) -> Vec<u8> {
         let mut v = vec![0u8; (sectors * 512) as usize];
         let b = &mut v[0..512];
         b[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);

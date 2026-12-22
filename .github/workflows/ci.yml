@@ -68,6 +68,18 @@ jobs:
       - run: cargo build -p diskwitness
       - run: tests/repair-roundtrip.sh
 
+  lost-partitions:
+    # Phase 2: put deleted partitions back on real GPT and MBR disks.
+    name: lost partitions round-trip (GPT, MBR, 5 filesystems, undo)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y jq ntfs-3g dosfstools exfatprogs hfsprogs
+      - run: cargo build -p diskwitness
+      - run: tests/lost-roundtrip.sh
+
   forensics:
     # Evidence images made by libewf, an independent tool.
     name: forensic tools (E01, search, timeline, hash sets, case log)

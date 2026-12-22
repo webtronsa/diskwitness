@@ -56,7 +56,8 @@ Get the Windows installer or the Mac disk image from the **[download page](https
 | `diskwitness image <disk> <file>` | Copy a disk around bad sectors; resumable, with a coverage map |
 | `diskwitness health` | SMART and reliability counters with a plain verdict |
 | `diskwitness info <disk or image>` | Partitions and filesystems, using the backup GPT if needed |
-| `diskwitness find-partitions <disk>` | Search for lost NTFS, FAT and exFAT partitions |
+| `diskwitness find-partitions <disk>` | Search for lost Windows, Linux and Mac partitions |
+| `diskwitness repair partitions <disk> --at <offset>` | Put lost partitions back into the table, with undo |
 | `diskwitness repair check`, `apply`, `undo` | Repair GPT and NTFS/FAT32/exFAT boot sectors from their own backups. The only command that writes to a disk |
 | `diskwitness search <disk or image> <words…>` | Find text in every sector, including deleted files and unused space |
 | `diskwitness timeline <disk or image> <file.csv>` | When files were created and changed, live and deleted |

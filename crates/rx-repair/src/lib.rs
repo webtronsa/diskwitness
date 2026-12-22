@@ -15,6 +15,7 @@
 
 pub mod boot;
 pub mod gpt;
+pub mod lost;
 mod target;
 
 use anyhow::{bail, Context, Result};

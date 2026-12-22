@@ -22,7 +22,20 @@ impl Header {
     fn size(&self) -> usize {
         le32(&self.raw, 12) as usize
     }
-    fn array_bytes(&self) -> usize {
+    /// A header for a new table; locations are filled in by [`build`].
+    pub fn template(raw: Vec<u8>) -> Self {
+        Self {
+            my_lba: 0,
+            alt_lba: 0,
+            last_usable: le64(&raw, 48),
+            entries_lba: 0,
+            n_entries: le32(&raw, 80),
+            entry_size: le32(&raw, 84),
+            entries_crc: le32(&raw, 88),
+            raw,
+        }
+    }
+    pub fn array_bytes(&self) -> usize {
         self.n_entries as usize * self.entry_size as usize
     }
     fn array_sectors(&self) -> u64 {
@@ -61,7 +74,7 @@ pub(crate) fn parse(b: &[u8]) -> Option<Header> {
 }
 
 /// Build a header sector from a template with new locations, CRC recomputed.
-fn build(t: &Header, my: u64, alt: u64, entries_lba: u64) -> Vec<u8> {
+pub(crate) fn build(t: &Header, my: u64, alt: u64, entries_lba: u64) -> Vec<u8> {
     let mut b = t.raw.clone();
     b[24..32].copy_from_slice(&my.to_le_bytes());
     b[32..40].copy_from_slice(&alt.to_le_bytes());
@@ -72,14 +85,14 @@ fn build(t: &Header, my: u64, alt: u64, entries_lba: u64) -> Vec<u8> {
     b
 }
 
-struct Copy {
-    header: Header,
+pub(crate) struct Copy {
+    pub header: Header,
     /// Entry array padded to whole sectors.
-    array: Vec<u8>,
-    array_ok: bool,
+    pub array: Vec<u8>,
+    pub array_ok: bool,
 }
 
-fn read_copy(src: &dyn BlockSource, lba: u64) -> Option<Copy> {
+pub(crate) fn read_copy(src: &dyn BlockSource, lba: u64) -> Option<Copy> {
     let header = parse(&src.read_vec(lba * SECTOR, 512).ok()?)?;
     if header.my_lba != lba {
         return None;
@@ -102,10 +115,36 @@ fn read(src: &dyn BlockSource, off: u64, len: usize) -> Vec<u8> {
     src.read_vec(off, len).unwrap_or_else(|_| vec![0; len])
 }
 
+/// Does this disk run on a plain MBR table? Then any GPT on it is a leftover
+/// from before it was converted, and restoring that would hide live partitions.
+pub(crate) fn mbr_in_use(mbr: &[u8]) -> bool {
+    let types = || mbr[446..510].as_chunks::<16>().0.iter().map(|e| e[4]);
+    mbr[510..512] == [0x55, 0xAA] && types().any(|t| t != 0) && types().all(|t| t != 0xEE)
+}
+
+/// Sector 0 for a GPT disk, keeping the boot code already there.
+pub(crate) fn protective_mbr(mbr: &[u8], last: u64) -> Vec<u8> {
+    let mut new = mbr.to_vec();
+    new[446..510].fill(0);
+    let e = &mut new[446..462];
+    e[1..4].copy_from_slice(&[0x00, 0x02, 0x00]);
+    e[4] = 0xEE;
+    e[5..8].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
+    e[8..12].copy_from_slice(&1u32.to_le_bytes());
+    e[12..16].copy_from_slice(&(last.min(0xFFFF_FFFF) as u32).to_le_bytes());
+    new[510] = 0x55;
+    new[511] = 0xAA;
+    new
+}
+
 pub fn diagnose(src: &dyn BlockSource) -> Vec<Plan> {
     let mut plans = Vec::new();
     let sectors = src.size() / SECTOR;
     if sectors < 68 {
+        return plans;
+    }
+    let mbr = read(src, 0, 512);
+    if mbr_in_use(&mbr) {
         return plans;
     }
     let last = sectors - 1;
@@ -201,18 +240,8 @@ pub fn diagnose(src: &dyn BlockSource) -> Vec<Plan> {
     }
 
     // ---- protective MBR
-    let mbr = read(src, 0, 512);
     if (p_good || b_good) && !(mbr[510] == 0x55 && mbr[511] == 0xAA) {
-        let mut new = mbr.clone();
-        new[446..510].fill(0);
-        let e = &mut new[446..462];
-        e[1..4].copy_from_slice(&[0x00, 0x02, 0x00]);
-        e[4] = 0xEE;
-        e[5..8].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
-        e[8..12].copy_from_slice(&1u32.to_le_bytes());
-        e[12..16].copy_from_slice(&(last.min(0xFFFF_FFFF) as u32).to_le_bytes());
-        new[510] = 0x55;
-        new[511] = 0xAA;
+        let new = protective_mbr(&mbr, last);
         plans.push(Plan {
             id: "mbr-protective".into(),
             title: "Restore the protective MBR".into(),
@@ -327,6 +356,18 @@ pub(crate) mod tests {
         assert_eq!(p.severity, Severity::Advisory);
         apply_mem(&mut d, p);
         assert_eq!(d, good);
+    }
+
+    #[test]
+    fn leftover_gpt_on_an_mbr_disk_is_not_restored() {
+        let mut d = disk();
+        d[512..1024].fill(0);
+        d[446 + 4] = 0x07; // converted: sector 0 now lists a real partition
+        assert!(crate::gpt::diagnose(&MemSource {
+            name: "d".into(),
+            data: d
+        })
+        .is_empty());
     }
 
     #[test]

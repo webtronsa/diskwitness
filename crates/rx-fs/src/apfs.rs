@@ -33,7 +33,7 @@ pub fn detect(src: &dyn BlockSource) -> bool {
 }
 
 /// Fletcher-64 as used by APFS object headers.
-fn checksum_ok(b: &[u8]) -> bool {
+pub fn checksum_ok(b: &[u8]) -> bool {
     const M: u64 = 0xFFFF_FFFF;
     let (mut s1, mut s2) = (0u64, 0u64);
     for w in b[8..].as_chunks::<4>().0 {

@@ -1,8 +1,6 @@
 //! Boot-sector identification for NTFS, FAT12/16/32 and exFAT. Used by the
-//! lost-partition scan to find orphaned volumes and by the repair engine
-//! (Phase 2) to check backup boot sectors.
+//! repair engine to find lost partitions and check backup boot sectors.
 
-use rx_media::BlockSource;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -112,38 +110,6 @@ pub fn identify(b: &[u8]) -> Option<BootInfo> {
             .trim()
             .to_string(),
     })
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct FoundVolume {
-    pub offset: u64,
-    pub info: BootInfo,
-}
-
-/// Lost-partition scan: look for boot sectors at every `step` bytes
-/// (default 1 MiB-aligned plus classic 63-sector CHS alignment).
-pub fn scan_volumes(
-    src: &dyn BlockSource,
-    step: u64,
-    mut progress: impl FnMut(u64),
-) -> Vec<FoundVolume> {
-    let mut found = Vec::new();
-    let mut off = 0u64;
-    let step = step.max(512);
-    while off + 512 <= src.size() {
-        for cand in [off, off + 63 * 512] {
-            if let Ok(b) = src.read_vec(cand, 512) {
-                if let Some(info) = identify(&b) {
-                    if !found.iter().any(|f: &FoundVolume| f.offset == cand) {
-                        found.push(FoundVolume { offset: cand, info });
-                    }
-                }
-            }
-        }
-        off += step;
-        progress(off);
-    }
-    found
 }
 
 #[cfg(test)]

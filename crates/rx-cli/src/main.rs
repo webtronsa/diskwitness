@@ -25,13 +25,8 @@ struct Cli {
 enum Cmd {
     /// Show size, partition table and filesystems of a disk, device or image
     Info { source: PathBuf },
-    /// Scan for lost partitions by looking for boot sectors
-    FindPartitions {
-        source: PathBuf,
-        /// Step between probes in bytes (default 1 MiB)
-        #[arg(long, default_value_t = 1 << 20)]
-        step: u64,
-    },
+    /// Search a whole disk for lost partitions. Read-only.
+    FindPartitions { source: PathBuf },
     /// Clone a disk or device to an image, skipping bad sectors (resumable)
     Image {
         source: PathBuf,
@@ -173,6 +168,19 @@ enum RepairCmd {
         /// Repair id from `check`, or `all`
         #[arg(long)]
         id: String,
+        /// Folder for the undo journal, on a different drive
+        #[arg(long)]
+        journal: PathBuf,
+        /// Confirm that you want to write to this disk
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Put lost partitions back into the partition table. Undoable.
+    Partitions {
+        source: PathBuf,
+        /// Offset from `find-partitions` (repeatable), or `all` for every one that is clearly lost
+        #[arg(long, required = true)]
+        at: Vec<String>,
         /// Folder for the undo journal, on a different drive
         #[arg(long)]
         journal: PathBuf,
@@ -600,23 +608,17 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
                 );
             }
         }
-        Cmd::FindPartitions { source, step } => {
+        Cmd::FindPartitions { source } => {
             let src = FileSource::open(&source)?;
-            let found = rx_fs::bootsector::scan_volumes(&src, step, |_| {});
+            let found = rx_repair::lost::find(&src, |_| {});
             if found.is_empty() {
-                println!("no boot sectors found");
+                println!("no intact volumes found");
             }
-            for f in found {
-                println!(
-                    "offset {:>14} (LBA {:>12}): {:?}  {}  {} sectors x {}  label/OEM '{}'",
-                    f.offset,
-                    f.offset / 512,
-                    f.info.kind,
-                    human(f.info.total_sectors * f.info.bytes_per_sector as u64),
-                    f.info.total_sectors,
-                    f.info.bytes_per_sector,
-                    f.info.label_or_oem
-                );
+            for v in &found {
+                print_volume(v);
+            }
+            if found.iter().any(|v| v.restorable) {
+                println!("To put lost partitions back: diskwitness repair partitions {} --at <offset> --journal <folder on another drive>", source.display());
             }
         }
         Cmd::Image {
@@ -1241,6 +1243,26 @@ fn undelete(
     Ok(())
 }
 
+fn print_volume(v: &rx_repair::lost::Volume) {
+    use rx_repair::lost::Status;
+    let status = match v.status {
+        Status::InTable => "in table",
+        Status::Lost => "LOST",
+        Status::Covered => "overwritten in table",
+    };
+    println!(
+        "offset {:>14} (LBA {:>12}): {:<6} {:>10}  {status}  {}",
+        v.offset,
+        v.offset / 512,
+        v.fs,
+        human(v.len),
+        v.label
+    );
+    if !v.note.is_empty() {
+        println!("    {}", v.note);
+    }
+}
+
 fn print_plan(p: &rx_repair::Plan) {
     println!(
         "[{}] {}  ({})",
@@ -1305,6 +1327,40 @@ fn repair(rc: RepairCmd) -> Result<()> {
                 let j = rx_repair::apply(&path, p, &journal)?;
                 println!("repaired: {}  (undo journal: {})", p.title, j.display());
             }
+        }
+        RepairCmd::Partitions {
+            source,
+            at,
+            journal,
+            yes,
+        } => {
+            let src = FileSource::open(&source)?;
+            let offsets: Vec<u64> = if at.iter().any(|a| a == "all") {
+                rx_repair::lost::find(&src, |_| {})
+                    .iter()
+                    .filter(|v| v.restorable && !v.conflict)
+                    .map(|v| v.offset)
+                    .collect()
+            } else {
+                at.iter()
+                    .map(|a| {
+                        a.parse()
+                            .with_context(|| format!("'{a}' is not an offset in bytes"))
+                    })
+                    .collect::<Result<_>>()?
+            };
+            if offsets.is_empty() {
+                bail!("no lost partition can be put back automatically (run `diskwitness find-partitions` to see why)");
+            }
+            let plan = rx_repair::lost::plan(&src, &offsets)?;
+            drop(src);
+            print_plan(&plan);
+            if !yes {
+                bail!("nothing written. Add --yes to put the partition(s) back.");
+            }
+            guard_output(&source, &journal)?;
+            let j = rx_repair::apply(&source.to_string_lossy(), &plan, &journal)?;
+            println!("done: {}  (undo journal: {})", plan.title, j.display());
         }
         RepairCmd::Undo {
             journal,

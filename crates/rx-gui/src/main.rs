@@ -376,15 +376,12 @@ async fn read_hex(path: String, offset: u64, len: usize) -> CmdResult<Vec<u8>> {
 }
 
 #[tauri::command]
-async fn find_partitions(
-    app: AppHandle,
-    path: String,
-) -> CmdResult<Vec<rx_fs::bootsector::FoundVolume>> {
+async fn find_partitions(app: AppHandle, path: String) -> CmdResult<Vec<rx_repair::lost::Volume>> {
     blocking(move || {
         let src = FileSource::open(&path).map_err(err)?;
         let total = src.size();
         let mut th = Throttle::new();
-        Ok(rx_fs::bootsector::scan_volumes(&src, 1 << 20, |pos| {
+        Ok(rx_repair::lost::find(&src, |pos| {
             if th.ready() {
                 emit(
                     &app,
@@ -1136,6 +1133,35 @@ async fn repair_apply(
     .await
 }
 
+/// Preview of putting lost partitions back. Read-only.
+#[tauri::command]
+async fn partitions_plan(source: String, offsets: Vec<u64>) -> CmdResult<rx_repair::Plan> {
+    blocking(move || {
+        let src = FileSource::open(&source).map_err(err)?;
+        rx_repair::lost::plan(&src, &offsets).map_err(err)
+    })
+    .await
+}
+
+/// Put lost partitions back. Returns the undo journal's path.
+#[tauri::command]
+async fn partitions_restore(
+    source: String,
+    offsets: Vec<u64>,
+    journal_dir: String,
+) -> CmdResult<String> {
+    blocking(move || {
+        let dir = PathBuf::from(&journal_dir);
+        guard_output(&source, &dir)?;
+        let src = FileSource::open(&source).map_err(err)?;
+        let plan = rx_repair::lost::plan(&src, &offsets).map_err(err)?;
+        drop(src);
+        let journal = rx_repair::apply(&source, &plan, &dir).map_err(err)?;
+        Ok(journal.display().to_string())
+    })
+    .await
+}
+
 #[derive(Serialize)]
 struct JournalInfo {
     title: String,
@@ -1594,6 +1620,8 @@ fn main() {
             disk_health,
             repair_check,
             repair_apply,
+            partitions_plan,
+            partitions_restore,
             repair_journal,
             repair_undo,
             case_new,
