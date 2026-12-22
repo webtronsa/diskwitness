@@ -20,7 +20,7 @@ for fs in ntfs fat32 exfat ext4 ext3; do
     exfat) mkfs.exfat -L DWTEST "$img" >/dev/null; mopt="-t exfat" ;;
   esac
   case $fs in
-    ext*) sudo mount $mopt -o loop "$img" "$WORK/mnt"; sudo chown "$(id -u):$(id -g)" "$WORK/mnt" ;;
+    ext*) sudo mount $mopt -o loop "$img" "$WORK/mnt"; sudo chown -R "$(id -u):$(id -g)" "$WORK/mnt" ;;
     *)    sudo mount $mopt -o loop,uid=$(id -u),gid=$(id -g) "$img" "$WORK/mnt" ;;
   esac
   m="$WORK/mnt"
