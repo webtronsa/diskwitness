@@ -155,6 +155,35 @@ pub fn ccm_open(key: &[u8], nonce: &[u8; 12], tag: &[u8; 16], data: &[u8]) -> Op
     (mac == *tag).then_some(out)
 }
 
+/// The other direction, for tests: tag, then the sealed data.
+#[cfg(test)]
+pub fn ccm_seal(key: &[u8], nonce: &[u8; 12], data: &[u8]) -> Vec<u8> {
+    let k = Aes::new(key).unwrap();
+    let block = |first: u8, n: u32| {
+        let mut b = [0u8; 16];
+        b[0] = first;
+        b[1..13].copy_from_slice(nonce);
+        b[13..].copy_from_slice(&n.to_be_bytes()[1..]);
+        b
+    };
+    let mut mac = block(0x3A, data.len() as u32);
+    k.encrypt(&mut mac);
+    for c in data.chunks(16) {
+        mac.iter_mut().zip(c).for_each(|(m, c)| *m ^= c);
+        k.encrypt(&mut mac);
+    }
+    let mut s0 = block(2, 0);
+    k.encrypt(&mut s0);
+    xor(&mut mac, &s0);
+    let mut out = mac.to_vec();
+    for (i, c) in data.chunks(16).enumerate() {
+        let mut s = block(2, i as u32 + 1);
+        k.encrypt(&mut s);
+        out.extend(c.iter().zip(s).map(|(c, s)| c ^ s));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

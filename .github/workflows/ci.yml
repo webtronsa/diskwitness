@@ -108,7 +108,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y cryptsetup-bin xz-utils
-      - run: git clone -q --depth 1 --branch v2.7.5 https://gitlab.com/cryptsetup/cryptsetup.git ../cryptsetup
+      - run: git clone -q --depth 1 --branch v2.8.9 https://gitlab.com/cryptsetup/cryptsetup.git ../cryptsetup
       - run: cargo build -p diskwitness
       - run: tests/bitlocker-roundtrip.sh ../cryptsetup/tests/bitlk-images.tar.xz
 

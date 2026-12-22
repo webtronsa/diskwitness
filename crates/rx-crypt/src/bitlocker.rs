@@ -17,6 +17,13 @@ const SIGNATURE: &[u8; 8] = b"-FVE-FS-";
 const GUID: [u8; 16] = [
     0x3b, 0xd6, 0x67, 0x49, 0x29, 0x2e, 0xd8, 0x4a, 0x83, 0x99, 0xf6, 0xa3, 0x39, 0xe3, 0xd0, 0x01,
 ];
+/// 92A84D3B-DD80-4D0E-9E4E-B1E3284EAED8: Windows 8 and later, when a volume was
+/// encrypted while in use. Laid out the same, with a log of the progress.
+const GUID_IN_USE: [u8; 16] = [
+    0x3b, 0x4d, 0xa8, 0x92, 0x80, 0xdd, 0x0e, 0x4d, 0x9e, 0x4e, 0xb1, 0xe3, 0x28, 0x4e, 0xae, 0xd8,
+];
+/// Windows Vista leaves this much at the start unencrypted, in place.
+const VISTA_PLAIN: u64 = 16 * 512;
 /// Space set aside for each copy of the metadata.
 const METADATA: u64 = 64 << 10;
 
@@ -125,8 +132,10 @@ pub struct Volume {
     sector: u64,
     metadata: Vec<u8>,
     copies: [u64; 3],
+    copy_len: u64,
     header_at: u64,
     header_len: u64,
+    vista: bool,
 }
 
 /// Is this the first sector of a BitLocker volume?
@@ -139,13 +148,23 @@ fn offsets_at(head: &[u8]) -> Option<usize> {
     if head.len() < 512 {
         return None;
     }
-    if head[3..11] == *SIGNATURE && head[160..176] == GUID {
+    if head[3..11] == *SIGNATURE && (head[160..176] == GUID || head[160..176] == GUID_IN_USE) {
         Some(176)
     } else if head[3..11] == *b"MSWIN4.1" && head[424..440] == GUID {
         Some(440) // BitLocker To Go, disguised as FAT32
     } else {
         None
     }
+}
+
+/// Vista keeps the place of the first copy where NTFS has its second file
+/// table, counted in clusters. Later versions leave that field empty.
+fn vista_offset(head: &[u8]) -> Option<u64> {
+    if head.len() < 512 || head[3..11] != *SIGNATURE {
+        return None;
+    }
+    let cluster = u16_at(head, 11) as u64 * head[13] as u64;
+    u64_at(head, 56).checked_mul(cluster).filter(|&o| o > 0)
 }
 
 fn guid(b: &[u8]) -> String {
@@ -155,22 +174,29 @@ fn guid(b: &[u8]) -> String {
 impl Volume {
     pub fn open(vol: &dyn BlockSource) -> Result<Self> {
         let head = vol.read_vec(0, 512)?;
-        let Some(at) = offsets_at(&head) else {
-            if detect(&head) {
-                bail!("this kind of BitLocker volume (Windows Vista, or encryption that was still in progress) is not supported yet");
-            }
-            bail!("this is not a BitLocker volume");
-        };
         let sector = u16_at(&head, 11) as u64;
         if !matches!(sector, 512 | 1024 | 2048 | 4096) {
             bail!("unsupported sector size {sector}");
         }
-        let listed = [0, 1, 2].map(|i| u64_at(&head, at + i * 8));
+        let listed = if let Some(at) = offsets_at(&head) {
+            [0, 1, 2].map(|i| u64_at(&head, at + i * 8))
+        } else if let Some(first) = vista_offset(&head) {
+            // Only the first is listed here; it knows where the others are.
+            let b = vol.read_vec(first, 64)?;
+            if b.len() < 64 || b[..8] != *SIGNATURE {
+                bail!("the first copy of the BitLocker metadata is damaged");
+            }
+            [first, u64_at(&b, 40), u64_at(&b, 48)]
+        } else if detect(&head) {
+            bail!("this kind of BitLocker volume is not known");
+        } else {
+            bail!("this is not a BitLocker volume");
+        };
         // Any intact copy will do; failing that, one with only a bad checksum.
         let mut reason = None;
         for strict in [true, false] {
             for o in listed {
-                match Self::metadata(vol, o, sector, strict) {
+                match Self::metadata(vol, &head, o, strict) {
                     Ok(v) => return Ok(v),
                     Err(e) => reason = Some(e),
                 }
@@ -179,20 +205,28 @@ impl Volume {
         Err(reason.unwrap()).context("all three copies of the BitLocker metadata are damaged")
     }
 
-    fn metadata(vol: &dyn BlockSource, at: u64, sector: u64, strict: bool) -> Result<Self> {
+    fn metadata(vol: &dyn BlockSource, head: &[u8], at: u64, strict: bool) -> Result<Self> {
+        let sector = u16_at(head, 11) as u64;
         let b = vol.read_vec(at, METADATA as usize)?;
         if b.len() < 112 || b[..8] != *SIGNATURE {
             bail!("no metadata at byte {at}");
         }
-        if u16_at(&b, 10) != 2 {
-            bail!("unsupported metadata version {}", u16_at(&b, 10));
+        let vista = match u16_at(&b, 10) {
+            1 => true,
+            2 => false,
+            n => bail!("unsupported metadata version {n}"),
+        };
+        // A volume caught in the middle of this has a log of which parts are
+        // done, in a form nobody has published. Guessing would mix up data.
+        if head[160..176] == GUID_IN_USE && !matches!(u16_at(&b, 12), 1 | 4) {
+            bail!("Windows was still encrypting this volume while it was in use, and only Windows can open it in that state");
         }
         let size = u32_at(&b, 64) as usize;
         if size < 48 || u32_at(&b, 72) != 48 || 64 + size > b.len() {
             bail!("damaged metadata at byte {at}");
         }
         // The validation block after the metadata holds its CRC-32.
-        let whole = u16_at(&b, 8) as usize * 16;
+        let whole = u16_at(&b, 8) as usize * if vista { 1 } else { 16 };
         if strict && whole >= 64 + size && whole + 8 <= b.len() {
             let stored = u32_at(&b, whole + 4);
             if u16_at(&b, whole) >= 8 && crc32(&b[..whole]) != stored {
@@ -220,6 +254,8 @@ impl Volume {
             sector,
             metadata: b[112..64 + size].to_vec(),
             copies: [32, 40, 48].map(|o| u64_at(&b, o)),
+            copy_len: METADATA,
+            vista,
             header_at: u64_at(&b, 56),
             header_len: u32_at(&b, 28) as u64 * sector,
         };
@@ -253,6 +289,16 @@ impl Volume {
                 _ => {}
             }
         }
+        if vista {
+            let cluster = sector * head[13] as u64;
+            if !cluster.is_power_of_two() {
+                bail!("damaged volume header");
+            }
+            v.encrypted = v.size;
+            v.copies[0] = vista_offset(head).unwrap_or(at);
+            v.copy_len = 0x4000u64.next_multiple_of(cluster);
+            return Ok(v);
+        }
         let fits = |o: u64, l: u64| o.checked_add(l).is_some_and(|e| e <= v.size);
         if v.header_len == 0
             || v.header_len > 16 << 20
@@ -282,8 +328,10 @@ impl Volume {
             size: self.size,
             sector: self.sector,
             copies: self.copies,
+            copy_len: self.copy_len,
             header_at: self.header_at,
             header_len: self.header_len,
+            vista: self.vista,
         })
     }
 
@@ -486,8 +534,10 @@ pub struct Unlocked {
     size: u64,
     sector: u64,
     copies: [u64; 3],
+    copy_len: u64,
     header_at: u64,
     header_len: u64,
+    vista: bool,
 }
 
 impl Unlocked {
@@ -499,14 +549,26 @@ impl Unlocked {
         below: ReadBelow,
     ) -> Result<(), rx_media::MediaError> {
         // The metadata and the moved boot sectors read as empty space.
-        let hidden = self.copies.iter().any(|&c| at >= c && at < c + METADATA)
-            || at >= self.header_at && at < self.header_at + self.header_len;
+        let hidden = self
+            .copies
+            .iter()
+            .any(|&c| at >= c && at < c.saturating_add(self.copy_len))
+            || !self.vista && at >= self.header_at && at < self.header_at + self.header_len;
         if hidden {
             buf.fill(0);
             return Ok(());
         }
+        if self.vista && at < VISTA_PLAIN {
+            below(at, buf)?;
+            if at == 0 && buf.len() >= 64 {
+                // Put back the two fields BitLocker borrowed.
+                buf[3..11].copy_from_slice(b"NTFS    ");
+                buf[56..64].copy_from_slice(&self.header_at.to_le_bytes());
+            }
+            return Ok(());
+        }
         // The first sectors live elsewhere, and are encrypted for that place.
-        let from = if at < self.header_len {
+        let from = if !self.vista && at < self.header_len {
             self.header_at + at
         } else {
             at
@@ -524,14 +586,17 @@ impl Unlocked {
     fn boundary(&self, at: u64) -> u64 {
         self.copies
             .iter()
-            .flat_map(|&c| [c, c + METADATA])
-            .chain([
-                self.header_len,
-                self.header_at,
-                self.header_at + self.header_len,
-                self.encrypted,
-                self.size,
-            ])
+            .flat_map(|&c| [c, c.saturating_add(self.copy_len)])
+            .chain([self.encrypted, self.size])
+            .chain(if self.vista {
+                [VISTA_PLAIN; 3]
+            } else {
+                [
+                    self.header_len,
+                    self.header_at,
+                    self.header_at + self.header_len,
+                ]
+            })
             .filter(|&b| b > at)
             .min()
             .unwrap_or(u64::MAX)
@@ -581,6 +646,80 @@ mod tests {
     #[test]
     fn crc_matches_the_common_check_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    /// A small Vista volume built from the published layout, with the key
+    /// stored in the clear.
+    #[test]
+    fn vista_volume() {
+        let (master, key) = ([7u8; 32], [9u8; 64]);
+        let entry = |kind: u16, value: u16, data: &[u8]| {
+            let mut e = ((data.len() + 8) as u16).to_le_bytes().to_vec();
+            e.extend(kind.to_le_bytes());
+            e.extend(value.to_le_bytes());
+            e.extend([1, 0]);
+            e.extend(data);
+            e
+        };
+        let plain_key = |k: &[u8]| entry(0, VAL_KEY, &[&[0, 0x80, 0, 0], k].concat());
+        let seal = |with: &[u8], k: &[u8]| {
+            let mut e = vec![3; 12];
+            e.extend(crate::cipher::ccm_seal(with, &[3; 12], &plain_key(k)));
+            e
+        };
+        let mut vmk = vec![0; 28];
+        vmk.extend(plain_key(&[5; 32]));
+        vmk.extend(entry(0, VAL_CCM, &seal(&[5; 32], &master)));
+        let list = [
+            entry(KIND_VMK, VAL_VMK, &vmk),
+            entry(KIND_FVEK, VAL_CCM, &seal(&master, &key)),
+        ]
+        .concat();
+        let mut d = vec![0u8; 1 << 20];
+        d[3..11].copy_from_slice(SIGNATURE);
+        d[11..14].copy_from_slice(&[0, 2, 8]);
+        d[56] = 0x40; // cluster 64: byte 256K
+        for at in [0x40000usize, 0x60000, 0x80000] {
+            let m = &mut d[at..];
+            m[..8].copy_from_slice(SIGNATURE);
+            m[10] = 1;
+            for (i, o) in [0x40000u64, 0x60000, 0x80000].iter().enumerate() {
+                m[32 + i * 8..40 + i * 8].copy_from_slice(&o.to_le_bytes());
+            }
+            m[56] = 5;
+            m[64..68].copy_from_slice(&(48 + list.len() as u32).to_le_bytes());
+            m[72] = 48;
+            m[100..102].copy_from_slice(&0x8002u16.to_le_bytes());
+            m[112..112 + list.len()].copy_from_slice(&list);
+        }
+        d[0x1000] = 0xAB; // inside the plain start
+        let m = rx_media::MemSource {
+            name: "m".into(),
+            data: d.clone(),
+        };
+        let v = Volume::open(&m).unwrap();
+        assert_eq!(v.protectors, [Protector::Suspended]);
+        let u = v.unlock(None).unwrap();
+        let below = |o: u64, b: &mut [u8]| {
+            b.copy_from_slice(&d[o as usize..o as usize + b.len()]);
+            Ok(())
+        };
+        let mut out = vec![1u8; 1 << 20];
+        u.read(0, &mut out, &below).unwrap();
+        assert_eq!(
+            (&out[3..11], out[56], out[0x1000]),
+            (&b"NTFS    "[..], 5, 0xAB)
+        );
+        assert!(out[0x60000..0x64000].iter().all(|&b| b == 0));
+        // Past the plain start everything goes through the cipher, at its own
+        // address; past the metadata it does again.
+        let mut want = d[0x2000..0x2200].to_vec();
+        SectorCipher::Cbc {
+            data: Aes::new(&key[..16]).unwrap(),
+        }
+        .decrypt(0x2000, &mut want);
+        assert_eq!(out[0x2000..0x2200], want);
+        assert!(out[0x44000..0x44200].iter().any(|&b| b != 0));
     }
 
     #[test]

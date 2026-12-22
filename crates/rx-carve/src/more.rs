@@ -452,13 +452,13 @@ carver!(
 impl Rar {
     fn find(src: &dyn BlockSource, off: u64) -> Option<u64> {
         if get(src, off, 7)?[6] == 0 {
-            Self::old(src, off)
+            Self::version4(src, off)
         } else {
-            Self::new(src, off)
+            Self::version5(src, off)
         }
     }
     /// Versions 1.5 to 4.
-    fn old(src: &dyn BlockSource, off: u64) -> Option<u64> {
+    fn version4(src: &dyn BlockSource, off: u64) -> Option<u64> {
         let mut p = 7;
         for _ in 0..1_000_000 {
             let b = src.read_vec(off + p, 40).ok()?;
@@ -498,7 +498,7 @@ impl Rar {
         None
     }
     /// Version 5 and later.
-    fn new(src: &dyn BlockSource, off: u64) -> Option<u64> {
+    fn version5(src: &dyn BlockSource, off: u64) -> Option<u64> {
         let mut p = 8;
         for _ in 0..1_000_000 {
             let b = src.read_vec(off + p, 64).ok()?;

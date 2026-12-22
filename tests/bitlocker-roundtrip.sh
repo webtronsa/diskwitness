@@ -21,7 +21,22 @@ for img in *.img; do
   before=$(sha256sum < "$img")
   sum=$(get SHA256SUM)
   # No known contents: kinds cryptsetup cannot open either.
-  [ -n "$sum" ] || { echo "NOTE $name: nothing to compare with"; xxd -l 512 "$img" | sed -n '1,4p;10,16p'; continue; }
+  if [ -z "$sum" ]; then
+    # It must still open, and hold a Windows filesystem that starts properly.
+    [ -n "$(get PW)" ] || { echo "NOTE $name: no password and nothing to compare with"; continue; }
+    printf %s "$(get PW)" > "$WORK/key"; rm -f "$WORK/out"*
+    "$BIN" --unlock "$WORK/key" image "$img" "$WORK/out" > "$WORK/log" 2>&1 || tail -3 "$WORK/log"
+    check "$name: opens to an NTFS volume" "NTFS    55aa" "$(dd if="$WORK/out" bs=1 skip=3 count=8 status=none)$(xxd -p -s 510 -l 2 "$WORK/out")"
+    check "$name: image unchanged" "$before" "$(sha256sum < "$img")"
+    continue
+  fi
+  if [ -n "$(get CLEARKEY_VMK_GUID)" ] && [ -z "$(get PW)" ]; then
+    # Protection was suspended: no key is asked for.
+    rm -f "$WORK/out"*
+    "$BIN" image "$img" "$WORK/out" > "$WORK/log" 2>&1 || tail -3 "$WORK/log"
+    check "$name without a key" "$sum" "$(sha256sum < "$WORK/out" | cut -d' ' -f1)"
+    opened=$((opened + 1))
+  fi
   for kind in PW RP BEK; do
     if [ $kind = BEK ]; then
       # Startup key files are named after the protector they belong to.
