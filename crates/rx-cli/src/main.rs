@@ -472,6 +472,9 @@ fn ai(action: AiCmd) -> Result<()> {
                 None => "Nothing has been scanned yet.".into(),
             };
             let a = start()?.explain(&facts, &question, &stop)?;
+            if let Some(s) = a.safety {
+                println!("{s}");
+            }
             println!("{}", a.answer);
             for s in a.next_steps {
                 println!("next: {}: {}", s.tool, s.why);

@@ -1345,7 +1345,7 @@ function aiAsk(root) {
     $("[data-ask]", root).disabled = false;
     if (!r) return;
     const steps = r.value.next_steps.map((s) => [NAV.find((n) => n.id === s.tool), s.why]).filter((s) => s[0]);
-    run.innerHTML = `<div class="card card-pad"><div class="card-title">Answer</div><p style="white-space:pre-wrap;line-height:1.6">${esc(r.value.answer)}</p>
+    run.innerHTML = `<div class="card card-pad"><div class="card-title">Answer</div>${r.value.safety ? `<div class="callout bad mt">${ico("alert")}<div>${esc(r.value.safety)}</div></div>` : ""}<p style="white-space:pre-wrap;line-height:1.6">${esc(r.value.answer)}</p>
       ${steps.length ? `<div class="card-title mt">Next</div>${steps.map(([n, why]) => `<div class="row mt"><button class="btn" data-goto="${n.id}">${ico(n.icon)} ${esc(n.label)}</button><span class="muted small grow">${esc(why)}</span></div>`).join("")}` : ""}
       <p class="muted small mt">Written by AI, so it can be wrong. The scan results themselves are not made by AI.</p></div>`;
     $$("[data-goto]", run).forEach((b) => (b.onclick = () => go(b.dataset.goto)));
@@ -1432,7 +1432,7 @@ async function mockInvoke(cmd) {
       { offset: 73400320, word: "account-7731", encoding: "text", context: "….transfer to ACCOUNT-7731 tonight….", file: "/office/letter.txt", deleted: true },
       { offset: 98112004, word: "account-7731", encoding: "utf-16", context: "ref account-7731 paid", file: null, deleted: false } ] },
     ai_status: { supported: true, ready: !/ai-setup/.test(location.hash), folder: "C:\\Users\\Ann\\AppData\\Local\\DiskWitness\\ai", missing: 3377266127 },
-    ai_ask: { answer: "Your drive is starting to fail. It has already replaced 1,840 damaged areas and has more it cannot read.\n\nStop using it now. Make a full copy first, then recover your files from the copy.", next_steps: [{ tool: "image", why: "Copy the drive once, before it gets worse." }, { tool: "undelete", why: "Then look for your files in the copy." }] },
+    ai_ask: { safety: "Stop using the drive that lost files: anything new written to it can destroy them. Save recovered files to a different drive.", answer: "Your drive is starting to fail. It has already replaced 1,840 damaged areas and has more it cannot read.\n\nStop using it now. Make a full copy first, then recover your files from the copy.", next_steps: [{ tool: "image", why: "Copy the drive once, before it gets worse." }, { tool: "undelete", why: "Then look for your files in the copy." }] },
     ai_sort: { cancelled: false, failed: 0, files: [ { path: "D:\\Recovered\\file0001.docx", kind: "invoice or receipt", summary: "Invoice 7731 from Thabo Plumbing to Ann Smith for R4,250, due 30 June 2026." }, { path: "D:\\Recovered\\file0002.txt", kind: "medical", summary: "Blood test results for Ann Smith, sent to Dr Naidoo." }, { path: "D:\\Recovered\\img01.jpg", kind: "photo or picture", summary: "" } ] },
     ai_find: [0],
     evidence_activity: { total: 3, failed: [], cancelled: false, counts: [["web", 1], ["download", 0], ["usb", 1], ["program", 0], ["file", 0], ["photo", 1], ["system", 0]], rows: [

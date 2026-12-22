@@ -15,7 +15,7 @@ mkntfs -F -Q "$W/raw" >/dev/null 2>&1
 sudo mount -t ntfs-3g -o "loop,uid=$(id -u),gid=$(id -g)" "$W/raw" "$W/mnt"
 mkdir "$W/mnt/Docs"
 for i in 1 2 3 4 5; do head -c 7000000 /dev/urandom > "$W/mnt/Docs/keep$i.bin"; done
-yes "text that packs well" | head -c 9000000 > "$W/mnt/Docs/text.txt"
+{ yes "text that packs well" || true; } 2>/dev/null | head -c 9000000 > "$W/mnt/Docs/text.txt"
 head -c 5000000 /dev/urandom > "$W/mnt/Docs/lost.bin"
 want=$(sha256sum < "$W/mnt/Docs/lost.bin")
 sync; rm "$W/mnt/Docs/lost.bin"; sync; sudo umount "$W/mnt"
