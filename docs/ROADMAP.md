@@ -26,7 +26,7 @@ Phases are not tied to dates; each ships only when its gate passes (golden image
 - [x] Journaled repair engine with preview, verification and undo
 - [x] GPT and protective MBR repair; NTFS, FAT32 and exFAT boot-sector repair
 - [x] ext2/3/4 deleted files from the journal
-- [ ] HFS+ deleted files from the journal and catalog slack (built, in testing)
+- [x] HFS+ deleted files from the journal and catalog slack
 - [x] APFS deleted files from superseded tree nodes
 - [ ] Put a lost partition back into the table
 - [ ] Flash fake-capacity test

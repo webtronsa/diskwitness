@@ -39,7 +39,7 @@ Each one is tested automatically: a real volume is created, files are written an
 | exFAT | Large cards and USB drives | Works | |
 | ext4, ext3 | Linux | Works | Recent deletions only: names and locations are rebuilt from the journal, which is reused over time |
 | APFS | Mac | Works | Not FileVault-encrypted volumes or macOS-compressed files yet |
-| HFS+ | Older Macs | In testing | Not macOS-compressed files yet |
+| HFS+ | Older Macs | Works | Not macOS-compressed files yet |
 
 On SSDs, TRIM can erase deleted data within minutes on any filesystem. If a file is not listed, a deep scan (`carve`) may still find its contents.
 
