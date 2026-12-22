@@ -19,6 +19,12 @@ for fs in JHFS+ APFS; do
   diskutil eraseDisk "$fs" "$name" GPT "$DEV" >/dev/null
   m="/Volumes/$name"
   mdutil -i off "$m" >/dev/null 2>&1 || true
+  # macOS logs file events to .fseventsd on unmount, and those log files can
+  # land on the blocks just freed. Turn that off (read at mount) so the test
+  # measures recovery and not whether macOS happened to overwrite a file.
+  mkdir -p "$m/.fseventsd"; touch "$m/.fseventsd/no_log"
+  part=$(diskutil info "$m" | awk '/Device Node/ {print $3}')
+  diskutil unmount "$m" >/dev/null; diskutil mount "$part" >/dev/null
   mkdir -p "$m/Photos/2024" "$m/Docs/Reports"
   head -c 300     /dev/urandom > "$m/tiny note.txt"
   head -c 350000  /dev/urandom > "$m/Photos/2024/Holiday picture.jpg"
