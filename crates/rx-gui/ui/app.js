@@ -73,7 +73,7 @@ async function pickFile(title, filters) { return dialog.open({ title, filters, m
 
 // ------------------------------------------------------------ state
 const S = {
-  sys: { is_admin: false, version: "0.3.0" },
+  sys: { is_admin: false, version: "0.4.0" },
   sources: null,
   extraSources: [],
   selected: null,
@@ -235,7 +235,7 @@ PAGES.home = {
   sub: "Pick what happened and DiskWitness guides you through it. Your source drive is only ever read, never written.",
   render(root) {
     const sc = [
-      ["undelete", "files", "blue", "Deleted files", "Get deleted files back with their names and folders from NTFS, FAT and exFAT drives."],
+      ["undelete", "files", "blue", "Deleted files", "Get deleted files back with their names and folders from Windows, Mac and Linux drives, USB sticks and memory cards."],
       ["carve", "radar", "blue", "Formatted or corrupted", "Find photos, documents, videos and archives by their content, even after a format."],
       ["ransom", "shield", "red", "Ransomware attack", "Identify the strain, find untouched shadow copies, salvage partly encrypted files."],
       ["recycle", "trash", "green", "Emptied Recycle Bin", "See what was deleted, from where and when, and restore with original names."],
@@ -265,7 +265,7 @@ PAGES.home = {
 const CHANCE = { excellent: ["green", "Excellent"], good: ["blue", "Good"], partial: ["amber", "Partial"], poor: ["red", "Poor"], unknown: ["", "Unknown"] };
 PAGES.undelete = {
   title: "Recover deleted files",
-  sub: "Reads the filesystem's own records (NTFS, FAT, exFAT) to bring deleted files back with their names, folders and dates.",
+  sub: "Reads the filesystem's own records (NTFS, FAT, exFAT, ext4, HFS+, APFS) to bring deleted files back with their names, folders and dates.",
   render(root) {
     const out = folderField("Save recovered files to", "Choose a folder on a different drive");
     root.innerHTML = `
@@ -297,7 +297,7 @@ PAGES.undelete = {
         : `<div class="stat"><span>${esc(v.fs)}${v.label ? " · " + esc(v.label) : ""}</span><b>${num(v.files)}</b><span class="small muted">deleted item(s)</span></div>`).join("");
       run.innerHTML = `
         ${cancelled ? `<div class="callout warn">${ico("alert")}<div>Scan stopped early; the list may be incomplete.</div></div>` : ""}
-        ${vols.length ? `<div class="grid-4">${volHtml}</div>` : `<div class="callout bad">${ico("alert")}<div><b>No NTFS, FAT or exFAT filesystem found.</b> If the drive was formatted or is damaged, use <a href="#" data-go-carve>Deep scan (carving)</a>.</div></div>`}
+        ${vols.length ? `<div class="grid-4">${volHtml}</div>` : `<div class="callout bad">${ico("alert")}<div><b>No supported filesystem found</b> (NTFS, FAT, exFAT, ext2/3/4, HFS+ or APFS). If the drive was formatted or is damaged, use <a href="#" data-go-carve>Deep scan (carving)</a>.</div></div>`}
         ${vols.length ? `<div class="card card-pad mt"><div class="row"><input class="input grow" data-q placeholder="Filter by name or folder, e.g. .jpg or Documents">
           <div class="segmented" data-ch><button class="on" data-v="all">All</button><button data-v="ok">Good or better</button></div></div>
           <div class="table-wrap mt" style="max-height:460px;overflow:auto"><table><thead><tr><th style="width:28px"><input type="checkbox" data-all></th><th>Name</th><th>Folder</th><th class="num">Size</th><th>Modified</th><th>Chance</th></tr></thead><tbody data-body></tbody></table>
@@ -928,7 +928,7 @@ PAGES.image = {
 async function mockInvoke(cmd) {
   await new Promise((r) => setTimeout(r, 250));
   const M = {
-    system_info: { is_admin: false, os: "windows", version: "0.3.0" },
+    system_info: { is_admin: false, os: "windows", version: "0.4.0" },
     list_carvers: new Array(11).fill(0),
     repair_check: [
       { id: "gpt-primary", title: "Restore the primary GPT from its backup", problem: "The primary GPT partition table at the start of the disk is missing or damaged, so Windows and macOS may show the disk as empty or uninitialised.", fix: "Rebuild it from the intact backup copy at the end of the disk (128 partition slot(s)). Partitions and files are not touched.", severity: "critical", writes: [{ offset: 512, what: "primary GPT header (LBA 1)", len: 512, bytes_changed: 92 }] },
