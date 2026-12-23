@@ -2,7 +2,7 @@
 # Small volumes with a few live and deleted files, and small files and images.
 set -Eeuo pipefail
 trap 'echo "seeds.sh failed at line $LINENO: $BASH_COMMAND"' ERR
-mkdir -p "$1"; O=$(realpath "$1"); mkdir -p "$O"/{volumes,filesystems,containers,files} mnt src/Docs/deep
+mkdir -p "$1"; O=$(realpath "$1"); mkdir -p "$O"/{volumes,filesystems,containers,files,tapes} mnt src/Docs/deep
 head -c 3000 /dev/urandom > src/Docs/deep/a.bin; echo hello > src/hello.txt; head -c 20000 /dev/urandom > "src/Docs/A longer file name.jpg"
 fill() { sudo cp -r src/. mnt/; for i in $(seq 1 25); do echo "text $i" | sudo tee "mnt/Docs/gone $i.txt" >/dev/null; done; sync; sudo sh -c 'rm mnt/Docs/gone*1*.txt mnt/hello.txt'; sudo umount mnt; }
 vol() { truncate -s "$2" "$O/volumes/$1.img"; if ! "${@:3}" "$O/volumes/$1.img" >log 2>&1; then echo "SKIP $1:"; cat log; rm "$O/volumes/$1.img"; fi; }
@@ -27,5 +27,32 @@ truncate -s 2200K luks; printf pass | cryptsetup luksFormat -q --type luks1 --pb
 (cd src && zip -qr "$O/files/z.zip" .); cp "$O"/containers/[a-f] "$O/files/"
 printf '%%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\nxref\n0 1\ntrailer<<>>\nstartxref\n9\n%%%%EOF\n' > "$O/files/p.pdf"
 printf 'BEGIN:VCARD\r\nFN:A\r\nEND:VCARD\r\n' > "$O/files/c.vcf"
+# Small tapes: tar in every format, and tiny LTFS and MTF ones.
+for f in v7 gnu pax ustar; do tar --format=$f -b 4 -C src/Docs/deep -cf "$O/tapes/$f" .; done
+truncate -s 1M src/sparse; echo end >> src/sparse; tar -S --format=gnu -b 4 -C src -cf "$O/tapes/s1" sparse; tar -S --format=pax -b 4 -C src -cf "$O/tapes/s2" sparse; rm src/sparse
+python3 - "$O/tapes" <<'P'
+import struct, sys
+o = sys.argv[1]
+def tap(name, blocks):
+    with open(f'{o}/{name}', 'wb') as f:
+        for b in blocks:
+            n = struct.pack('<I', len(b)); f.write(n + b + b'\0' * (len(b) % 2) + n if b else n)
+d = open(f'{o}/gnu', 'rb').read(); tap('tar.tap', [d[i:i + 2048] for i in range(0, len(d), 2048)] + [b'', b''])
+def index(g, n): return (f'<?xml version="1.0"?><ltfsindex version="2.4.0"><generationnumber>{g}</generationnumber><directory><name>v</name><contents><directory><name>d</name><contents>' + n + '</contents></directory></contents></directory></ltfsindex>').encode()
+def file(n, b): return f'<file><name>{n}</name><length>9</length><modifytime>2026-01-02T03:04:05.6Z</modifytime><extentinfo><extent><fileoffset>0</fileoffset><partition>b</partition><startblock>{b}</startblock><byteoffset>0</byteoffset><bytecount>9</bytecount></extent></extentinfo></file>'
+label = b'<?xml version="1.0"?><ltfslabel version="2.4.0"><volumeuuid>u</volumeuuid><location><partition>b</partition></location><blocksize>4096</blocksize></ltfslabel>'
+tap('ltfs.tap', [b'VOL1'.ljust(80), b'', label, b'', b'some data', b'', index(1, file('a%20b', 4) + file('c', 4)), b'', b'more data', b'', index(2, file('c', 8)), b''])
+def x(b, n): return b[:n] + struct.pack('<H', __import__('functools').reduce(lambda a, w: a ^ w[0], struct.iter_unpack('<H', b[:n]), 0)) + b[n + 2:]
+def text(b, at, s): return b[:at] + struct.pack('<HH', len(s), 100) + b[at + 4:] + s
+def stream(i, d, a=0): return (x(struct.pack('<4sHHQHHH', i, 0, a, len(d), 0, 0xabe if a & 16 else 0, 0), 20) + d).ljust((22 + len(d) + 3) // 4 * 4, b'\0')
+def block(i, at=0, s=b'', *streams):
+    b = struct.pack('<4sIH', i, 0, 0).ljust(48, b'\0') + b'\1' + b'\0' * 51
+    if at: b = text(b, at, s)
+    b = b.ljust((len(b) + 3) // 4 * 4, b'\0'); b = x(b[:8] + struct.pack('<H', len(b)) + b[10:], 50) + b''.join(streams)
+    return b + stream(b'SPAD', b'\0' * (-(len(b) + 22) % 512))
+frame = x(struct.pack('<2sHQIIBBH', b'FH', 0, 4, 4, 3, 1, 0, 0), 22) + bytes([0x20, 0xe0, 0x5c])
+m = [block(b'TAPE'), block(b'SSET'), block(b'VOLB', 56, b'C:'), block(b'DIRB', 80, b'x\0y\0'), block(b'FILE', 84, b'one', stream(b'STAN', b'data', 32), stream(b'CSUM', b'data'), stream(b'ADAT', b'\2\0\0\0n\0alt')), block(b'FILE', 84, b'two', stream(b'STAN', frame, 16)), block(b'FILE', 84, b'three', stream(b'STAN', b''), stream(b'SPAR', b'\0\1' + b'\0' * 6 + b'far')), block(b'ESET')]
+open(f'{o}/mtf', 'wb').write(b''.join(m)); tap('mtf.tap', m)
+P
 rm -rf src mnt small.raw ev.E01 luks log; ls -la "$O"/*
 [ "$(ls "$O/volumes" | wc -l)" -ge 8 ] || { echo "too few volumes to start from"; exit 1; }

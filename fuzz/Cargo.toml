@@ -10,12 +10,14 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+anyhow = "1"
 rx-media = { path = "../crates/rx-media" }
 rx-partition = { path = "../crates/rx-partition" }
 rx-fs = { path = "../crates/rx-fs" }
 rx-carve = { path = "../crates/rx-carve" }
 rx-crypt = { path = "../crates/rx-crypt" }
 rx-ai = { path = "../crates/rx-ai" }
+rx-tape = { path = "../crates/rx-tape" }
 
 # Not part of the main workspace: this needs a nightly compiler.
 [workspace]
@@ -38,5 +40,11 @@ doc = false
 [[bin]]
 name = "files"
 path = "fuzz_targets/files.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tapes"
+path = "fuzz_targets/tapes.rs"
 test = false
 doc = false

@@ -347,3 +347,55 @@ jobs:
       - run: cargo build -p diskwitness
       - shell: pwsh
         run: tests/vm-windows.ps1
+
+  tapes:
+    # Tapes written by GNU tar, bsdtar, the LTFS reference program, SQL Server
+    # and the go-mtf project's Microsoft Tape Format writer.
+    name: tapes round-trip (tar, LTFS, Microsoft Tape Format)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libarchive-tools cmake pkg-config icu-devtools libicu-dev libxml2-dev uuid-dev libfuse-dev fuse
+      - name: Get the programs that write the tapes
+        run: |
+          get() { git init -q "../$1" && git -C "../$1" fetch -q --depth 1 "https://github.com/$2.git" "$3" && git -C "../$1" checkout -q FETCH_HEAD; }
+          get ltfs LinearTapeFileSystem/ltfs 41b843fb1b5cebb2f3d38a0566dbd9320543fb85
+          git -C ../ltfs submodule -q update --init --depth 1
+          get go-mtf pbs-plus/go-mtf f7f4d7abf272a1e749c4fc66cda7feeaaaa38d34
+          get openconnect openconnect/openconnect 9d287e40c57233190a51b6434ba7345370e36f38
+          (cd ../ltfs && cmake -S . -B build -DLTFS_ENABLE_SNMP=OFF && cmake --build build -j"$(nproc)" && sudo cmake --install build && sudo ldconfig) > ltfs.log 2>&1 || { tail -50 ltfs.log; exit 1; }
+          curl -sSfL -o ../sql.bak https://github.com/microsoft/sql-server-samples/releases/download/adventureworks/AdventureWorksLT2012.bak
+      - run: cargo build -p diskwitness
+      - run: tests/tape-roundtrip.sh images ../go-mtf ../openconnect ../sql.bak
+
+  tape-drive:
+    # The code for real drives, on a tape library simulated by mhvtl. Says
+    # so in a warning if this computer cannot run it.
+    name: tape drive (simulated by mhvtl)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential zlib1g-dev liblzo2-dev libudev-dev mt-st mtx sg3-utils lsscsi gawk cmake pkg-config icu-devtools libicu-dev libxml2-dev uuid-dev libfuse-dev fuse
+          sudo apt-get install -y "linux-headers-$(uname -r)" || true
+      - name: Start the simulated library
+        run: |
+          get() { git init -q "../$1" && git -C "../$1" fetch -q --depth 1 "https://github.com/$2.git" "$3" && git -C "../$1" checkout -q FETCH_HEAD; }
+          get mhvtl markh794/mhvtl d46cf96a7d7c484805cc5ee908102b13a86714a6
+          get ltfs LinearTapeFileSystem/ltfs 41b843fb1b5cebb2f3d38a0566dbd9320543fb85
+          git -C ../ltfs submodule -q update --init --depth 1
+          (cd ../ltfs && cmake -S . -B build -DLTFS_ENABLE_SNMP=OFF && cmake --build build -j"$(nproc)" && sudo cmake --install build && sudo ldconfig) > ltfs.log 2>&1 || tail -50 ltfs.log
+          cd ../mhvtl
+          make > make.log 2>&1 || tail -50 make.log
+          (make -C kernel && sudo make -C kernel install) 2>&1 | tail -20
+          sudo make install 2>&1 | tail -20
+          sudo modprobe st; sudo modprobe sg; sudo modprobe mhvtl || true
+          sudo systemctl daemon-reload; sudo systemctl start mhvtl.target || true
+          sleep 15; lsscsi -g; sudo journalctl -u 'mhvtl*' -u 'vtl*' --no-pager | tail -40
+      - run: cargo build -p diskwitness
+      - run: tests/tape-roundtrip.sh drive

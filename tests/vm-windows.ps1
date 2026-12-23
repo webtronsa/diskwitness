@@ -9,7 +9,7 @@ $script:fail = 0
 function Test-That($name, $ok) { if ($ok) { "PASS $name" } else { "FAIL $name"; $script:fail = 1 } }
 $rng = [Random]::new(5)
 function New-Data($path, $size) { $b = [byte[]]::new($size); $rng.NextBytes($b); [IO.File]::WriteAllBytes($path, $b) }
-function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; $o = diskpart /s "$work\d.txt"; if ($LASTEXITCODE) { throw "diskpart: $lines $o" }; Start-Sleep 3 }
+function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; $o = diskpart /s "$work\d.txt"; if ($LASTEXITCODE -and "$lines" -match '^select vdisk .+ detach vdisk$') { Start-Sleep 10; $o = diskpart /s "$work\d.txt" }; if ($LASTEXITCODE) { throw "diskpart: $lines $o" }; Start-Sleep 3 }
 # Not Get-ChildItem: the question mark in \\?\Volume{...} is a wildcard to it.
 function Get-State($root) {
   $h = @{}; $o = [IO.EnumerationOptions]::new(); $o.RecurseSubdirectories = $true; $o.AttributesToSkip = 'System'

@@ -199,6 +199,7 @@ const NAV = [
   { id: "raid", label: "RAID arrays", icon: "layers" },
   { id: "bitlocker", label: "Locked drives", icon: "lock" },
   { id: "image", label: "Disk imaging", icon: "copy" },
+  { id: "tape", label: "Backup tapes", icon: "copy" },
   { id: "vm", label: "Drive to virtual machine", icon: "layers" },
   { id: "health", label: "Drive health", icon: "bolt" },
   { id: "repair", label: "Repair", icon: "check" },
@@ -381,6 +382,7 @@ PAGES.tools = {
       ["lost", "radar", "amber", "Missing partition", "Find partitions that no longer show up, and put them back into the partition table."],
       ["health", "bolt", "violet", "Is my drive failing?", "Read SMART and reliability counters and get a plain answer before you start."],
       ["image", "copy", "violet", "Failing drive", "Clone a dying disk once, skipping bad sectors, then recover from the copy."],
+      ["tape", "copy", "slate", "Backup tapes", "List and copy the files on tar, LTFS, NTBackup and Backup Exec tapes, or images of them."],
       ["vm", "layers", "violet", "Run an old drive as a virtual machine", "Copy it to a virtual disk and start it in VMware, VirtualBox or Hyper-V."],
       ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
       ["raid", "layers", "blue", "Broken RAID or NAS", "Rebuild an array from its disks or their images, even with a disk missing, then recover from it."],
@@ -1333,6 +1335,65 @@ PAGES.image = {
   },
 };
 
+// ============================================================ BACKUP TAPES
+PAGES.tape = {
+  title: "Backup tapes",
+  sub: "See what is on a backup tape or tape image and copy the files to a folder. Reads tar, LTFS, NTBackup and Backup Exec. The tape is only read.",
+  render(root) {
+    const dest = folderField("Copy the files to", "E:\\Recovered");
+    root.innerHTML = `
+      <div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Tape</div>
+        <p class="card-sub">Put the tape in the drive with its write-protect tab closed, or open an image (.tap, .bkf, .tar). If a backup fills several tapes, open all their images in order.</p>
+        <div class="drives" data-list></div></div>
+      <div class="card card-pad"><div class="card-title"><span class="step-num">2</span>What to read</div>
+        <div class="field"><label class="label" for="tape-filter">Only names containing</label><input class="input" id="tape-filter" placeholder="Leave empty for everything"></div>
+        <label class="row mt small"><input type="checkbox" data-older> LTFS: also files that were deleted or replaced later</label>
+        <div class="mt">${dest.html}</div>
+        <div class="row mt"><div class="muted small grow">A tape has to be read from start to end, so a full one can take hours, even just to list it.</div>
+          <button class="btn lg" data-look disabled>List the files</button><button class="btn primary lg" data-copy disabled>${ico("copy")} Copy to the folder</button></div></div>
+      <div data-run class="mt"></div>`;
+    let drives = [], images = [], picked = "";
+    const getDest = dest.bind(root), look = $("[data-look]", root), copy = $("[data-copy]", root);
+    const sources = () => (picked === "images" ? images : picked ? [picked] : []);
+    const ready = () => { look.disabled = S.busy || !sources().length; copy.disabled = look.disabled || !getDest(); };
+    const list = () => {
+      $("[data-list]", root).innerHTML = drives.map((d, i) => `<button class="drive ${picked === d ? "on" : ""}" data-d="${i}"><div class="dicon">${ico("disk")}</div><div class="grow"><div class="t">Tape drive ${i + 1}</div><div class="d">${esc(d)}</div></div></button>`).join("")
+        + (images.length ? `<button class="drive ${picked === "images" ? "on" : ""}" data-im><div class="dicon">${ico("image")}</div><div class="grow"><div class="t ellipsis">${images.map((f) => esc(basename(f))).join(", ")}</div><div class="d">${images.length > 1 ? `${images.length} tapes of one set` : "Tape image"}</div></div></button>` : "")
+        + `<button class="drive add" data-add>${ico("image")} Open tape image…</button>`;
+      $$("[data-d]", root).forEach((b) => (b.onclick = () => { picked = drives[+b.dataset.d]; list(); }));
+      const im = $("[data-im]", root); if (im) im.onclick = () => { picked = "images"; list(); };
+      $("[data-add]", root).onclick = async () => {
+        const f = await dialog.open({ title: "Open tape image", multiple: true, filters: [{ name: "Tape images", extensions: ["tap", "bkf", "tar", "bak", "img", "raw"] }, { name: "All files", extensions: ["*"] }] });
+        if (!f || !f.length) return;
+        images = Array.isArray(f) ? [...f].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) : [f];
+        picked = "images"; list();
+      };
+      ready();
+    };
+    const go = (out) => runTask(async () => {
+      ready();
+      const run = $("[data-run]", root);
+      run.innerHTML = "";
+      const pc = progressCard({ title: out ? "Copying files from the tape" : "Reading the tape", determinate: false, labels: ["Files", "Size", "Time"] });
+      run.appendChild(pc.el);
+      const t0 = performance.now();
+      progressSink = (p) => { if (p.task === "tape") pc.set(null, p.message, [num(p.found), bytes(p.pos), dur((performance.now() - t0) / 1000)]); };
+      let r;
+      try { r = await call("tape_read", { sources: sources(), out, filter: $("#tape-filter", root).value, older: $("[data-older]", root).checked }); } catch { pc.el.remove(); return; }
+      pc.el.remove();
+      const bad = r.error || r.problems, end = r.stopped ? "Stopped. This is what was read until then." : r.error ? `Reading ended early: ${r.error}` : "";
+      run.innerHTML = `<div class="callout ${bad ? "warn" : r.files ? "good" : "info"}">${ico(bad ? "alert" : r.files ? "check" : "info")}<div><b>${r.files ? `${num(r.files)} file(s), ${bytes(r.bytes)}` : "No files were found."}</b>${out && r.files ? ` · ${num(r.saved)} copied` : ""}${r.problems ? ` · ${num(r.problems)} with problems` : ""}${end ? `<br>${esc(end)}` : ""}${r.notes.length ? `<details class="mt small"><summary>${num(r.notes.length)} note(s) about this tape</summary>${r.notes.map(esc).join("<br>")}</details>` : ""}</div>${out && r.saved ? `<button class="btn sm" data-open>${ico("folder")} Open folder</button>` : ""}</div>
+        ${r.items.length ? `<div class="card mt" style="overflow:auto;max-height:480px"><table><thead><tr><th>Name</th><th>Size</th><th>Changed</th><th></th></tr></thead><tbody>${r.items.slice(0, 2000).map((i) => `<tr><td class="mono small">${esc(i.path)}${i.link ? ` → ${esc(i.link)}` : ""}</td><td>${i.kind === "file" ? bytes(i.size) : i.kind === "other" ? "device" : "link"}</td><td>${i.modified ? utc(i.modified).slice(0, 16) : ""}</td><td>${i.older != null ? '<span class="pill amber">deleted or older</span> ' : ""}${i.problem ? `<span class="pill red">${esc(i.problem)}</span>` : ""}</td></tr>`).join("")}</tbody></table></div>${r.files > 2000 ? '<p class="muted small mt">The first 2,000 are shown. Use the name filter to see others.</p>' : ""}` : ""}`;
+      const o = $("[data-open]", run); if (o) o.onclick = () => call("open_path", { path: out });
+    }).finally(ready);
+    look.onclick = () => go(null);
+    copy.onclick = () => go(getDest());
+    root.addEventListener("input", ready);
+    list();
+    call("tape_drives").then((d) => { if (!root.isConnected) return; drives = d; if (!picked && d.length) picked = d[0]; list(); }).catch(() => {});
+  },
+};
+
 // ============================================================ VIRTUAL MACHINES
 PAGES.vm = {
   title: "Drive to virtual machine",
@@ -2100,6 +2161,11 @@ async function mockInvoke(cmd) {
     boot_run: { ok: true, text: "Done.", output: ["Boot files successfully created."], backup: "C:\\Users\\Ann\\AppData\\Local\\DiskWitness\\startup-backups\\E-1798000000" },
     boot_ask: { answer: "The files that start Windows are missing, which fits the error you see. Rebuilding them is the usual repair.", commands: [ { id: "rebuild_boot", why: "It puts the missing startup files back." } ] },
     list_carvers: new Array(25).fill(0),
+    tape_drives: ["\\\\.\\Tape0"],
+    tape_read: { files: 3, bytes: 73400320, problems: 1, saved: 3, stopped: false, error: null, notes: ["Set 1 of 1, written by Example Backup"], items: [
+      { path: "Office/Accounts/2019.xls", kind: "file", size: 2097152, modified: 1560000000, link: null, format: "MTF", older: null, problem: null, saved: "E:\\x" },
+      { path: "Office/Letters/old letter.doc", kind: "file", size: 65536, modified: 1550000000, link: null, format: "LTFS", older: 4, problem: null, saved: "E:\\y" },
+      { path: "Office/Photos/team <2018>.jpg", kind: "file", size: 71237632, modified: null, link: null, format: "MTF", older: null, problem: "part of it could not be read", saved: "E:\\z" } ] },
     vm_apps: [
       { app: "virtualbox", name: "VirtualBox", tool: "C:\\Program Files\\Oracle\\VirtualBox\\VBoxManage.exe", formats: ["vdi", "vmdk", "vhd"], error: null, machines: [ { app: "virtualbox", name: "Test PC", id: "11aa", state: "off" }, { app: "virtualbox", name: "Office", id: "22bb", state: "running" } ] },
       { app: "vmware", name: "VMware", tool: null, formats: ["vmdk"], error: null, machines: [] },

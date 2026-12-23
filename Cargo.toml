@@ -15,6 +15,7 @@ members = [
     "crates/rx-cli",
     "crates/rx-gui",
     "crates/rx-vm",
+    "crates/rx-tape",
 ]
 
 [workspace.package]
@@ -57,6 +58,7 @@ rx-tidy = { path = "crates/rx-tidy" }
 rx-crypt = { path = "crates/rx-crypt" }
 rx-repair = { path = "crates/rx-repair" }
 rx-vm = { path = "crates/rx-vm" }
+rx-tape = { path = "crates/rx-tape" }
 
 [profile.release]
 lto = "thin"

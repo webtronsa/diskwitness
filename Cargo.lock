@@ -771,6 +771,7 @@ dependencies = [
  "rx-partition",
  "rx-ransom",
  "rx-repair",
+ "rx-tape",
  "rx-tidy",
  "rx-vm",
  "serde",
@@ -793,6 +794,7 @@ dependencies = [
  "rx-partition",
  "rx-ransom",
  "rx-repair",
+ "rx-tape",
  "rx-tidy",
  "rx-vm",
  "serde",
@@ -2893,6 +2895,17 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rx-tape"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

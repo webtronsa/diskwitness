@@ -915,6 +915,183 @@ async fn vm_attach(
     .await
 }
 
+// ------------------------------------------------------------------ backup tapes
+
+/// Tape drives that answer.
+#[tauri::command]
+async fn tape_drives() -> CmdResult<Vec<String>> {
+    blocking(|| {
+        Ok((0..8)
+            .map(|n| {
+                if cfg!(windows) {
+                    format!(r"\\.\Tape{n}")
+                } else {
+                    format!("/dev/nst{n}")
+                }
+            })
+            .filter(|p| std::fs::File::open(p).is_ok())
+            .collect())
+    })
+    .await
+}
+
+#[derive(Default, Serialize)]
+struct TapeResult {
+    items: Vec<TapeItem>,
+    files: u64,
+    bytes: u64,
+    problems: u64,
+    saved: u64,
+    notes: Vec<String>,
+    stopped: bool,
+    /// Why reading ended early.
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TapeItem {
+    #[serde(flatten)]
+    entry: rx_tape::Entry,
+    problem: Option<String>,
+    saved: Option<PathBuf>,
+}
+
+/// Passes everything on until the user stops.
+struct UntilStopped<'a> {
+    to: rx_tape::Save<'a>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A file was started and not finished.
+    open: bool,
+}
+
+impl UntilStopped<'_> {
+    fn go_on(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.stop.load(Ordering::Relaxed), "stopped");
+        Ok(())
+    }
+}
+
+impl rx_tape::Sink for UntilStopped<'_> {
+    fn start(&mut self, e: &rx_tape::Entry) -> anyhow::Result<bool> {
+        self.go_on()?;
+        let r = self.to.start(e)?;
+        self.open = true;
+        Ok(r)
+    }
+    fn write(&mut self, at: u64, data: &[u8]) -> anyhow::Result<()> {
+        self.go_on()?;
+        self.to.write(at, data)
+    }
+    fn finish(&mut self, size: Option<u64>, damage: Option<&str>) -> anyhow::Result<()> {
+        self.open = false;
+        self.to.finish(size, damage)
+    }
+    fn note(&mut self, text: String) {
+        self.to.note(text)
+    }
+}
+
+/// Lists the files on a tape, or with `out` copies them there.
+#[tauri::command]
+async fn tape_read(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    case: State<'_, CaseState>,
+    sources: Vec<PathBuf>,
+    out: Option<PathBuf>,
+    filter: String,
+    older: bool,
+) -> CmdResult<TapeResult> {
+    const MOST: usize = 20_000;
+    let flag = c.fresh();
+    let case = case.0.clone();
+    blocking(move || {
+        let from = sources
+            .iter()
+            .map(|s| s.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut reels = Vec::new();
+        for s in &sources {
+            if let Some(out) = &out {
+                guard_output(&s.display().to_string(), out)?;
+            }
+            reels.extend(rx_tape::open(s, 65536).map_err(err)?);
+        }
+        if let Some(out) = &out {
+            let what = format!("{from} to {}", out.display());
+            case_log(&case, "copying files from tape started", &what)?;
+        }
+        let filter = filter.trim().to_lowercase();
+        let result = std::cell::RefCell::new(TapeResult::default());
+        let mut th = Throttle::new();
+        let save = rx_tape::Save::new(
+            out.as_deref(),
+            |e| filter.is_empty() || e.path.to_lowercase().contains(&filter),
+            |e, problem, saved| {
+                let r = &mut *result.borrow_mut();
+                if matches!(e.kind, rx_tape::Kind::File | rx_tape::Kind::Hardlink) {
+                    r.files += 1;
+                    r.saved += saved.is_some() as u64;
+                }
+                r.bytes = r.bytes.saturating_add(e.size);
+                r.problems += problem.is_some() as u64;
+                if r.items.len() < MOST && e.kind != rx_tape::Kind::Folder {
+                    r.items.push(TapeItem {
+                        entry: e.clone(),
+                        problem: problem.map(str::to_string),
+                        saved: saved.map(Path::to_path_buf),
+                    });
+                }
+                if th.ready() {
+                    emit(
+                        &app,
+                        Progress {
+                            task: "tape",
+                            pos: r.bytes,
+                            total: 0,
+                            found: r.files,
+                            message: e.path.clone(),
+                        },
+                    );
+                }
+            },
+            |n| {
+                let r = &mut *result.borrow_mut();
+                if r.notes.len() < 200 {
+                    r.notes.push(n);
+                }
+            },
+        )
+        .map_err(err)?;
+        let mut sink = UntilStopped {
+            to: save,
+            stop: flag.clone(),
+            open: false,
+        };
+        let end = rx_tape::read(&mut reels, &rx_tape::Options { older }, &mut sink);
+        if sink.open {
+            let _ = rx_tape::Sink::finish(&mut sink, None, Some("not read to its end"));
+        }
+        drop(sink);
+        let mut r = result.into_inner();
+        r.stopped = flag.load(Ordering::Relaxed);
+        r.error = end.err().filter(|_| !r.stopped).map(|e| format!("{e:#}"));
+        if out.is_some() {
+            let what = format!(
+                "{} of {} file(s) from {from}, {} with problems{}",
+                r.saved,
+                r.files,
+                r.problems,
+                if r.stopped { "; stopped" } else { "" }
+            );
+            case_log(&case, "copying files from tape finished", &what)?;
+        }
+        Ok(r)
+    })
+    .await
+}
+
 // ------------------------------------------------------------------ recycle bin
 
 #[tauri::command]
@@ -2441,6 +2618,8 @@ fn main() {
             list_carvers,
             start_carve,
             start_image,
+            tape_drives,
+            tape_read,
             vm_apps,
             vm_check,
             vm_convert,
