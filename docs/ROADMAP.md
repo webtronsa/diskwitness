@@ -36,7 +36,7 @@ The website shows the same state, in the feature lists of `site/index.html`: cha
 - [x] XFS, Btrfs, ReFS 3, ISO/UDF
 - [x] VMDK, VHD/VHDX, QCOW2, VDI
 - [x] Shadow copies (VSS) from drives and images, without Windows
-- [ ] Shadow copies that were deleted
+- [x] Shadow copies that were deleted, with how much is left of each. Files whose space may have been used since are kept apart as not certain; a copy whose own list was overwritten cannot be found *(in the next version)*
 - [x] macOS-compressed files (APFS and HFS+) *(in the next version)*
 
 ### Forensic tools
