@@ -199,6 +199,7 @@ const NAV = [
   { id: "raid", label: "RAID arrays", icon: "layers" },
   { id: "bitlocker", label: "Locked drives", icon: "lock" },
   { id: "image", label: "Disk imaging", icon: "copy" },
+  { id: "vm", label: "Drive to virtual machine", icon: "layers" },
   { id: "health", label: "Drive health", icon: "bolt" },
   { id: "repair", label: "Repair", icon: "check" },
   { group: "Upkeep" },
@@ -380,6 +381,7 @@ PAGES.tools = {
       ["lost", "radar", "amber", "Missing partition", "Find partitions that no longer show up, and put them back into the partition table."],
       ["health", "bolt", "violet", "Is my drive failing?", "Read SMART and reliability counters and get a plain answer before you start."],
       ["image", "copy", "violet", "Failing drive", "Clone a dying disk once, skipping bad sectors, then recover from the copy."],
+      ["vm", "layers", "violet", "Run an old drive as a virtual machine", "Copy it to a virtual disk and start it in VMware, VirtualBox or Hyper-V."],
       ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
       ["raid", "layers", "blue", "Broken RAID or NAS", "Rebuild an array from its disks or their images, even with a disk missing, then recover from it."],
       ["bitlocker", "lock", "amber", "Locked by BitLocker or LUKS", "Open a damaged locked drive with your own password, recovery key or key file."],
@@ -1331,6 +1333,132 @@ PAGES.image = {
   },
 };
 
+// ============================================================ VIRTUAL MACHINES
+PAGES.vm = {
+  title: "Drive to virtual machine",
+  sub: "Copy a drive or partition to a virtual disk, then start it in VMware, VirtualBox or Hyper-V. The original is only read.",
+  render(root) {
+    const dest = folderField("Save the virtual disk as", "E:\\VMs\\old-pc.vmdk");
+    root.innerHTML = `
+      <div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Drive to copy</div><p class="card-sub">Choose the whole disk if the virtual machine must start from it. A single partition becomes a data disk.</p><div data-src></div></div>
+      <div class="card card-pad"><div class="card-title"><span class="step-num">2</span>Program and destination</div>
+        <div class="grid-3" data-apps><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
+        <div class="field mt"><label class="label" for="vm-format">Kind of file</label><select class="input" id="vm-format"></select></div>
+        ${dest.html}
+        <label class="row mt small"><input type="checkbox" data-verify checked> Read the finished file back and compare it (takes longer)</label>
+        <label class="row mt small"><input type="checkbox" data-decrypted> Copy volumes I unlocked under Locked drives without their encryption</label>
+        <div data-check></div>
+        <div class="row mt"><div class="muted small grow">Empty parts of the drive take no space. Save it on a different drive.</div><button class="btn primary lg" data-start disabled>${ico("copy")} Make virtual disk</button></div></div>
+      <div data-run class="mt"></div>
+      <div class="card card-pad" data-attach></div>`;
+    const NAMES = { vmdk: "VMDK (VMware, VirtualBox)", vdi: "VDI (VirtualBox)", vhdx: "VHDX (Hyper-V)", vhd: "VHD (older Hyper-V, VirtualBox)" };
+    let src = null, apps = [], app = null, disk = "";
+    const getDest = dest.bind(root, { save: true, name: "disk.vmdk" });
+    const field = $(".input-group .input", root), format = $("#vm-format", root), start = $("[data-start]", root);
+    // The file name must end in the kind of file.
+    const out = () => { const d = getDest(); return !d || d.toLowerCase().endsWith("." + format.value) ? d : d.replace(/\.(vmdk|vdi|vhdx?|img)$/i, "") + "." + format.value; };
+    const copy = (anyway = false) => ({ source: src.path, out: out(), format: format.value, verify: $("[data-verify]", root).checked, decrypted: $("[data-decrypted]", root).checked, anyway });
+    const ready = () => { start.disabled = S.busy || !src || !app || !getDest(); };
+
+    function pickApp(a) {
+      app = a;
+      $$("[data-app]", root).forEach((b) => b.classList.toggle("on", b.dataset.app === a.app));
+      format.innerHTML = a.formats.map((f) => `<option value="${f}">${NAMES[f]}</option>`).join("");
+      if (field.value) field.value = out();
+      attachCard(); ready();
+    }
+    async function loadApps() {
+      apps = await call("vm_apps").catch(() => []);
+      if (!root.isConnected) return;
+      $("[data-apps]", root).innerHTML = apps.map((a) => `<button class="drive" data-app="${a.app}"><div class="dicon">${ico("layers")}</div><div class="grow"><div class="t">${esc(a.name)}</div><div class="d">${a.error ? "Found, but its machines could not be listed" : a.tool ? `${num(a.machines.length)} virtual machine(s)` : "Not found here; you can still make the file"}</div></div></button>`).join("");
+      $$("[data-app]", root).forEach((b) => (b.onclick = () => pickApp(apps.find((a) => a.app === b.dataset.app))));
+      const first = apps.find((a) => a.app === app?.app) || apps.find((a) => a.tool) || apps[0];
+      if (first) pickApp(first);
+    }
+
+    function attachCard(after = "") {
+      const el = $("[data-attach]", root);
+      const list = app?.machines || [];
+      el.innerHTML = `<div class="card-title"><span class="step-num">3</span>Attach it to a virtual machine</div>
+        ${after}
+        ${!app?.tool ? `<p class="card-sub">${esc(app?.name || "The program")} was not found on this computer. Copy the file to the computer that has it, or install it and press Refresh.</p><button class="btn sm" data-again>${ico("refresh")} Refresh</button>` : `
+        <p class="card-sub">DiskWitness never starts or stops a machine, and leaves the disks it already has alone.</p>
+        ${app.error ? `<div class="callout warn">${ico("alert")}<div>${esc(app.error)}${app.app === "hyperv" && !S.sys.is_admin ? " Hyper-V needs administrator rights." : ""}</div></div>` : ""}
+        <div class="field mt"><span class="label">Virtual disk</span><div class="input-group"><input class="input" data-disk readonly value="${esc(disk)}" placeholder="Make one above, or choose a file"><button class="btn" data-choose>${ico("folder")} Browse</button></div></div>
+        <div class="field mt"><label class="label" for="vm-to">Virtual machine</label><select class="input" id="vm-to"><option value="">New virtual machine</option>${list.map((m) => `<option value="${esc(m.id)}" ${m.state === "off" ? "" : "disabled"}>${esc(m.name)}${m.state === "off" ? "" : m.state === "running" ? " (running: shut it down first)" : " (paused or in use: shut it down first)"}</option>`).join("")}</select></div>
+        <div class="grid-2 mt" data-new><div class="field"><label class="label" for="vm-name">Name</label><input class="input" id="vm-name" value="${esc(disk ? basename(disk).replace(/\.\w+$/, "") : "")}" placeholder="Old PC"></div>
+          <div class="field"><label class="label" for="vm-mem">Memory</label><select class="input" id="vm-mem">${[2048, 4096, 8192, 16384].map((m) => `<option value="${m}" ${m === 4096 ? "selected" : ""}>${m / 1024} GB</option>`).join("")}</select></div></div>
+        <div class="row mt"><button class="btn sm ghost" data-again>${ico("refresh")} Refresh the list</button><div class="grow"></div><button class="btn primary" data-go disabled>Attach</button></div>`}`;
+      $("[data-again]", el).onclick = loadApps;
+      const b = $("[data-go]", el);
+      if (!b) return;
+      const to = $("#vm-to", el), name = $("#vm-name", el);
+      const upd = () => {
+        $("[data-new]", el).hidden = !!to.value;
+        b.textContent = to.value ? "Attach to this machine" : "Make the machine";
+        b.disabled = S.busy || !disk || (!to.value && !name.value.trim());
+      };
+      to.onchange = upd; name.oninput = upd; upd();
+      $("[data-choose]", el).onclick = async () => {
+        const f = await pickFile("Choose a virtual disk", [{ name: "Virtual disks", extensions: app.formats }]);
+        if (f) { disk = f; attachCard(); }
+      };
+      b.onclick = async () => {
+        b.disabled = true;
+        const args = { disk, app: app.app, id: to.value || null, name: to.value ? null : name.value.trim(), memoryMb: +$("#vm-mem", el).value };
+        const a = await runTask(() => call("vm_attach", args)).catch(() => null);
+        if (!a) return upd();
+        const now = await call("vm_apps").catch(() => apps);
+        app.machines = now.find((x) => x.app === app.app)?.machines || app.machines;
+        attachCard(`<div class="callout good">${ico("check")}<div><b>${a.created ? "The virtual machine is ready." : "The disk is attached."}</b><br>${a.done.map(esc).join("<br>")}${a.notes.map((n) => `<br><span class="small">${esc(n)}</span>`).join("")}<details class="mt small"><summary>How to undo this</summary><div class="mono">${a.undo.map(esc).join("<br>")}</div></details></div></div>`);
+        ready();
+      };
+    }
+
+    async function make(anyway) {
+      const run = $("[data-run]", root), box = $("[data-check]", root);
+      run.innerHTML = ""; box.innerHTML = "";
+      if (field.value) field.value = out();
+      const c = copy(anyway);
+      await runTask(async () => {
+        start.disabled = true;
+        let info;
+        try { info = await invoke("vm_check", { copy: c }); } catch (e) {
+          const tight = /may still fit/.test(e);
+          box.innerHTML = `<div class="callout ${tight ? "warn" : "bad"} mt">${ico("alert")}<div>${esc(e)}${tight ? `<div class="mt"><button class="btn sm" data-anyway>Try anyway</button> <span class="small">If it does not fit, the file is removed.</span></div>` : ""}</div></div>`;
+          const t = $("[data-anyway]", box); if (t) t.onclick = () => make(true);
+          return;
+        }
+        if (info.notes.length) box.innerHTML = `<div class="callout info mt">${ico("info")}<div>${info.notes.map((n) => esc(n.text)).join("<br>")}</div></div>`;
+        const pc = progressCard({ title: `Copying ${src.title}`, labels: ["Done", "Speed", "Time left"] });
+        run.appendChild(pc.el);
+        let t0 = performance.now(), step = "";
+        progressSink = (p) => {
+          if (p.task !== "vm") return;
+          if (p.message !== step) { step = p.message; t0 = performance.now(); }
+          const rate = p.pos / Math.max((performance.now() - t0) / 1000, 0.001);
+          pc.set((p.pos / p.total) * 100, `${step === "copying" ? "Copying" : "Reading the file back to check it"}: ${bytes(p.pos)} of ${bytes(p.total)}`, [bytes(p.pos), `${bytes(rate)}/s`, dur((p.total - p.pos) / rate)]);
+        };
+        try {
+          const r = await call("vm_convert", { copy: c });
+          pc.done();
+          if (!r) { pc.set(0, "Stopped. The unfinished file was removed."); return; }
+          pc.set(100, "The virtual disk is ready.");
+          box.innerHTML = "";
+          run.insertAdjacentHTML("beforeend", `<div class="callout ${r.unreadable_bytes ? "warn" : "good"} mt">${ico(r.unreadable_bytes ? "alert" : "check")}<div><b>${esc(r.path)}</b><br>A disk of ${bytes(r.disk_size)} in a file of ${bytes(r.file_size)}.${r.verified ? " It was read back and matches what was read." : ""}${r.notes.map((n) => `<br>${esc(n.text)}`).join("")}<br><span class="mono small">SHA-256 of the disk inside: ${esc(r.sha256)}</span></div></div>`);
+          disk = r.path;
+        } catch { pc.done(); }
+      });
+      attachCard(); ready();
+    }
+    start.onclick = () => make(false);
+    format.onchange = () => { if (field.value) field.value = out(); ready(); };
+    root.addEventListener("input", ready);
+    drivePicker($("[data-src]", root), { onPick: (s) => { src = s; $("[data-check]", root).innerHTML = ""; ready(); } });
+    attachCard(); loadApps();
+  },
+};
+
 // ============================================================ EVIDENCE TOOLS
 const EV_TABS = [["search", "Keyword search"], ["activity", "Activity"], ["timeline", "Timeline"], ["hashes", "Hash lists"], ["verify", "Check E01"], ["case", "Case record"]];
 const utc = (t) => new Date(t * 1000).toISOString().replace("T", " ").slice(0, 19);
@@ -1972,6 +2100,13 @@ async function mockInvoke(cmd) {
     boot_run: { ok: true, text: "Done.", output: ["Boot files successfully created."], backup: "C:\\Users\\Ann\\AppData\\Local\\DiskWitness\\startup-backups\\E-1798000000" },
     boot_ask: { answer: "The files that start Windows are missing, which fits the error you see. Rebuilding them is the usual repair.", commands: [ { id: "rebuild_boot", why: "It puts the missing startup files back." } ] },
     list_carvers: new Array(25).fill(0),
+    vm_apps: [
+      { app: "virtualbox", name: "VirtualBox", tool: "C:\\Program Files\\Oracle\\VirtualBox\\VBoxManage.exe", formats: ["vdi", "vmdk", "vhd"], error: null, machines: [ { app: "virtualbox", name: "Test PC", id: "11aa", state: "off" }, { app: "virtualbox", name: "Office", id: "22bb", state: "running" } ] },
+      { app: "vmware", name: "VMware", tool: null, formats: ["vmdk"], error: null, machines: [] },
+      { app: "hyperv", name: "Hyper-V", tool: "powershell.exe", formats: ["vhdx", "vhd"], error: "You do not have the required permission.", machines: [] } ],
+    vm_check: { disk_size: 5e11, largest_file: 5e11, free: 9e11, gpt: true, bootable: true, notes: [ { about: "in_use", text: "This drive is in use, so files that change while it is copied may be damaged in the copy." } ] },
+    vm_convert: { path: "E:\\VMs\\old-pc.vdi", format: "vdi", disk_size: 5e11, file_size: 1.8e11, sha256: "9f2c".repeat(16), verified: true, gpt: true, bootable: true, unreadable_bytes: 0, unreadable: [], unreadable_ranges: 0, notes: [] },
+    vm_attach: { machine: { app: "virtualbox", name: "old-pc", id: "33cc", state: "off" }, created: true, done: ["made the virtual machine \"old-pc\" with E:\\VMs\\old-pc.vdi as its disk"], undo: ["VBoxManage unregistervm 33cc"], notes: ["The new machine has its network cable unplugged."] },
     find_partitions: [
       { offset: 1048576, len: 104857600, fs: "FAT32", label: "SYSTEM", status: "in_table", conflict: false, restorable: false, note: "" },
       { offset: 122683392, len: 499900000256, fs: "NTFS", label: "", status: "lost", conflict: false, restorable: true, note: "" },

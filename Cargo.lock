@@ -772,6 +772,7 @@ dependencies = [
  "rx-ransom",
  "rx-repair",
  "rx-tidy",
+ "rx-vm",
  "serde",
  "serde_json",
  "walkdir",
@@ -793,6 +794,7 @@ dependencies = [
  "rx-ransom",
  "rx-repair",
  "rx-tidy",
+ "rx-vm",
  "serde",
  "serde_json",
  "tauri",
@@ -2849,6 +2851,7 @@ dependencies = [
  "sha1",
  "tempfile",
  "thiserror 1.0.69",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2905,6 +2908,26 @@ dependencies = [
  "tempfile",
  "trash",
  "walkdir",
+]
+
+[[package]]
+name = "rx-vm"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "crc32fast",
+ "hex",
+ "libc",
+ "rx-crypt",
+ "rx-fs",
+ "rx-media",
+ "rx-partition",
+ "rx-repair",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

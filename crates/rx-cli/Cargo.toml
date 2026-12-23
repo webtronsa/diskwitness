@@ -26,3 +26,4 @@ rx-repair.workspace = true
 rx-crypt.workspace = true
 rx-ransom.workspace = true
 rx-tidy.workspace = true
+rx-vm.workspace = true

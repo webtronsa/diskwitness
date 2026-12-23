@@ -773,6 +773,148 @@ async fn start_image(
     .await
 }
 
+// ------------------------------------------------------------------ virtual machines
+
+#[derive(Serialize)]
+struct VmApp {
+    #[serde(flatten)]
+    app: rx_vm::machines::Detected,
+    formats: &'static [rx_vm::Format],
+    machines: Vec<rx_vm::Machine>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn vm_apps() -> CmdResult<Vec<VmApp>> {
+    blocking(|| {
+        Ok(rx_vm::detect()
+            .into_iter()
+            .map(|d| {
+                let (machines, error) = match d.tool.as_ref().map(|_| rx_vm::list(d.app)) {
+                    Some(Ok(m)) => (m, None),
+                    Some(Err(e)) => (vec![], Some(format!("{e:#}"))),
+                    None => (vec![], None),
+                };
+                VmApp {
+                    formats: d.app.formats(),
+                    app: d,
+                    machines,
+                    error,
+                }
+            })
+            .collect())
+    })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+struct VmCopy {
+    source: String,
+    out: String,
+    format: String,
+    verify: bool,
+    decrypted: bool,
+    anyway: bool,
+}
+
+impl VmCopy {
+    fn options(&self) -> CmdResult<rx_vm::Options> {
+        let format = rx_vm::Format::parse(&self.format).ok_or("unknown kind of virtual disk")?;
+        guard_output(&self.source, Path::new(&self.out))?;
+        Ok(rx_vm::Options {
+            verify: self.verify,
+            decrypted: self.decrypted,
+            even_if_tight: self.anyway,
+            ..rx_vm::Options::new(&self.source, &self.out, format)
+        })
+    }
+}
+
+#[tauri::command]
+async fn vm_check(copy: VmCopy) -> CmdResult<rx_vm::convert::Check> {
+    blocking(move || rx_vm::check(&copy.options()?).map_err(err)).await
+}
+
+/// `None` when stopped; the unfinished file is removed.
+#[tauri::command]
+async fn vm_convert(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    case: State<'_, CaseState>,
+    copy: VmCopy,
+) -> CmdResult<Option<rx_vm::Converted>> {
+    let flag = c.fresh();
+    let case = case.0.clone();
+    blocking(move || {
+        let o = copy.options()?;
+        case_log(
+            &case,
+            "copy to a virtual disk started",
+            &format!("{} to {}", copy.source, copy.out),
+        )?;
+        let mut th = Throttle::new();
+        let r = rx_vm::convert(&o, |step, pos, total| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "vm",
+                        pos,
+                        total,
+                        found: 0,
+                        message: step.into(),
+                    },
+                );
+            }
+            !flag.load(Ordering::Relaxed)
+        });
+        let note = match &r {
+            Ok(Some(d)) => format!(
+                "SHA-256 of the disk inside {}; {} unreadable bytes",
+                d.sha256, d.unreadable_bytes
+            ),
+            Ok(None) => "stopped, unfinished file removed".into(),
+            Err(e) => format!("failed: {e:#}"),
+        };
+        case_log(
+            &case,
+            "copy to a virtual disk finished",
+            &format!("{}: {note}", copy.out),
+        )?;
+        r.map_err(err)
+    })
+    .await
+}
+
+/// Attaches to the machine `id`, or to a new one called `name`.
+#[tauri::command]
+async fn vm_attach(
+    case: State<'_, CaseState>,
+    disk: PathBuf,
+    app: String,
+    id: Option<String>,
+    name: Option<String>,
+    memory_mb: Option<u32>,
+) -> CmdResult<rx_vm::Attached> {
+    let case = case.0.clone();
+    blocking(move || {
+        let app = rx_vm::App::parse(&app).ok_or("unknown program")?;
+        let to = match (id, name) {
+            (Some(id), _) => rx_vm::Target::Existing(id),
+            (None, Some(name)) => rx_vm::Target::New {
+                name: name.trim().into(),
+                memory_mb: memory_mb.unwrap_or(rx_vm::machines::MEMORY_MB),
+                folder: None,
+            },
+            _ => return Err("choose a virtual machine".into()),
+        };
+        let a = rx_vm::attach(&disk, app, &to).map_err(err)?;
+        case_log(&case, "virtual disk attached", &a.done.join("; "))?;
+        Ok(a)
+    })
+    .await
+}
+
 // ------------------------------------------------------------------ recycle bin
 
 #[tauri::command]
@@ -2299,6 +2441,10 @@ fn main() {
             list_carvers,
             start_carve,
             start_image,
+            vm_apps,
+            vm_check,
+            vm_convert,
+            vm_attach,
             surface_scan,
             recycle_scan,
             recycle_restore,

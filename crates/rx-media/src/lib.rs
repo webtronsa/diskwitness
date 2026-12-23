@@ -180,6 +180,11 @@ impl FileSource {
                 return Ok(meta.len());
             }
         }
+        // Windows cannot seek to the end of a drive or volume; ask for its size.
+        #[cfg(windows)]
+        if let Some(n) = device_size(file) {
+            return Ok(n);
+        }
         // Block devices report 0 length in metadata; seek to end instead.
         let end = file.seek(SeekFrom::End(0)).map_err(|e| MediaError::Io {
             offset: 0,
@@ -284,6 +289,35 @@ impl FileSource {
         }
         usual(buf)
     }
+}
+
+/// The size of a drive, volume or shadow copy, from the device itself.
+#[cfg(windows)]
+fn device_size(f: &File) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007_405C;
+    const FSCTL_ALLOW_EXTENDED_DASD_IO: u32 = 0x0009_0083;
+    let ask = |code: u32, out: &mut [u8]| {
+        let mut n = 0u32;
+        let ok = unsafe {
+            windows_sys::Win32::System::IO::DeviceIoControl(
+                f.as_raw_handle(),
+                code,
+                std::ptr::null(),
+                0,
+                out.as_mut_ptr().cast(),
+                out.len() as u32,
+                &mut n,
+                std::ptr::null_mut(),
+            )
+        };
+        ok != 0
+    };
+    // Let this handle read a volume up to its very end, where NTFS keeps its
+    // spare boot sector. Whole drives refuse this and do not need it.
+    ask(FSCTL_ALLOW_EXTENDED_DASD_IO, &mut []);
+    let mut size = [0; 8];
+    ask(IOCTL_DISK_GET_LENGTH_INFO, &mut size).then_some(u64::from_le_bytes(size))
 }
 
 /// Read from a drive without the system's cache.
