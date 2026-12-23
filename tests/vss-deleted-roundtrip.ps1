@@ -7,7 +7,7 @@ $script:fail = 0
 function Test-That($name, $ok) { if ($ok) { "PASS $name" } else { "FAIL $name"; $script:fail = 1 } }
 $rng = [Random]::new(11)
 function New-Data($path, $size) { $b = [byte[]]::new($size); $rng.NextBytes($b); [IO.File]::WriteAllBytes($path, $b) }
-function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; diskpart /s "$work\d.txt" | Out-Null; if ($LASTEXITCODE) { throw "diskpart: $lines" }; Start-Sleep 3 }
+function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; diskpart /s "$work\d.txt" | Out-Null; if ("$lines" -match 'detach vdisk$') { for ($try = 0; $LASTEXITCODE -and $try -lt 9; $try++) { Start-Sleep 10; diskpart /s "$work\d.txt" | Out-Null } }; if ($LASTEXITCODE) { throw "diskpart: $lines" }; Start-Sleep 3 }
 function Mount-Test { Invoke-DiskPart "select vdisk file=$v", 'attach vdisk'; if (-not (Test-Path V:\)) { Invoke-DiskPart "select vdisk file=$v", 'select partition 1', 'assign letter=V' } }
 function Dismount-Test { Write-VolumeCache V; Invoke-DiskPart "select vdisk file=$v", 'detach vdisk' }
 function Get-State($root) { $h = @{}; Get-ChildItem $root -Recurse -File | ForEach-Object { $h[$_.FullName.Substring(3)] = (Get-FileHash -LiteralPath $_.FullName).Hash }; $h }

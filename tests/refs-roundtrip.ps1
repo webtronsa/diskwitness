@@ -7,7 +7,7 @@ $script:fail = 0
 function Test-That($name, $ok) { if ($ok) { "PASS $name" } else { "FAIL $name"; $script:fail = 1 } }
 $rng = [Random]::new(5)
 function New-Data($path, $size) { $b = [byte[]]::new($size); $rng.NextBytes($b); [IO.File]::WriteAllBytes($path, $b) }
-function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; diskpart /s "$work\d.txt" | Out-Null; if ($LASTEXITCODE -and "$lines" -match '^select vdisk \S+ detach vdisk$') { Start-Sleep 10; diskpart /s "$work\d.txt" | Out-Null }; if ($LASTEXITCODE) { throw "diskpart: $lines" }; Start-Sleep 3 }
+function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; diskpart /s "$work\d.txt" | Out-Null; if ($LASTEXITCODE -and "$lines" -match '^select vdisk \S+ detach vdisk$') { for ($try = 0; $LASTEXITCODE -and $try -lt 9; $try++) { Start-Sleep 10; diskpart /s "$work\d.txt" | Out-Null } }; if ($LASTEXITCODE) { throw "diskpart: $lines" }; Start-Sleep 3 }
 
 foreach ($case in @(@{ name = '4K'; cluster = 4096; sums = $false }, @{ name = '64K'; cluster = 65536; sums = $false }, @{ name = 'integrity'; cluster = 4096; sums = $true })) {
   $n = "refs $($case.name)"; "== $n"

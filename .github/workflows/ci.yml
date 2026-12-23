@@ -15,6 +15,7 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -70,6 +71,7 @@ jobs:
     # Phase 1: deleted-file recovery on real NTFS, FAT32 and exFAT images.
     name: undelete round-trip (NTFS, FAT32, exFAT, ext4, ext3)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -82,6 +84,7 @@ jobs:
     # Phase 2: safe repair on a damaged GPT disk with NTFS, FAT32 and exFAT.
     name: repair round-trip (GPT, NTFS, FAT32, exFAT, undo)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -94,6 +97,7 @@ jobs:
     # Phase 2: put deleted partitions back on real GPT and MBR disks.
     name: lost partitions round-trip (GPT, MBR, 5 filesystems, undo)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -106,6 +110,7 @@ jobs:
     # Phase 3: arrays made by Linux md, rebuilt with disks missing.
     name: RAID round-trip (md arrays 0, 1, 5, 6, 10, missing disks)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -120,6 +125,7 @@ jobs:
     # test set, compared with their known contents.
     name: BitLocker round-trip (Windows volumes, every cipher)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -132,6 +138,7 @@ jobs:
   discs:
     name: discs round-trip (ISO 9660, Joliet, Rock Ridge, sessions, UDF)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -145,6 +152,7 @@ jobs:
   luks:
     name: LUKS and LVM round-trip (Linux encryption, logical volumes)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -157,6 +165,7 @@ jobs:
     # Evidence images made by libewf, an independent tool.
     name: forensic tools (E01, search, documents, surface scan, hash sets, case log)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -170,6 +179,7 @@ jobs:
     # deleted, on a real disk image. Photos are tagged by ExifTool.
     name: activity traces (browser history, downloads, photos)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -182,6 +192,7 @@ jobs:
     # The real engine and model, on made-up documents and results.
     name: AI helper (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -204,6 +215,7 @@ jobs:
   carve:
     name: deep scan round-trip (real files of every kind)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -218,6 +230,7 @@ jobs:
     # Only Windows can make these.
     name: undelete round-trip (ReFS, UDF, shadow copies, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -242,6 +255,7 @@ jobs:
   capacity:
     name: fake flash-drive test (wrapping, lost and failing writes)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -253,6 +267,7 @@ jobs:
   linux-filesystems:
     name: undelete round-trip (XFS, Btrfs, compression, subvolumes)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -264,6 +279,7 @@ jobs:
   virtual-disks:
     name: virtual disks (VMDK, VHD, VHDX, QCOW2, VDI, snapshots)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -276,6 +292,7 @@ jobs:
     # Phase 2: deleted-file recovery on real HFS+ and APFS volumes.
     name: Mac undelete round-trip (HFS+, APFS)
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -295,6 +312,7 @@ jobs:
     # Principle 1: recovery commands must never write to the source.
     name: write-protection test
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -356,6 +374,7 @@ jobs:
     # and the go-mtf project's Microsoft Tape Format writer.
     name: tapes round-trip (tar, LTFS, Microsoft Tape Format)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -378,6 +397,7 @@ jobs:
     # so in a warning if this computer cannot run it.
     name: tape drive (simulated by mhvtl)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -438,6 +458,7 @@ jobs:
     # killed at many points. On Windows, a real (virtual) drive.
     name: partition changes (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -456,6 +477,7 @@ jobs:
     # Phase 4: verdicts on carved files, and files in two pieces.
     name: files in pieces (FAT32, NTFS, joins, verdicts)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       # Trying many joins is slow without this.
       CARGO_PROFILE_DEV_OPT_LEVEL: 3
