@@ -20,14 +20,49 @@ function Get-Copy($n, $want, $out) {
   Get-Content "$out.err" | Where-Object { $_ -match 'CAUTION|showing|is left' } | Write-Host
   $ok = @{}
   if (Test-Path "$out\diskwitness-report.json") { (Get-Content -Raw "$out\diskwitness-report.json" | ConvertFrom-Json).items | ForEach-Object { $ok[$_.output_path.Substring($out.Length + 1)] = $_.hashes.sha256.ToUpper() } }
-  $r = @{ good = 0; wrong = @(); failed = 0; absent = 0 }
+  $r = @{ good = 0; wrong = @(); failed = @(); absent = 0 }
   $err = Get-Content -Raw "$out.err"
   foreach ($k in $want.Keys) {
     if ($ok.ContainsKey($k)) { if ($ok[$k] -eq $want[$k]) { $r.good++ } else { $r.wrong += $k } }
-    elseif ($err.Contains("failed /$($k.Replace('\', '/')):")) { $r.failed++ } else { $r.absent++ }
+    elseif ($err.Contains("failed /$($k.Replace('\', '/')):")) { $r.failed += $k } else { $r.absent++ }
   }
   $r
 }
+# Puts a file of 16 KiB pieces on chosen places of the volume, with the call
+# that defragmenting uses. The places come from the lists in the copies.
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.ComponentModel; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class Place {
+  [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFile(string n, uint access, uint share, IntPtr sec, uint how, uint flags, IntPtr t);
+  [DllImport("kernel32", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint code, ref Move m, int n, IntPtr o, int on, out int got, IntPtr ov);
+  [StructLayout(LayoutKind.Sequential)] struct Move { public IntPtr File; public long Vcn; public long Lcn; public int Count; }
+  // Every third block the copies keep, except parts of the file table.
+  public static long[] Kept(string image, long start) {
+    var found = new List<long>(); var b = new byte[16384]; var k = new byte[4];
+    using (var f = File.OpenRead(image)) for (long at = 0; start + at + 16384 <= f.Length; at += 16384) {
+      f.Position = start + at; f.ReadExactly(b, 0, 16384);
+      if (BitConverter.ToUInt64(b, 0) != 0x4E48C1763808876B || BitConverter.ToUInt32(b, 20) != 3 || BitConverter.ToInt64(b, 32) != at) continue;
+      for (int i = 128; i + 32 <= 16384; i += 32) {
+        long to = BitConverter.ToInt64(b, i + 16); if (to == 0 || BitConverter.ToUInt32(b, i + 24) != 0) continue;
+        f.Position = start + to; f.ReadExactly(k, 0, 4);
+        if (k[0] != 'F' || k[1] != 'I') found.Add(to);
+      }
+    }
+    return found.FindAll(x => found.IndexOf(x) % 3 == 0).ToArray();
+  }
+  public static int Put(string file, string volume, long[] places) {
+    int ok = 0;
+    using (var v = CreateFile(volume, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) using (var f = CreateFile(file, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+      if (v.IsInvalid || f.IsInvalid) throw new Win32Exception();
+      for (int i = 0; i < places.Length; i++) {
+        var m = new Move { File = f.DangerousGetHandle(), Vcn = i * 4, Lcn = places[i] / 4096, Count = 4 }; int got;
+        if (DeviceIoControl(v, 0x90074, ref m, Marshal.SizeOf(m), IntPtr.Zero, 0, out got, IntPtr.Zero)) ok++;
+      }
+    }
+    return ok;
+  }
+}
+'@
 $v = "$work\v.vhd"
 Invoke-DiskPart "create vdisk file=$v maximum=1500 type=fixed", "select vdisk file=$v", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=DWDEL', 'assign letter=V'
 New-Item -ItemType Directory V:\Docs\Work, V:\Photos | Out-Null
@@ -41,8 +76,8 @@ $f = [IO.File]::OpenWrite('V:\ledger.db'); foreach ($i in 1..40) { $f.Position =
 Remove-Item V:\Docs\Work\*7.docx; foreach ($i in 1..30) { New-Data "V:\Docs\Work\new $i.docx" 40000 }; Rename-Item V:\Photos\img3.jpg beach.jpg
 Write-VolumeCache V; $states += Get-State V:\
 New-Shadow
-# Every file is encrypted in place and renamed, then the copies are deleted.
-Invoke-Encryption (Get-ChildItem V:\ -Recurse -File)
+# Every file but two is encrypted and renamed, then the copies are deleted.
+Invoke-Encryption (Get-ChildItem V:\ -Recurse -File | Where-Object Name -notin 'img1.jpg', 'img2.jpg')
 Write-VolumeCache V
 vssadmin delete shadows /for=V: /all /quiet | Out-Null
 Test-That 'Windows has no shadow copies left' ((vssadmin list shadows /for=V: | Out-String) -notmatch 'Shadow Copy ID')
@@ -52,32 +87,36 @@ $list = & $bin snapshots $v 2>$null; $list
 Test-That 'both deleted copies found' (($list -join ' ') -match '2 shadow copies, 2 of them deleted')
 foreach ($n in 1, 2) {
   $want = $states[$n - 1]; $r = Get-Copy $n $want "$work\a$n"
+  Test-That "deleted copy ${n}: next to nothing reported missing" (@($list -match "^\s+$n .*DELETED, (9[7-9]|100)% left").Count -eq 1)
   Test-That "deleted copy ${n}: all $($want.Count) files as they were" ($r.good -eq $want.Count -and $want.Count -gt 150); $r | Out-String
 }
 Test-That 'quick list leaves them out' (((& $bin snapshots --quick $v) -join ' ') -match '0 shadow copies')
 Test-That 'image unchanged' ((Get-FileHash $v).Hash -eq $before)
 
-# The attack goes on after the copies are gone: a third of the files change
-# again, new ones fill much of the drive, some of those are deleted.
+# The attack goes on after the copies are gone: two more files are encrypted in
+# place, and a new file lands on some of the blocks the copies had kept.
+$places = [Place]::Kept($v, 65536)
 Mount-Test
-Get-ChildItem V:\Photos -File | Select-Object -First 4 | ForEach-Object { New-Data $_.FullName $_.Length }
-$free = (Get-PSDrive V).Free; $i = 0
-while ((Get-PSDrive V).Free -gt $free * 0.35) { New-Data "V:\fill$i.bin" 20000000; $i++ }
-Remove-Item V:\fill*5.bin
+foreach ($i in 1, 2) { $f = [IO.File]::OpenWrite("V:\Photos\img$i.jpg"); $b = [byte[]]::new($f.Length); $rng.NextBytes($b); $f.Write($b, 0, $b.Length); $f.Close() }
+New-Data V:\guard.bin (16384 * $places.Count); Write-VolumeCache V
+$moved = [Place]::Put('V:\guard.bin', '\\.\V:', $places)
+"$moved of $($places.Count) blocks taken"
+Test-That 'some of the old blocks are taken' ($moved -gt 10)
 Write-VolumeCache V; $states += Get-State V:\
 # A new copy after that is a live one and comes first in the list.
 New-Shadow
-Remove-Item V:\fill1*.bin; Invoke-Encryption (Get-ChildItem V:\Docs\Work -File | Select-Object -First 20)
+Remove-Item V:\guard.bin; Invoke-Encryption (Get-ChildItem V:\Docs\Work -File | Select-Object -First 20)
 Dismount-Test
 $list = & $bin snapshots $v 2>$null; $list
 Test-That 'live copy first, then the deleted ones' (($list -join ' ') -match '3 shadow copies, 2 of them deleted' -and $list[0] -notmatch 'DELETED')
 $left = [regex]::Matches(($list -join ' '), 'DELETED, (\d+)% left') | ForEach-Object { [int]$_.Groups[1].Value }
-Test-That 'the damage is reported' ($left.Count -eq 2 -and ($left | Measure-Object -Maximum).Maximum -lt 100)
+Test-That 'the damage is reported' ($left.Count -eq 2 -and ($left | Measure-Object -Maximum).Maximum -lt 99 -and ($list -join ' ') -match 'was overwritten')
 $want = $states[2]; $r = Get-Copy 1 $want "$work\b1"
 Test-That "live copy: all $($want.Count) files as they were" ($r.good -eq $want.Count)
 foreach ($n in 2, 3) {
   $want = $states[$n - 2]; $r = Get-Copy $n $want "$work\b$n"; $r | Out-String
   Test-That "damaged copy ${n}: nothing wrong passed off as good" ($r.wrong.Count -eq 0); $r.wrong | Select-Object -First 6
-  Test-That "damaged copy ${n}: damaged files are named" ($r.failed -gt 0)
+  Test-That "damaged copy ${n}: damaged files are named" ($r.failed -contains 'Photos\img1.jpg' -and $r.failed -contains 'Photos\img2.jpg' -and ($n -eq 3 -or $r.failed -contains 'ledger.db'))
+  Test-That "damaged copy ${n}: the other files are still right" ($r.good -gt 100)
 }
 exit $script:fail

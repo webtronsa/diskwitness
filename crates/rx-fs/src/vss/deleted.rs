@@ -824,9 +824,11 @@ fn changes(s: &mut Store, file: Option<&File>, then: &Seen) {
             folder = Some(r.changed);
         } else if let Some(base) = r.base {
             more.entry(base).or_default().extend(r.spans);
+        // Windows keeps its own logs in some of the first records.
         } else if !r.dir
             && r.no >= FIRST_USER_RECORD
             && !r.is_store()
+            && !(r.no < 64 && r.name.starts_with('$'))
             && r.changed.max(r.created) > s.time
         {
             after.push(r);
