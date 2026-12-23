@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: Minutes for each of the three tests, split over 5 rounds (1440 = 24 hours; at most 1650)
+        description: Minutes for each of the four tests, split over 5 rounds (1440 = 24 hours; at most 1650)
         default: "1440"
 
 permissions:
@@ -76,7 +76,7 @@ jobs:
       - run: |
           cargo fuzz build
           mkdir start && mv seeds start/
-          cp fuzz/target/x86_64-unknown-linux-gnu/release/{filesystems,containers,files} start/
+          cp fuzz/target/x86_64-unknown-linux-gnu/release/{filesystems,containers,files,tapes} start/
           tar czf start.tgz -C start .
       - uses: actions/upload-artifact@v4
         with:
@@ -90,11 +90,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env: { ROUND: 1, BEFORE: 0 }
-    strategy: &three
+    strategy: &targets
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 4
       matrix:
-        target: [filesystems, containers, files]
+        target: [filesystems, containers, files, tapes]
     steps: &round
       - uses: actions/download-artifact@v4
         with:
@@ -152,7 +152,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env: { ROUND: 2, BEFORE: 1 }
-    strategy: *three
+    strategy: *targets
     steps: *round
 
   round-3:
@@ -162,7 +162,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env: { ROUND: 3, BEFORE: 2 }
-    strategy: *three
+    strategy: *targets
     steps: *round
 
   round-4:
@@ -172,7 +172,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env: { ROUND: 4, BEFORE: 3 }
-    strategy: *three
+    strategy: *targets
     steps: *round
 
   round-5:
@@ -182,5 +182,5 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env: { ROUND: 5, BEFORE: 4 }
-    strategy: *three
+    strategy: *targets
     steps: *round
