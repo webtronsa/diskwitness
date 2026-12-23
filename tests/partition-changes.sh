@@ -93,6 +93,13 @@ undone_ok() { # image, original
   cmp -i $((64 * M)) -n $((50 * M)) "$1" "$2" || die "undo: the partition differs"
   neighbours_ok "$1" "$2"
 }
+# Every byte that a change without a copy altered must be in its journal.
+only_journaled() { # changed image, image before, journal
+  head -1 "$3" | cut -c10- | jq -r '.change.stages[].write[] | "\(.offset) \(.offset + (.new | length) / 2)"' >ranges
+  [ -s ranges ] || die "no writes in the journal"
+  { cmp -l "$1" "$2" || true; } | awk 'NR == FNR { from[NR] = $1; to[NR] = $2; n = NR; next }
+    { ok = 0; for (i = 1; i <= n; i++) if ($1 > from[i] && $1 <= to[i]) ok = 1; if (!ok) { print "byte", $1; exit 1 } }' ranges - || die "a write is missing from the journal"
+}
 repair() { "$BIN" repair "$@" >out.log 2>&1 || { cat out.log; die "repair $*"; }; }
 refused() { # expected words, arguments
   local want=$1; shift
@@ -130,9 +137,13 @@ for label in gpt dos; do
     done
     echo "PASS: $label $fs: moved to five places and back, files and checker fine"
     rm -rf j
-    # Moving leaves copies in free space; from here every byte is compared.
-    cp --sparse=always orig.img disk.img
+    # A move overwrites the free space it goes to, and undo does not bring that
+    # back: the partition's data stays behind there. This is all that differs.
+    cmp -i $((14 * M)):$((64 * M)) -n $((50 * M)) disk.img orig.img || die "free space at 14 MiB is not the copy the move there left behind"
+    # So everything below is compared with the disk as it is now, every byte.
+    cp --sparse=always disk.img before.img
     repair resize disk.img --partition 2 --size max --journal j --yes
+    only_journaled disk.img before.img j/*.journal
     [ "$(place disk.img 2)" = "131072 360448" ] || die "grown to $(place disk.img 2)"
     table_ok disk.img $label; volume_ok disk.img 131072 360448 $fs disk.img.sums
     repair resize disk.img --partition 2 --size 60MiB --journal j2 --yes
@@ -156,18 +167,19 @@ for label in gpt dos; do
     repair undo j4/*.journal --yes; rm -rf j3 j4
     cp --sparse=always half.img disk.img
     repair undo j2/*.journal --yes; repair undo j/*.journal --yes
-    rm -rf j2; cmp disk.img orig.img || die "undo of resize is not exact"
+    rm -rf j2; cmp disk.img before.img || die "undo of resize is not exact"
     other=dos; to=mbr; [ $label = dos ] && { other=gpt; to=gpt; }
     rm -rf j
     repair convert disk.img --to $to --journal j --yes
     [ "$(table disk.img)" = "$(table orig.img)" ] || die "converted table: $(table disk.img)"
+    only_journaled disk.img before.img j/*.journal
     table_ok disk.img $other; volume_ok disk.img 131072 102400 $fs disk.img.sums; neighbours_ok disk.img orig.img
     cp --sparse=always disk.img half.img
     repair convert disk.img --to ${label/dos/mbr} --journal j2 --yes
     [ "$(table disk.img)" = "$(table orig.img)" ] || die "converted back: $(table disk.img)"
     table_ok disk.img $label; volume_ok disk.img 131072 102400 $fs disk.img.sums
     repair undo j2/*.journal --yes; cmp disk.img half.img || die "undo of the second conversion"
-    repair undo j/*.journal --yes; cmp disk.img orig.img || die "undo of the first conversion"
+    repair undo j/*.journal --yes; cmp disk.img before.img || die "undo of the first conversion"
     rm -rf j j2
     echo "PASS: $label $fs: resized and converted there and back, undo exact"
   done
