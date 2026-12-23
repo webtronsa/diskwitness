@@ -582,12 +582,16 @@ fn open(src: &dyn BlockSource) -> Result<(Ext<'_>, Vec<u8>)> {
     if bpg == 0 || ipg == 0 || !(128..=bs as usize).contains(&inode_size) {
         bail!("damaged ext superblock");
     }
+    // One block maps the inodes of a group, and inode numbers have 32 bits.
+    let n = blocks.saturating_sub(first_block).div_ceil(bpg);
+    if ipg as u64 > bs * 8 || n.saturating_mul(ipg as u64) > u32::MAX as u64 {
+        bail!("damaged ext superblock");
+    }
     let desc = if is64 {
         (le16(&sb, 254) as usize).max(32)
     } else {
         32
     };
-    let n = blocks.saturating_sub(first_block).div_ceil(bpg);
     let per = bs / desc as u64;
     let first_meta = le32(&sb, 260) as u64;
     let sparse = le32(&sb, 100) & 1 != 0;
@@ -912,6 +916,30 @@ pub fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rx_media::MemSource;
+
+    #[test]
+    fn damaged_inode_count_does_not_hang() {
+        let mut d = vec![0u8; 65536];
+        let sb = &mut d[1024..2048];
+        sb[4..8].copy_from_slice(&64u32.to_le_bytes()); // blocks
+        sb[20..24].copy_from_slice(&1u32.to_le_bytes()); // first block
+        sb[32..36].copy_from_slice(&8192u32.to_le_bytes()); // blocks per group
+        sb[40..44].copy_from_slice(&0xEA00_0400u32.to_le_bytes()); // inodes per group
+        sb[56..58].copy_from_slice(&0xEF53u16.to_le_bytes());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let src = MemSource {
+                name: "ext".into(),
+                data: d,
+            };
+            let _ = tx.send(scan(&src, &Options::default(), &mut |_, _, _| {}).is_err());
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true)
+        );
+    }
 
     fn put(b: &mut [u8], o: usize, ino: u32, rec: u16, name: &str, ft: u8) {
         b[o..o + 4].copy_from_slice(&ino.to_le_bytes());
