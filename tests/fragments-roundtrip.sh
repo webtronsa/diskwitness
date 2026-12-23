@@ -259,8 +259,10 @@ if far:
         if n not in jpgs and files[n] not in again: bad(f'{n}: not joined with a longer reach either')
 # PNG and ZIP have checksums, so all must come back. JPEG has none: a join that
 # cannot be told from a wrong one is left out, and the file is reported as
-# damaged with the reason. Joined when last measured: MEASURED
-floor = {'fat324096': 6, 'fat32512': 3, 'ntfs4096': 3}[fs + str(cluster)]
+# damaged with the reason. JPEG files joined when last measured: 6 of 12 on FAT32
+# with 4096-byte clusters, 3 of 12 with 512, 5 of 11 on NTFS: 14 of 35, or 40%.
+# PNG 6 of 6, ZIP 11 of 11, wrong joins 0. The JPEG numbers must not fall:
+floor = {'fat324096': 6, 'fat32512': 3, 'ntfs4096': 5}[fs + str(cluster)]
 for kind in ('jpg', 'png', 'zip'):
     good, all_ = tally.get(kind, [0, 0])
     print(f'RATE {img} {kind}: {good} of {all_} joined')
