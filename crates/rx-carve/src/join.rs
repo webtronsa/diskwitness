@@ -12,11 +12,15 @@ use crate::{classify, default_carvers, jpeg, Hit};
 use memchr::memmem;
 use rx_media::{BlockSource, MemSource};
 use serde::Serialize;
+use std::cell::Cell;
 
 const SECTOR: usize = 512;
 /// Sizes of the pieces a drive hands out. The large one is far more common
 /// and is tried first.
 const STEPS: [usize; 2] = [4096, SECTOR];
+
+/// A joined JPEG must be this unlikely to be wrong.
+const MOST_WRONG: f64 = 0.001;
 
 /// A place where a file starts whose structure is broken.
 #[derive(Debug, Clone)]
@@ -117,6 +121,8 @@ struct Area<'a> {
     limit: usize,
     /// For every sector, whether it belongs to a whole file already.
     taken: &'a [bool],
+    /// Why a join was not made although something was found.
+    note: Cell<&'static str>,
 }
 
 /// The first piece is `h..a`, the second `s..end`.
@@ -158,11 +164,19 @@ impl Area<'_> {
             _ => return None,
         };
         for step in STEPS {
-            let mut found = search(self, step)?;
+            let Some(mut found) = search(self, step) else {
+                self.note
+                    .set("; the search for its rest was too large to finish");
+                return None;
+            };
             if let Some(f) = found.pop() {
                 // More than one answer is no answer, though the same bytes
                 // may be found in several ways.
-                return found.iter().all(|x| x.data == f.data).then_some(f);
+                if found.iter().all(|x| x.data == f.data) {
+                    return Some(f);
+                }
+                self.note.set("; more than one piece fits as its rest");
+                return None;
             }
         }
         None
@@ -171,17 +185,24 @@ impl Area<'_> {
     // ------------------------------------------------------------ JPEG
     fn jpeg(&self, step: usize) -> Option<Vec<Found>> {
         let free = |s: usize| !self.taken[s / SECTOR];
-        let splits = jpeg::splits(self.buf, self.h, self.limit, step, &free)?;
+        let (splits, near) = jpeg::splits(self.buf, self.h, self.limit, step, &free)?;
         let mut out = Vec::new();
         for j in splits {
             let Some(data) = self.build(j.a, j.s, j.end) else {
                 continue;
             };
             let look = jpeg::check(&data);
-            if look.quality.verdict == Verdict::Complete
-                && look.end == Some(data.len())
-                && jpeg::seamless(&data, j.group)
-            {
+            if look.quality.verdict != Verdict::Complete || look.end != Some(data.len()) {
+                continue;
+            }
+            // Without a checksum the proof is one of numbers: how many wrong
+            // pieces are expected to have the exact count of blocks, times
+            // the share of those whose colours would run on as well.
+            let chance = near.max(1) as f64 / jpeg::NEAR as f64;
+            let share = jpeg::seamless(&data, j.group);
+            if share.is_none_or(|s| s * chance > MOST_WRONG) {
+                self.note.set("; a piece that may be its rest was found, but could not be proven to belong to it");
+            } else {
                 out.push(Found {
                     a: j.a,
                     s: j.s,
@@ -704,11 +725,18 @@ pub fn rejoin(
             continue;
         }
         let found = with_area(&mut window, &b, reach, &taken, |area| {
-            area.find(b.format).map(|f| (f, area.h))
+            Some((area.find(b.format), area.h, area.note.get()))
         });
-        let Some((f, h)) = found else {
-            rest.push(b);
-            continue;
+        let (f, h) = match found {
+            Some((Some(f), h, _)) => (f, h),
+            Some((None, _, note)) => {
+                rest.push((b, note));
+                continue;
+            }
+            None => {
+                rest.push((b, ""));
+                continue;
+            }
         };
         let at = |p: usize, n: usize| Range {
             offset: window.base + p as u64,
@@ -756,21 +784,22 @@ pub fn rejoin(
         .collect();
     for ((b, piece), clash) in claims.into_iter().zip(clash) {
         if clash {
-            rest.push(b);
+            rest.push((b, "; its rest was also claimed by another file"));
         } else {
             taken.extend(piece.ranges.iter().map(|r| (r.offset, r.offset + r.length)));
             on_file(piece);
         }
     }
-    rest.sort_by_key(|b| b.offset);
-    for b in rest {
+    rest.sort_by_key(|b| b.0.offset);
+    for (b, note) in rest {
         if stopped() {
             return;
         }
         if taken.iter().any(|t| b.offset >= t.0 && b.offset < t.1) {
             continue;
         }
-        if let Some((hit, quality)) = b.hit {
+        if let Some((hit, mut quality)) = b.hit {
+            quality.reason += note;
             if let Ok(data) = src.read_vec(hit.offset, hit.len as usize) {
                 on_file(Piece {
                     format: hit.format,
@@ -801,7 +830,7 @@ pub fn rejoin(
                     length: data.len() as u64,
                 }],
                 data,
-                quality: damaged(format!("only its start was found: {why}")),
+                quality: damaged(format!("only its start was found: {why}{note}")),
             });
         }
     }
@@ -838,6 +867,7 @@ fn with_area<T>(
         h,
         limit,
         taken: &map,
+        note: Cell::new(""),
     })
 }
 

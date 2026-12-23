@@ -1,6 +1,7 @@
 //! What kind of data a block holds, judged from the block alone. Every
 //! answer rests on a rule that can be stated in words, and is given with it.
 
+use crate::unpack::Unpacker;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -87,7 +88,10 @@ pub fn classify(b: &[u8]) -> (Kind, String) {
         if let Some(at) = deflate_block(b) {
             return (
                 Kind::Deflate,
-                format!("a deflate block with whole code tables starts at byte {at}"),
+                format!(
+                    "a deflate block with whole code tables starts at byte {}",
+                    at / 8
+                ),
             );
         }
     }
@@ -101,6 +105,53 @@ pub fn classify(b: &[u8]) -> (Kind, String) {
         Kind::Other,
         format!("no rule fits ({bits:.1} bits in each byte)"),
     )
+}
+
+/// Judges blocks that follow each other. Only the start of a deflate block can
+/// be known by itself, so what comes after one is unpacked to see it go on.
+#[derive(Default)]
+pub struct Follower {
+    /// The unpacking, how many bits it is out of step, and the last byte.
+    going: Option<(Unpacker, usize, u8)>,
+}
+
+impl Follower {
+    pub fn judge(&mut self, b: &[u8]) -> (Kind, String) {
+        let (kind, why) = classify(b);
+        if !matches!(kind, Kind::Dense | Kind::Other | Kind::Deflate) {
+            self.going = None;
+            return (kind, why);
+        }
+        if self.unpack(b) {
+            return (
+                Kind::Deflate,
+                "it goes on with the deflate data before it".into(),
+            );
+        }
+        if let Some(at) = (kind == Kind::Deflate).then(|| deflate_block(b)).flatten() {
+            self.going = Some((Unpacker::deflate(), at % 8, b[at / 8]));
+            self.unpack(&b[at / 8 + 1..]);
+        }
+        (kind, why)
+    }
+
+    /// Whether `b` unpacks as what comes next. Afterwards the unpacking is
+    /// kept only if it is not at its end.
+    fn unpack(&mut self, b: &[u8]) -> bool {
+        let Some((mut u, step, mut last)) = self.going.take() else {
+            return false;
+        };
+        let mut even = Vec::with_capacity(b.len());
+        for x in b {
+            even.push(((last as u16 | (*x as u16) << 8) >> step) as u8);
+            last = *x;
+        }
+        let good = u.feed(&even, u64::MAX).is_ok();
+        if good && !u.done {
+            self.going = Some((u, step, last));
+        }
+        good
+    }
 }
 
 /// Bits of information in each byte, from how often each value occurs.
@@ -211,10 +262,9 @@ fn bits(b: &[u8], p: &mut usize, n: usize) -> Option<usize> {
 
 /// Find a deflate block with its own code tables. Such tables must use up
 /// exactly all the codes there are, which hardly ever happens by chance.
+/// Returns its place in bits.
 fn deflate_block(b: &[u8]) -> Option<usize> {
-    (0..b.len() * 8)
-        .find(|at| tables(b, *at).is_some())
-        .map(|at| at / 8)
+    (0..b.len() * 8).find(|at| tables(b, *at).is_some())
 }
 
 fn tables(b: &[u8], mut p: usize) -> Option<()> {
@@ -307,5 +357,10 @@ mod tests {
         assert_eq!(kind(&wide[..4096]), Kind::Utf16);
         assert_eq!(kind(&packed[..4096]), Kind::Deflate);
         assert_eq!(kind(&noise), Kind::Dense);
+        let mut f = Follower::default();
+        for b in packed.chunks(4096) {
+            assert_eq!(f.judge(b).0, Kind::Deflate);
+        }
+        assert_eq!(f.judge(&noise).0, Kind::Dense);
     }
 }

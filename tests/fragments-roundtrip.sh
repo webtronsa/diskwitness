@@ -188,20 +188,21 @@ def carve(out, *more):
         i['data'] = open(f"{out}/{i['output_path']}", 'rb').read()
         if b''.join(image[r['offset']:r['offset'] + r['length']] for r in i['ranges']) != i['data']:
             bad(f"{i['output_path']}: its contents are not at the places the report gives")
+        if len(i['ranges']) == 2 and i['data'] not in allowed:
+            bad(f"{i['output_path']} is joined wrongly: {i['quality']}, {i['ranges']}")
     return items
+allowed = list(files.values()) + list(extra.values()) + fill + [picture]
 print(f'== {fs}, clusters of {cluster}')
 plain = carve(f'plain-{img}')
 if any(len(i['ranges']) != 1 for i in plain): bad('a plain scan joined pieces')
 items = carve(f'out-{img}', '--pieces')
-known = {hashlib.sha256(d).hexdigest(): n for n, d in list(files.items()) + list(extra.items())}
-allowed = list(files.values()) + list(extra.values())
 
 wrong = joined = 0
 for i in items:
     v = i['quality']['verdict']
     if len(i['ranges']) == 2:
         joined += 1
-        if i['hashes']['sha256'] not in known: wrong += 1; bad(f"{i['output_path']} is joined wrongly: {i['quality']}, {i['ranges']}")
+        wrong += i['data'] not in allowed
     elif v == 'complete' and not any(i['data'] in d for d in allowed):
         bad(f"{i['output_path']} is called complete but is no file of ours: {i['quality']}")
 print(f'{joined} joined, {wrong} of them wrong')
@@ -209,7 +210,8 @@ print(f'{joined} joined, {wrong} of them wrong')
 got = {i['hashes']['sha256']: i for i in items}
 at = {}
 for i in items: at.setdefault(i['ranges'][0]['offset'], i)
-tally = {}
+tally, far = {}, []
+REACH = 64 << 20
 for n in names:
     d, w = files[n], where[n]
     hit = got.get(hashlib.sha256(d).hexdigest()); here = at.get(w[0][0]) if w else None
@@ -217,7 +219,16 @@ for n in names:
     kind = 'jpg' if n in jpgs else 'png' if n in pngs else 'zip' if n in zips else 'rest'
     how, count = plan[n], len(w or [])
     print(f'  {n:9} {how:12} {count} piece(s) {gapkind.get(n, ""):18}', 'WHOLE' if hit else '-----', said)
-    if how == 'two' and count == 2:
+    # By default the rest is looked for up to 64 MiB away. A file whose rest is
+    # further off cannot come back, and must be reported as damaged.
+    away = count == 2 and not all(w[0][0] - REACH <= o and o + l <= w[0][0] + REACH for o, l in w)
+    if how == 'two' and count == 2 and away:
+        print('   ', n, 'has its second piece', (w[1][0] - w[0][0]) >> 20, 'MiB away: out of reach')
+        far.append(n)
+        if hit: bad(f'{n}: found, though out of reach')
+        if not said or said['verdict'] != 'damaged': bad(f'{n}: out of reach, but {said}')
+    if how == 'two' and count == 2 and not away:
+        if not hit and (not said or said['verdict'] != 'damaged'): bad(f'{n}: not joined, but {said}')
         t = tally.setdefault(kind, [0, 0]); t[1] += 1; t[0] += bool(hit)
         if hit and (len(hit['ranges']) != 2 or hit['quality']['verdict'] != 'complete'): bad(f'{n}: found, but not told as joined')
         if not hit and kind in ('png', 'zip'): bad(f'{n}: two pieces, not joined')
@@ -227,7 +238,12 @@ for n in names:
     if how in ('cut', 'overwritten', 'lost end', 'three') and count == {'lost end': 2, 'three': 3}.get(how, 1):
         if hit: bad(f'{n}: cannot be whole')
         if how in ('cut', 'overwritten') and (not said or said['verdict'] != 'damaged'): bad(f'{n}: {how}, but {said}')
-print('joined by kind:', tally)
+print('joined by kind:', tally, 'out of reach:', far)
+if far:
+    # With a longer reach the ones that have checksums must all come back.
+    again = [i['data'] for i in carve(f'far-{img}', '--pieces', '--reach', '512', '--types', 'png,zip') if len(i['ranges']) == 2]
+    for n in far:
+        if n not in jpgs and files[n] not in again: bad(f'{n}: not joined with a longer reach either')
 for kind, most in (('jpg', 0.6), ('png', 1), ('zip', 1)):
     good, all_ = tally.get(kind, [0, 0])
     if all_ < (5 if kind == 'jpg' else 1): bad(f'only {all_} {kind} files lay in two pieces')
@@ -244,10 +260,12 @@ python3 test.py - ntfs 160 4096 "$BIN" || fail=1
 # The kind of data, on files whose kind is known.
 mkdir kinds; cat other/d1.txt other/d2.txt > kinds/text; iconv -t UTF-16LE other/d1.txt > kinds/utf16; tail -c +20000 in/j01.jpg > kinds/jpeg
 gzip -c other/d6.txt > kinds/deflate; openssl enc -aes-128-ctr -pbkdf2 -pass pass:x -in other/d6.txt -out kinds/dense; head -c 300000 /dev/zero > kinds/nothing
+# Encrypted data right after compressed data must not be taken for more of it.
+cat kinds/deflate kinds/dense kinds/dense kinds/dense kinds/dense kinds/dense kinds/dense kinds/dense kinds/dense > kinds/after
 ffmpeg -v error -f lavfi -i testsrc2=d=6:s=640x480 -f mpegts kinds/video
 python3 - "$BIN" <<'P' || fail=1
 import os, subprocess, sys
-words = {'text': 'text', 'utf16': 'text (UTF-16)', 'jpeg': 'JPEG', 'deflate': 'compressed data (deflate', 'dense': 'encrypted', 'nothing': 'nothing', 'video': 'video'}
+words = {'text': 'text', 'utf16': 'text (UTF-16)', 'jpeg': 'JPEG', 'deflate': 'compressed data (deflate', 'dense': 'encrypted', 'after': 'encrypted', 'nothing': 'nothing', 'video': 'video'}
 fail = 0
 for n in sorted(os.listdir('kinds')):
     size = os.path.getsize('kinds/' + n)
@@ -257,8 +275,10 @@ for n in sorted(os.listdir('kinds')):
     for l, a, b in zip(out, starts, starts[1:]):
         k = l.split(None, 3)[3]; share[k] = share.get(k, 0) + (b - a) / size
     part = lambda w: sum(v for k, v in share.items() if k == w or w != 'text' and k.startswith(w))
-    # Not every block of deflate holds the start of a table to know it by.
-    ok = part(words[n]) >= 0.9 if n != 'deflate' else part(words[n]) >= 0.05 and part(words[n]) + part('encrypted') >= 0.9
+    ok = part(words[n]) >= 0.9
+    if n == 'after':
+        packed = os.path.getsize('kinds/deflate') / size
+        ok = abs(part(words[n]) - (1 - packed)) < 0.03 and abs(part(words['deflate']) - packed) < 0.03
     print('PASS' if ok else 'FAIL', n, {k: round(v, 2) for k, v in share.items()}); fail |= not ok
 sys.exit(fail)
 P

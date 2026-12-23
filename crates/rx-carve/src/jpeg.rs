@@ -4,6 +4,7 @@
 
 use crate::quality::{Quality, Verdict};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// Codes of one Huffman table, by their first 16 bits: length and value.
 struct Huff(Vec<u16>);
@@ -576,28 +577,52 @@ pub(crate) struct Split {
     pub group: u32,
 }
 
+/// A quick hash for places, which are already spread out.
+#[derive(Default)]
+struct Spread(u64);
+
+impl Hasher for Spread {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, b: &[u8]) {
+        for x in b {
+            self.write_u64(*x as u64);
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0 ^ x)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .rotate_left(29);
+    }
+}
+
+/// Groups left until the end mark and where that is, if it is ever reached.
+type Rest = Option<(u32, usize)>;
+
 /// Decoding from any place to the end mark, remembering every place passed.
 /// Codes fall back into step soon after a wrong start, so this costs little
 /// more than decoding everything once.
 struct Tails<'a> {
     buf: &'a [u8],
     plan: &'a Plan<'a>,
-    /// Groups left until the end mark, and where that is.
-    seen: HashMap<(usize, u8), Option<(u32, usize)>>,
+    /// By place: byte times eight, plus bit.
+    seen: HashMap<u64, Rest, BuildHasherDefault<Spread>>,
     /// For every sector, whether it may be part of the second piece.
     open: &'a [bool],
     left: u32,
 }
 
 impl Tails<'_> {
-    fn rest(&mut self, pos: usize, bit: u8) -> Option<(u32, usize)> {
+    fn rest(&mut self, pos: usize, bit: u8) -> Rest {
         let mut b = Bits::new(self.buf, pos, bit, None);
         let mut path = Vec::new();
         let mut found = loop {
             let Some((pos, _, bit)) = b.place() else {
                 break None;
             };
-            if let Some(v) = self.seen.get(&(pos, bit)) {
+            let place = pos as u64 * 8 + bit as u64;
+            if let Some(v) = self.seen.get(&place) {
                 break *v;
             }
             if b.finished() {
@@ -607,7 +632,7 @@ impl Tails<'_> {
                 break None;
             }
             self.left -= 1;
-            path.push((pos, bit));
+            path.push(place);
             if self.plan.group(&mut b, None).is_none() {
                 break None;
             }
@@ -620,28 +645,33 @@ impl Tails<'_> {
     }
 }
 
+/// How far out a count of blocks may be to be a near miss, both ways together.
+pub(crate) const NEAR: u32 = 64;
+
 /// Find the ways to join a JPEG at `h` in `buf` to a second piece so that it
 /// decodes with exactly the right number of blocks. `limit` is where the first
 /// piece must have ended; `free` says whether a place may hold a second piece.
-/// None when the search was too large to finish.
+/// None when the search was too large to finish. The number is that of near
+/// misses, up to [`NEAR`] blocks out: it tells how often pieces that do not
+/// belong together come close, and so how often one may fit by chance.
 pub(crate) fn splits(
     buf: &[u8],
     h: usize,
     limit: usize,
     step: usize,
     free: &dyn Fn(usize) -> bool,
-) -> Option<Vec<Split>> {
+) -> Option<(Vec<Split>, u32)> {
     const MOST: u32 = 4 << 20;
     let mut out = Vec::new();
     let mut head = Head::default();
     let Ok(Next::Scan(start)) = head.segments(&buf[..limit], h + 2) else {
-        return Some(out);
+        return Some((out, 0));
     };
     if head.odd.is_some() || head.scan.len() != head.parts.len() {
-        return Some(out);
+        return Some((out, 0));
     }
     let Some(plan) = head.plan().filter(|p| p.count <= MOST) else {
-        return Some(out);
+        return Some((out, 0));
     };
     // Empty space decodes as endless flat picture, so it must be kept out.
     let mut open: Vec<bool> = (0..buf.len()).step_by(512).map(free).collect();
@@ -655,7 +685,7 @@ pub(crate) fn splits(
         .position(|o| !o)
         .map_or(limit, |n| limit.min((start / 512 + n) * 512));
     if limit <= start {
-        return Some(out);
+        return Some((out, 0));
     }
     // What decodes when read straight on. The first piece ends within it.
     let mut starts = Vec::new();
@@ -701,10 +731,40 @@ pub(crate) fn splits(
     let mut tails = Tails {
         buf,
         plan: &plan,
-        seen: HashMap::new(),
+        seen: HashMap::default(),
         open: &open,
         left: MOST,
     };
+    // With restart marks, how many come after each place before the end mark.
+    let mut marks = Vec::new();
+    if plan.every > 0 {
+        let mut p = 0;
+        while let Some(i) = memchr::memchr(0xFF, &buf[p..]) {
+            let at = p + i;
+            p = (at + 2).min(buf.len());
+            match buf.get(at + 1) {
+                Some(0x00) => {}
+                Some(0xFF) => p = at + 1,
+                Some(m) => marks.push((at, *m)),
+                None => break,
+            }
+        }
+    }
+    // The index in `marks` of the first that is no restart mark, from each on.
+    let mut ends = vec![marks.len(); marks.len() + 1];
+    for i in (0..marks.len()).rev() {
+        ends[i] = if matches!(marks[i].1, 0xD0..=0xD7) {
+            ends[i + 1]
+        } else {
+            i
+        };
+    }
+    let after = |s: usize| {
+        let i = marks.partition_point(|m| m.0 < s);
+        let e = ends[i];
+        (marks.get(e)?.1 == 0xD9).then_some((e - i) as u32)
+    };
+    let mut near = 0;
     let mut left = 4 * MOST;
     for k in first..=last {
         let a = h + k * step;
@@ -717,6 +777,14 @@ pub(crate) fn splits(
                 return None;
             }
             left -= 1;
+            if plan.every > 0 {
+                // The count of whole rows must fit before anything else.
+                let need = (plan.count - 1) / plan.every - (i0 as u32 - 1) / plan.every;
+                match after(s) {
+                    Some(n) if n == need || n == need + 1 => near += 1,
+                    _ => continue,
+                }
+            }
             let mut b = Bits::new(&buf[..a], from.pos, from.bit, Some((buf, s)));
             let mut i = i0 as u32 - 1;
             let mut group = None;
@@ -740,7 +808,9 @@ pub(crate) fn splits(
                 }
                 if second && plan.every == 0 {
                     if let Some((n, end)) = tails.rest(pos, bit) {
-                        if i + n == plan.count {
+                        let off = (i + n).abs_diff(plan.count);
+                        near += (off > 0 && off <= NEAR / 2) as u32;
+                        if off == 0 {
                             out.push(Split {
                                 a,
                                 s,
@@ -772,30 +842,31 @@ pub(crate) fn splits(
             return None;
         }
     }
-    (tails.left > 0).then_some(out)
+    (tails.left > 0).then_some((out, near))
 }
 
 /// Whether the colours of a joined picture run on across the join as they do
-/// in the rest of it, in a picture varied enough for that to mean something.
-pub(crate) fn seamless(d: &[u8], group: u32) -> bool {
+/// in the rest of it. If so, returns the share of wrong pieces that would have
+/// passed too: high in a smooth picture, where this means little.
+pub(crate) fn seamless(d: &[u8], group: u32) -> Option<f64> {
     let mut head = Head::default();
     let Ok(Next::Scan(start)) = head.segments(d, 2) else {
-        return false;
+        return None;
     };
     let Some(plan) = head.plan() else {
-        return false;
+        return None;
     };
     let mut c: Vec<Colour> = Vec::new();
     if plan.decode(d, start, |x| c.push(x)).is_err() {
-        return false;
+        return None;
     }
     let (n, across, j) = (c.len(), plan.across as usize, group as usize);
     if j < across || j >= n {
-        return false;
+        return None;
     }
     let window = across.min(200).min(n - j);
     if window < 12 {
-        return false;
+        return None;
     }
     // How a row that starts at `low`, with `add` to its colours, differs from
     // the one that starts at `up`, where the two touch.
@@ -817,7 +888,7 @@ pub(crate) fn seamless(d: &[u8], group: u32) -> bool {
         .map(|x| differ(x, x - across, [0; 6]))
         .collect();
     if usual.len() < 20 {
-        return false;
+        return None;
     }
     let mut middle = [0.0f64; 3];
     for (k, m) in middle.iter_mut().enumerate() {
@@ -828,9 +899,9 @@ pub(crate) fn seamless(d: &[u8], group: u32) -> bool {
     let score = |d: [f64; 3]| -> f64 { d.iter().zip(&middle).map(|(d, m)| d / m).sum() };
     let mut scores: Vec<f64> = usual.iter().map(|u| score(*u)).collect();
     scores.sort_by(f64::total_cmp);
-    let most = scores[scores.len() * 9 / 10].max(1.5 * plan.parts.len().min(3) as f64);
+    let most = scores[scores.len() * 19 / 20].max(1.5 * plan.parts.len().min(3) as f64);
     if score(differ(j, j - across, [0; 6])) > most {
-        return false;
+        return None;
     }
     // Would another piece have passed too? Colours are stored as steps from
     // the group before, so a wrong piece goes on from the last right colour.
@@ -853,5 +924,5 @@ pub(crate) fn seamless(d: &[u8], group: u32) -> bool {
         tried += 1;
         passed += (score(differ(p, j - across, add)) <= most) as u32;
     }
-    tried >= 500 && passed * 500 <= tried
+    (tried >= 500).then(|| (passed + 1) as f64 / tried as f64)
 }

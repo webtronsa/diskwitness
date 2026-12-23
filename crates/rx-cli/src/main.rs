@@ -1470,6 +1470,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             let src = open(&source)?;
             let mut from = 0;
             let mut last: Option<(rx_carve::classify::Kind, String)> = None;
+            let mut follower = rx_carve::classify::Follower::default();
             let show = |from: u64, to: u64, k: &(rx_carve::classify::Kind, String)| {
                 print!("{from:>14}  {:>10}  {}", human(to - from), k.0);
                 println!(
@@ -1485,7 +1486,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
                 let Ok(b) = src.read_vec(at, block as usize) else {
                     continue;
                 };
-                let k = rx_carve::classify::classify(&b);
+                let k = follower.judge(&b);
                 if last.as_ref().is_none_or(|l| l.0 != k.0) {
                     if let Some(l) = &last {
                         show(from, at, l);
