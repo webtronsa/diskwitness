@@ -210,6 +210,46 @@ enum Cmd {
     /// Safe repair: preview, journal, verify and undo (the only command that writes to a disk)
     #[command(subcommand)]
     Repair(RepairCmd),
+    /// Read backup tapes and images of them: tar, LTFS, NTBackup and Backup Exec. Read-only
+    #[command(subcommand)]
+    Tape(TapeCmd),
+}
+
+#[derive(Subcommand)]
+enum TapeCmd {
+    /// List the files on a tape
+    List {
+        /// Drive (/dev/nst0, \\.\Tape0) or image (.tap, .bkf, .tar); tapes of one set in order
+        #[arg(required = true)]
+        source: Vec<PathBuf>,
+        #[command(flatten)]
+        pick: TapePick,
+    },
+    /// Copy files from a tape into a folder
+    Extract {
+        /// Drive (/dev/nst0, \\.\Tape0) or image (.tap, .bkf, .tar); tapes of one set in order
+        #[arg(required = true)]
+        source: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[command(flatten)]
+        pick: TapePick,
+    },
+    /// Copy a whole tape to a .tap image, going on past unreadable blocks
+    Image { source: PathBuf, dest: PathBuf },
+}
+
+#[derive(clap::Args)]
+struct TapePick {
+    /// Only paths containing this text (case-insensitive)
+    #[arg(long)]
+    filter: Option<String>,
+    /// LTFS: also files that were deleted or replaced later
+    #[arg(long)]
+    older: bool,
+    /// Block size of an image that is not a .tap file
+    #[arg(long, default_value_t = 65536)]
+    block_size: usize,
 }
 
 #[derive(Subcommand)]
@@ -1516,6 +1556,135 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
         }
         Cmd::Ransom(rc) => ransom(rc)?,
         Cmd::Repair(rc) => repair(rc)?,
+        Cmd::Tape(c) => tape(c)?,
+    }
+    Ok(())
+}
+
+fn tape(c: TapeCmd) -> Result<()> {
+    let (sources, out, pick) = match c {
+        TapeCmd::List { source, pick } => (source, None, pick),
+        TapeCmd::Extract { source, out, pick } => (source, Some(out), pick),
+        TapeCmd::Image { source, dest } => return tape_image(&source, &dest),
+    };
+    let mut reels = Vec::new();
+    for s in &sources {
+        if let Some(out) = &out {
+            guard_output(s, out)?;
+        }
+        reels.extend(rx_tape::open(s, pick.block_size)?);
+    }
+    // Names from a tape could hold codes that control the terminal.
+    let plain = |s: &str| s.replace(char::is_control, "?");
+    let filter = pick.filter.map(|f| f.to_lowercase());
+    let source = sources[0].display().to_string();
+    let mut report = Report::new();
+    let (mut files, mut problems, mut unsaved, mut bytes) = (0u64, 0u64, 0u64, 0u64);
+    let mut save = rx_tape::Save::new(
+        out.as_deref(),
+        |e| {
+            filter
+                .as_ref()
+                .is_none_or(|f| e.path.to_lowercase().contains(f))
+        },
+        |e, problem, saved| {
+            use rx_tape::Kind;
+            let is_file = matches!(e.kind, Kind::File | Kind::Hardlink);
+            files += is_file as u64;
+            bytes = bytes.saturating_add(e.size);
+            problems += problem.is_some() as u64;
+            unsaved += (saved.is_none() && is_file) as u64;
+            let size = match e.kind {
+                Kind::File => human(e.size),
+                Kind::Folder => "<dir>".into(),
+                Kind::Symlink | Kind::Hardlink => "<link>".into(),
+                Kind::Other => "<device>".into(),
+            };
+            let mut line = format!("{size:>10}  {}", plain(&e.path));
+            if let Some(l) = &e.link {
+                line += &format!(" -> {}", plain(l));
+            }
+            if let Some(n) = e.older {
+                line += &format!("  (older, index {n})");
+            }
+            if let Some(p) = problem {
+                line += &format!("  [{p}]");
+            }
+            println!("{line}");
+            if let Some((hashes, length)) = saved.and_then(|p| hash_file(p).ok()) {
+                report.items.push(RecoveredItem {
+                    output_path: saved.map_or(String::new(), |p| p.display().to_string()),
+                    source: source.clone(),
+                    source_offset: None,
+                    length,
+                    hashes,
+                    method: Method::Undeleted {
+                        filesystem: format!("{} tape", e.format),
+                        original_path: e.path.clone(),
+                        intact_percent: if problem.is_some() { 0 } else { 100 },
+                    },
+                    ai_assisted: false,
+                });
+            }
+        },
+        |n| println!("note: {}", plain(&n)),
+    )?;
+    let options = rx_tape::Options { older: pick.older };
+    let r = rx_tape::read(&mut reels, &options, &mut save);
+    drop(save);
+    outcome(format!(
+        "{files} file(s), {}, {problems} with problems",
+        human(bytes)
+    ));
+    if let Some(out) = &out {
+        let list = out.join("diskwitness-report.json");
+        report.write_json(&list)?;
+        outcome(format!(
+            "saved {} file(s) to {}{}",
+            files - unsaved,
+            out.display(),
+            match unsaved {
+                0 => String::new(),
+                n => format!("; {n} could not be saved"),
+            }
+        ));
+        file_hash_note("recovery report", &list)?;
+    }
+    r
+}
+
+fn tape_image(source: &Path, dest: &Path) -> Result<()> {
+    guard_output(source, dest)?;
+    let mut last = std::time::Instant::now();
+    for (i, reel) in rx_tape::open(source, 65536)?.iter_mut().enumerate() {
+        let dest = match i {
+            0 => dest.to_path_buf(),
+            n => dest.with_extension(format!("p{n}.tap")),
+        };
+        let c = rx_tape::copy(reel.as_mut(), &dest, &mut |blocks, bytes| {
+            if last.elapsed().as_millis() > 500 {
+                last = std::time::Instant::now();
+                eprint!("\r{blocks} blocks, {}      ", human(bytes));
+            }
+        })?;
+        eprintln!();
+        for (partition, block) in c.unreadable.iter().take(100) {
+            outcome(format!(
+                "unreadable: block {block} of partition {partition}"
+            ));
+        }
+        for n in &c.notes {
+            outcome(format!("note: {n}"));
+        }
+        outcome(format!(
+            "{} blocks, {}, {} unreadable",
+            c.blocks,
+            human(c.bytes),
+            c.unreadable.len()
+        ));
+        for f in &c.files {
+            file_hash_note("tape image", f)?;
+        }
     }
     Ok(())
 }
