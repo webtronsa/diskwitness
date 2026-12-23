@@ -25,3 +25,4 @@ rx-ai.workspace = true
 rx-repair.workspace = true
 rx-crypt.workspace = true
 rx-ransom.workspace = true
+rx-tidy.workspace = true

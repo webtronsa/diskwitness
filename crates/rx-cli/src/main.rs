@@ -143,6 +143,24 @@ enum Cmd {
         #[arg(long)]
         to: Option<String>,
     },
+    /// Find files stored more than once, by their contents. `--remove` moves the extra copies to the
+    /// Recycle Bin or Trash. Not for a drive you still want to recover files from
+    Duplicates {
+        #[arg(required = true)]
+        folders: Vec<PathBuf>,
+        /// Leave out files smaller than this many bytes
+        #[arg(long, default_value_t = 1)]
+        min_size: u64,
+        /// Remove the extra copies and keep this one of each
+        #[arg(long, value_enum, value_name = "KEEP")]
+        remove: Option<Keep>,
+    },
+    /// What starts by itself: programs, tasks and services (Windows); login items, agents and daemons (Mac)
+    #[command(subcommand)]
+    Startup(StartupCmd),
+    /// Find out why Windows does not start, and repair it with Windows' own commands
+    #[command(subcommand)]
+    Boot(BootCmd),
     /// AI helper: runs on this computer, only advises, and is an optional 3.4 GB download
     Ai {
         #[command(subcommand)]
@@ -491,6 +509,236 @@ static NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 fn outcome(s: String) {
     println!("{s}");
     NOTES.lock().unwrap().push(s);
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Keep {
+    Oldest,
+    Newest,
+}
+
+#[derive(Subcommand)]
+enum StartupCmd {
+    /// Show every item with its name for `set`
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Switch an item on or off for the next start: `enabled` or `disabled`; for Windows services
+    /// `automatic`, `delayed`, `manual` or `disabled`
+    Set { item: String, to: String },
+}
+
+#[derive(Subcommand)]
+enum BootCmd {
+    /// Look at every Windows on this computer's drives. Read-only
+    Check {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run one of the commands that `check` lists. Startup records are copied first
+    Run {
+        /// Drive letter of the Windows to repair
+        drive: String,
+        command: String,
+        /// Really run it; without this it is only shown
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Ask the AI helper which command fits. It only advises
+    Ask {
+        /// What happens when the PC starts, with any error code
+        question: String,
+        /// Drive letter of the Windows, if there are several
+        #[arg(long)]
+        drive: Option<String>,
+    },
+    /// What to type in the Windows recovery tools on a PC that does not start
+    Sheet,
+}
+
+fn duplicates(folders: &[PathBuf], min_size: u64, remove: Option<Keep>) -> Result<()> {
+    use rx_tidy::dupes;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut line = progress_line();
+    let f = dupes::find(folders, min_size, &stop, |p| {
+        if p.total > 0 {
+            line(p.stage, p.done, p.total)
+        }
+    })?;
+    eprintln!();
+    for g in &f.groups {
+        println!("{} x {}  {}", g.files.len(), human(g.size), &g.hash[..16]);
+        for c in &g.files {
+            println!("    {}", c.path.display());
+        }
+    }
+    let extra: u64 = f.groups.iter().map(|g| g.extra()).sum();
+    outcome(format!(
+        "{} file(s) looked at, {} stored more than once, {} could be freed",
+        f.files_seen,
+        f.groups.len(),
+        human(extra)
+    ));
+    for (n, what) in [
+        (f.unreadable, "file(s) or folder(s) could not be read"),
+        (f.online_only, "item(s) stored online only were left out"),
+        (
+            f.folders_skipped,
+            "program or system folder(s) were left out",
+        ),
+    ] {
+        if n > 0 {
+            println!("{n} {what}");
+        }
+    }
+    let Some(keep) = remove else { return Ok(()) };
+    let jobs: Vec<_> = f
+        .groups
+        .into_iter()
+        .map(|g| {
+            let mut v: Vec<PathBuf> = g.files.into_iter().map(|c| c.path).collect();
+            let keep = match keep {
+                Keep::Oldest => v.remove(0),
+                Keep::Newest => v.remove(v.len() - 1),
+            };
+            dupes::Removal { keep, remove: v }
+        })
+        .collect();
+    let r = dupes::remove(&jobs, &stop, |_| {})?;
+    outcome(format!(
+        "{} extra copies moved to the Recycle Bin or Trash, {}",
+        r.files,
+        human(r.bytes)
+    ));
+    for (p, why) in &r.failed {
+        println!("left alone: {}: {why}", p.display());
+    }
+    if !r.failed.is_empty() {
+        bail!("{} file(s) were left alone", r.failed.len());
+    }
+    Ok(())
+}
+
+fn startup(c: StartupCmd) -> Result<()> {
+    use rx_tidy::startup;
+    let show = |i: &startup::Item| {
+        let state = i
+            .mode
+            .as_deref()
+            .unwrap_or(if i.enabled { "enabled" } else { "disabled" });
+        let mark = match (i.system, i.missing) {
+            (true, _) => "  [system]",
+            (_, true) => "  [program is gone]",
+            _ => "",
+        };
+        println!("{state:<10} {}  {}  {}{mark}", i.id, i.name, i.company);
+    };
+    match c {
+        StartupCmd::List { json: true } => {
+            println!("{}", serde_json::to_string_pretty(&startup::list()?)?)
+        }
+        StartupCmd::List { json: false } => {
+            let l = startup::list()?;
+            l.items.iter().for_each(show);
+            for p in l.problems {
+                println!("note: {p}");
+            }
+        }
+        StartupCmd::Set { item, to } => show(&startup::set(&item, &to)?),
+    }
+    Ok(())
+}
+
+fn boot(c: BootCmd) -> Result<()> {
+    use rx_tidy::boot::{self, Fix};
+    match c {
+        BootCmd::Sheet => println!("{}", boot::recovery_sheet()),
+        BootCmd::Check { json: true } => {
+            println!("{}", serde_json::to_string_pretty(&boot::check()?)?)
+        }
+        BootCmd::Check { json: false } => {
+            let r = boot::check()?;
+            for i in &r.installs {
+                let place = if i.this_pc {
+                    "this computer"
+                } else {
+                    "another drive"
+                };
+                println!("Windows on {}: ({place}, {})", i.letter, i.disk.name);
+                for f in &i.findings {
+                    println!("  problem: {}", f.text);
+                }
+                if i.findings.is_empty() {
+                    println!("  no problem found in what it needs to start");
+                }
+                for s in boot::steps(i) {
+                    let mark = if s.suggested { "suggested" } else { "possible" };
+                    println!("  {mark}: {}  ({})  {}", s.fix.id(), s.command, s.title);
+                }
+            }
+            for l in &r.locked {
+                println!("{l} cannot be read; unlock it first if BitLocker protects it");
+            }
+            if r.installs.is_empty() {
+                println!("no Windows was found on the drives of this computer");
+            }
+        }
+        BootCmd::Run {
+            drive,
+            command,
+            yes,
+        } => {
+            let fix = Fix::from_id(&command).context("no such command; see `boot check`")?;
+            let drive = drive.trim_end_matches([':', '\\']);
+            if !yes {
+                let r = boot::check()?;
+                let i = r
+                    .installs
+                    .iter()
+                    .find(|i| i.letter.eq_ignore_ascii_case(drive))
+                    .with_context(|| format!("no Windows was found on {drive}:"))?;
+                let argv =
+                    boot::command(fix, i).context("this command does not fit this Windows")?;
+                println!("{}\nWould run: {}", fix.about(), argv.join(" "));
+                println!("Add --yes to run it.");
+                return Ok(());
+            }
+            let r = boot::run(drive, fix, |l| println!("  {l}"))?;
+            if let Some(b) = &r.backup {
+                println!("earlier startup records: {}", b.display());
+            }
+            outcome(r.text.clone());
+            if !r.ok {
+                bail!("{command} did not succeed");
+            }
+        }
+        BootCmd::Ask { question, drive } => {
+            let r = boot::check()?;
+            let i = r
+                .installs
+                .iter()
+                .find(|i| {
+                    drive.as_ref().is_none_or(|d| {
+                        i.letter
+                            .eq_ignore_ascii_case(d.trim_end_matches([':', '\\']))
+                    })
+                })
+                .context("no such Windows was found")?;
+            let commands: Vec<_> = boot::steps(i)
+                .iter()
+                .map(|s| (s.fix.id().to_string(), s.about.to_string()))
+                .collect();
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let h = rx_ai::Helper::start(&rx_ai::setup::folder()?, &stop)?;
+            let a = h.boot_help(&boot::facts(i), &question, &commands, &stop)?;
+            println!("{}", a.answer);
+            for p in a.commands {
+                println!("try: {}: {}", p.id, p.why);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -1026,6 +1274,13 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             file_hash_note("timeline", &out)?;
         }
         Cmd::Ai { action } => ai(action)?,
+        Cmd::Duplicates {
+            folders,
+            min_size,
+            remove,
+        } => duplicates(&folders, min_size, remove)?,
+        Cmd::Startup(c) => startup(c)?,
+        Cmd::Boot(c) => boot(c)?,
         Cmd::Activity { source, only, csv } => {
             use rx_forensic::activity::{collect, write_csv, Kind};
             unlock(&source)?;

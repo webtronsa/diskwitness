@@ -11,6 +11,7 @@ members = [
     "crates/rx-crypt",
     "crates/rx-forensic",
     "crates/rx-ai",
+    "crates/rx-tidy",
     "crates/rx-cli",
     "crates/rx-gui",
 ]
@@ -51,6 +52,7 @@ rx-fs = { path = "crates/rx-fs" }
 rx-ransom = { path = "crates/rx-ransom" }
 rx-forensic = { path = "crates/rx-forensic" }
 rx-ai = { path = "crates/rx-ai" }
+rx-tidy = { path = "crates/rx-tidy" }
 rx-crypt = { path = "crates/rx-crypt" }
 rx-repair = { path = "crates/rx-repair" }
 

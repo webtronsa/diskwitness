@@ -1,0 +1,20 @@
+[package]
+name = "rx-tidy"
+description = "DiskWitness upkeep tools: duplicate files, startup items and services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+hex.workspace = true
+walkdir.workspace = true
+same-file = "1"
+plist = "1"
+trash = { version = "5", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true

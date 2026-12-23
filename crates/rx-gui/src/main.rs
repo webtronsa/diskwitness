@@ -1956,6 +1956,161 @@ async fn evidence_hashes(
     .await
 }
 
+// ------------------------------------------------------------------ upkeep
+
+fn tidy_progress(app: AppHandle, task: &'static str) -> impl FnMut(rx_tidy::dupes::Progress) {
+    let mut th = Throttle::new();
+    move |p| {
+        if th.ready() {
+            emit(
+                &app,
+                Progress {
+                    task,
+                    pos: p.done,
+                    total: p.total,
+                    found: 0,
+                    message: format!("{}|{}", p.stage, p.path.display()),
+                },
+            );
+        }
+    }
+}
+
+#[tauri::command]
+async fn dupes_find(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    folders: Vec<PathBuf>,
+    min_size: u64,
+) -> CmdResult<rx_tidy::dupes::Found> {
+    let flag = c.fresh();
+    blocking(move || {
+        rx_tidy::dupes::find(&folders, min_size, &flag, tidy_progress(app, "dupes")).map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn dupes_remove(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    jobs: Vec<rx_tidy::dupes::Removal>,
+) -> CmdResult<rx_tidy::dupes::Removed> {
+    let flag = c.fresh();
+    blocking(move || rx_tidy::dupes::remove(&jobs, &flag, tidy_progress(app, "dupes")).map_err(err))
+        .await
+}
+
+#[tauri::command]
+async fn startup_list() -> CmdResult<rx_tidy::startup::Listing> {
+    blocking(|| rx_tidy::startup::list().map_err(err)).await
+}
+
+#[tauri::command]
+async fn startup_set(id: String, mode: String) -> CmdResult<rx_tidy::startup::Item> {
+    blocking(move || rx_tidy::startup::set(&id, &mode).map_err(err)).await
+}
+
+/// macOS keeps login items for itself; this opens the page that changes them.
+#[tauri::command]
+fn open_login_items() -> CmdResult<()> {
+    std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+        .spawn()
+        .map(|_| ())
+        .map_err(err)
+}
+
+#[derive(Serialize)]
+struct BootView {
+    #[serde(flatten)]
+    install: rx_tidy::boot::Install,
+    steps: Vec<rx_tidy::boot::Step>,
+}
+
+#[derive(Serialize)]
+struct BootCheck {
+    installs: Vec<BootView>,
+    locked: Vec<String>,
+}
+
+#[tauri::command]
+async fn boot_check() -> CmdResult<BootCheck> {
+    blocking(|| {
+        let c = rx_tidy::boot::check().map_err(err)?;
+        Ok(BootCheck {
+            installs: c
+                .installs
+                .into_iter()
+                .map(|install| BootView {
+                    steps: rx_tidy::boot::steps(&install),
+                    install,
+                })
+                .collect(),
+            locked: c.locked,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn boot_run(
+    app: AppHandle,
+    letter: String,
+    fix: rx_tidy::boot::Fix,
+) -> CmdResult<rx_tidy::boot::Outcome> {
+    blocking(move || {
+        rx_tidy::boot::run(&letter, fix, |l| {
+            emit(
+                &app,
+                Progress {
+                    task: "boot",
+                    pos: 0,
+                    total: 0,
+                    found: 0,
+                    message: l.into(),
+                },
+            )
+        })
+        .map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+fn boot_sheet(out: Option<PathBuf>) -> CmdResult<&'static str> {
+    let text = rx_tidy::boot::recovery_sheet();
+    if let Some(p) = out {
+        std::fs::write(p, text.replace('\n', "\r\n")).map_err(err)?;
+    }
+    Ok(text)
+}
+
+#[tauri::command]
+async fn boot_ask(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    ai: State<'_, AiState>,
+    letter: String,
+    question: String,
+) -> CmdResult<rx_ai::BootAdvice> {
+    with_ai(app, c, ai, move |h, stop, rep| {
+        rep("Thinking", 0, 0);
+        let c = rx_tidy::boot::check()?;
+        let i = c
+            .installs
+            .iter()
+            .find(|i| i.letter == letter)
+            .ok_or_else(|| anyhow::anyhow!("that Windows is no longer there"))?;
+        let commands: Vec<_> = rx_tidy::boot::steps(i)
+            .iter()
+            .map(|s| (s.fix.id().to_string(), s.about.to_string()))
+            .collect();
+        h.boot_help(&rx_tidy::boot::facts(i), &question, &commands, stop)
+    })
+    .await
+}
+
 // ------------------------------------------------------------------ AI helper
 
 /// The engine, started at the first question and kept until the app closes.
@@ -2180,6 +2335,15 @@ fn main() {
             evidence_timeline,
             evidence_hashes,
             evidence_activity,
+            dupes_find,
+            dupes_remove,
+            startup_list,
+            startup_set,
+            open_login_items,
+            boot_check,
+            boot_run,
+            boot_sheet,
+            boot_ask,
             ai_status,
             ai_setup,
             ai_ask,

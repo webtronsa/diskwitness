@@ -194,6 +194,10 @@ const NAV = [
   { id: "image", label: "Disk imaging", icon: "copy" },
   { id: "health", label: "Drive health", icon: "bolt" },
   { id: "repair", label: "Repair", icon: "check" },
+  { group: "Upkeep" },
+  { id: "boot", label: "Fix Windows boot", icon: "play", os: ["windows"] },
+  { id: "dupes", label: "Duplicate files", icon: "copy" },
+  { id: "startup", label: "Startup & services", icon: "bolt", os: ["windows", "macos"] },
   { group: "Examine" },
   { id: "evidence", label: "Evidence tools", icon: "key" },
 ];
@@ -216,7 +220,7 @@ function go(id, opts) {
   p.render(wrap, opts || {});
 }
 function renderNav() {
-  $("#nav").innerHTML = NAV.map((n) => n.group
+  $("#nav").innerHTML = NAV.filter((n) => !n.os || n.os.includes(S.sys.os)).map((n) => n.group
     ? `<div class="nav-group">${esc(n.group)}</div>`
     : `<button class="nav-item" data-id="${n.id}">${ico(n.icon)}<span>${esc(n.label)}</span></button>`).join("");
   $$(".nav-item").forEach((b) => (b.onclick = () => go(b.dataset.id)));
@@ -252,6 +256,7 @@ PAGES.home = {
       ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
       ["raid", "layers", "blue", "Broken RAID or NAS", "Rebuild an array from its disks or their images, even with a disk missing, then recover from it."],
       ["bitlocker", "lock", "amber", "Locked by BitLocker or LUKS", "Open a damaged locked drive with your own password, recovery key or key file."],
+      ["boot", "play", "red", "Windows does not start", "Find out why, on this PC or a drive from another one, and repair it with the right Windows command."],
       ["ai", "spark", "violet", "Not sure what to do?", "Ask the AI helper. It runs on this computer, explains results and finds recovered documents by what they say."],
       ["evidence", "key", "slate", "Investigate a drive", "Search every sector, build a timeline, compare hash lists, check E01 images and keep a case log."],
       ["drives", "layers", "slate", "Inspect a drive", "Partition map, filesystem details and a sector-level hex view."],
@@ -262,7 +267,7 @@ PAGES.home = {
         <div class="hero-stats"><div class="hero-stat"><b>${S.carvers.length || 25}</b><span>file families</span></div><div class="hero-stat"><b>100%</b><span>read-only</span></div><div class="hero-stat"><b>Local</b><span>nothing uploaded</span></div></div>
       </div>
       <div class="grid-3" style="margin-top:20px">
-        ${sc.map(([id, i, c, t, d]) => `<button class="scenario" data-go="${id}"><div class="tile ${c}">${ico(i)}</div><h3>${t}</h3><p>${d}</p>${ico("chev", "ico go")}</button>`).join("")}
+        ${sc.filter(([id]) => { const n = NAV.find((x) => x.id === id); return !n?.os || n.os.includes(S.sys.os); }).map(([id, i, c, t, d]) => `<button class="scenario" data-go="${id}"><div class="tile ${c}">${ico(i)}</div><h3>${t}</h3><p>${d}</p>${ico("chev", "ico go")}</button>`).join("")}
       </div>
       <div class="section-title"><h2>Drives on this computer</h2><button class="btn ghost sm" data-refresh>${ico("refresh")} Refresh</button></div>
       <div data-drives></div>`;
@@ -1395,6 +1400,282 @@ async function evCase(root, refresh) {
   };
 }
 
+// ============================================================ DUPLICATE FILES
+const DUPE_STAGE = { listing: "Listing files", comparing: "Comparing", checking: "Checking full contents", removing: "Moving" };
+const binName = () => (S.sys.os === "windows" ? "Recycle Bin" : "Trash");
+const when = (t) => (t ? new Date(t * 1000).toLocaleString() : "—");
+PAGES.dupes = {
+  title: "Duplicate files",
+  sub: "Finds files that are stored more than once, by their full contents and not their names. You choose which copies go, and one always stays.",
+  render(root) {
+    const bin = binName();
+    root.innerHTML = `
+      <div class="callout warn">${ico("alert")}<div><b>Still missing files on this drive?</b> Recover them first. Tidying up writes to the drive and can overwrite what you want back.</div></div>
+      <div class="card card-pad mt"><div class="card-title"><span class="step-num">1</span>Where to look</div><p class="card-sub">Choose folders with your own files, such as Pictures or Downloads. Program and system folders, app libraries and code projects are left out.</p>
+        <div class="chips" data-folders></div>
+        <div class="row wrap mt"><button class="btn" data-add>${ico("folder")} Add folder…</button><div class="grow"></div>
+          <label class="row small muted" style="gap:8px">Leave out files under <select class="input" data-min style="width:120px;height:32px"><option value="1">no limit</option><option value="100000" selected>100 KB</option><option value="1000000">1 MB</option><option value="10000000">10 MB</option><option value="100000000">100 MB</option></select></label>
+          <button class="btn primary lg" data-scan disabled>${ico("play")} Find duplicates</button></div></div>
+      <div data-run class="mt"></div>`;
+    let folders = [];
+    const scan = $("[data-scan]", root), run = $("[data-run]", root);
+    const drawFolders = () => {
+      $("[data-folders]", root).innerHTML = folders.map((f, i) => `<button class="chip on" data-x="${i}" title="Click to take out">${ico("folder")} ${esc(f)} ×</button>`).join("");
+      $$("[data-x]", root).forEach((b) => (b.onclick = () => { if (S.busy) return; folders.splice(+b.dataset.x, 1); drawFolders(); }));
+      scan.disabled = !folders.length;
+    };
+    $("[data-add]", root).onclick = async () => {
+      const f = await pickFolder("Folder to look in");
+      if (f && !folders.includes(f)) { folders.push(f); drawFolders(); }
+    };
+    const sink = (pc) => (p) => {
+      if (p.task !== "dupes") return;
+      const cut = p.message.indexOf("|"), stage = p.message.slice(0, cut);
+      const checking = stage === "checking";
+      pc.set(p.total ? (p.pos / p.total) * 100 : 0, p.message.slice(cut + 1), [DUPE_STAGE[stage] || stage, p.total ? `${checking ? bytes(p.pos) : num(p.pos)} / ${checking ? bytes(p.total) : num(p.total)}` : num(p.pos)]);
+    };
+    scan.onclick = () => runTask(async () => {
+      run.innerHTML = "";
+      scan.disabled = true;
+      const pc = progressCard({ title: "Looking for duplicates", labels: ["Stage", "Progress"] });
+      run.appendChild(pc.el);
+      progressSink = sink(pc);
+      try { show(await call("dupes_find", { folders, minSize: +$("[data-min]", root).value })); }
+      catch { run.innerHTML = ""; }
+      scan.disabled = false;
+    });
+
+    function show(r) {
+      const extra = r.groups.reduce((a, g) => a + g.size * (g.files.length - 1), 0);
+      const notes = [
+        r.cancelled && "The search was stopped early, so the list may be incomplete.",
+        r.online_only && `${num(r.online_only)} item(s) kept online only (OneDrive, iCloud) were left out, because reading them would download them.`,
+        r.unreadable && `${num(r.unreadable)} file(s) or folder(s) could not be read.`,
+      ].filter(Boolean);
+      const noteHtml = notes.length ? `<div class="callout info mt">${ico("info")}<div>${notes.map(esc).join("<br>")}</div></div>` : "";
+      if (!r.groups.length) {
+        run.innerHTML = `<div class="card"><div class="empty">${ico("check")}<h3>No duplicates found</h3><div>${num(r.files_seen)} file(s) looked at.</div></div></div>${noteHtml}`;
+        return;
+      }
+      // The paths that are to go, group by group. Nothing is chosen at first.
+      const gone = r.groups.map(() => new Set());
+      const LIMIT = 200;
+      run.innerHTML = `
+        <div class="grid-4"><div class="stat"><span>Files looked at</span><b>${num(r.files_seen)}</b></div><div class="stat"><span>Stored more than once</span><b>${num(r.groups.length)}</b></div><div class="stat"><span>Could be freed</span><b>${bytes(extra)}</b></div><div class="stat"><span>Chosen</span><b data-sel>0 B</b></div></div>${noteHtml}
+        <div class="card card-pad mt"><div class="row wrap"><span class="muted small">Choose extra copies:</span>
+          <button class="btn sm" data-keep="oldest">Keep the oldest</button><button class="btn sm" data-keep="newest">Keep the newest</button><button class="btn sm ghost" data-keep="">Clear</button>
+          <div class="grow"></div><span class="muted small" data-info></span><button class="btn primary" data-go disabled></button></div>
+        <div class="table-wrap mt" style="max-height:520px"><table><thead><tr><th style="width:28px"></th><th>File</th><th>Folder</th><th>Changed</th><th></th></tr></thead><tbody data-rows></tbody></table></div>
+        ${r.groups.length > LIMIT ? `<p class="muted small">The ${num(LIMIT)} groups that take most space are shown. “Keep the oldest” and “Keep the newest” choose in all ${num(r.groups.length)}.</p>` : ""}</div>`;
+      const goBtn = $("[data-go]", run), label = `${ico("trash")} Move to ${bin}`;
+      const update = () => {
+        const n = gone.reduce((a, s) => a + s.size, 0), b = gone.reduce((a, s, i) => a + s.size * r.groups[i].size, 0);
+        $("[data-sel]", run).textContent = bytes(b);
+        $("[data-info]", run).textContent = n ? `${num(n)} file(s), ${bytes(b)}` : "Nothing chosen.";
+        goBtn.disabled = !n;
+      };
+      const draw = () => {
+        $("[data-rows]", run).innerHTML = r.groups.slice(0, LIMIT).map((g, i) => `
+          <tr><td></td><td colspan="4"><b>${num(g.files.length)} copies</b> · ${bytes(g.size)} each</td></tr>
+          ${g.files.map((f, k) => {
+            const cut = Math.max(f.path.lastIndexOf("/"), f.path.lastIndexOf("\\"));
+            return `<tr><td><input type="checkbox" class="cb" data-g="${i}" data-f="${k}" ${gone[i].has(k) ? "checked" : ""}></td><td class="ellipsis" style="max-width:300px" title="${esc(f.path)}"><span class="primary-cell">${esc(f.path.slice(cut + 1))}</span></td><td class="ellipsis" style="max-width:380px" title="${esc(f.path)}">${esc(f.path.slice(0, cut) || "/")}</td><td>${when(f.modified)}</td><td><button class="btn sm ghost" data-open="${i},${k}">Open folder</button></td></tr>`;
+          }).join("")}`).join("");
+        $$("[data-f]", run).forEach((c) => (c.onchange = () => {
+          const s = gone[+c.dataset.g], k = +c.dataset.f;
+          if (c.checked && s.size === r.groups[+c.dataset.g].files.length - 1) { c.checked = false; return toast("One copy has to stay.", "info"); }
+          c.checked ? s.add(k) : s.delete(k);
+          update();
+        }));
+        $$("[data-open]", run).forEach((b) => (b.onclick = () => {
+          const [i, k] = b.dataset.open.split(",").map(Number), p = r.groups[i].files[k].path;
+          call("open_path", { path: p.slice(0, Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1) });
+        }));
+        update();
+      };
+      $$("[data-keep]", run).forEach((b) => (b.onclick = () => {
+        r.groups.forEach((g, i) => {
+          gone[i].clear();
+          const stay = b.dataset.keep === "oldest" ? 0 : g.files.length - 1;
+          if (b.dataset.keep) g.files.forEach((_, k) => k !== stay && gone[i].add(k));
+        });
+        draw();
+      }));
+      goBtn.innerHTML = label;
+      twoStep(goBtn, label, "Click again to move them", () => runTask(async () => {
+        const jobs = r.groups.map((g, i) => ({ keep: g.files.find((_, k) => !gone[i].has(k)).path, remove: g.files.filter((_, k) => gone[i].has(k)).map((f) => f.path) })).filter((j) => j.remove.length);
+        run.innerHTML = "";
+        const pc = progressCard({ title: `Moving extra copies to the ${bin}`, labels: ["Stage", "Progress"] });
+        run.appendChild(pc.el);
+        progressSink = sink(pc);
+        let d;
+        try { d = await call("dupes_remove", { jobs }); } catch { run.innerHTML = ""; return; }
+        run.innerHTML = `<div class="callout good">${ico("check")}<div><b>${num(d.files)} extra copies moved to the ${bin}, ${bytes(d.bytes)}.</b> Each was compared with the copy that stays just before it went. The space is free once you empty the ${bin}.${d.cancelled ? " You stopped it before the end." : ""}</div></div>
+          ${d.failed.length ? `<div class="card card-pad mt"><div class="card-title">${num(d.failed.length)} file(s) were left alone</div><div class="table-wrap mt"><table><tbody>${d.failed.slice(0, 200).map(([p, why]) => `<tr><td class="ellipsis" style="max-width:460px" title="${esc(p)}">${esc(p)}</td><td>${esc(why)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}`;
+      }));
+      draw();
+    }
+  },
+};
+
+// ============================================================ STARTUP ITEMS AND SERVICES
+const START_KINDS = { run: "Program", folder: "Startup folder", app: "Store app", task: "Scheduled task", service: "Service", login: "Login item", agent: "Agent", daemon: "Background service" };
+const START_MODES = { automatic: "Automatic", delayed: "Automatic (delayed)", manual: "Manual", disabled: "Disabled" };
+PAGES.startup = {
+  title: "Startup & services",
+  get sub() { return S.sys.os === "macos" ? "What your Mac starts by itself: login items, agents and background services." : "What Windows starts by itself: programs, Store apps, scheduled tasks and services."; },
+  render(root) {
+    const mac = S.sys.os === "macos";
+    const isService = (i) => i.kind === "service" || i.kind === "daemon";
+    let items = [], tab = "programs", q = "", all = false;
+    root.innerHTML = `
+      <div class="callout info">${ico("info")}<div><b>Items are switched off, not deleted,</b> so you can switch them on again here. A change counts from the next start; a program that is running now keeps running. Leave security and backup programs on.</div></div>
+      <div data-problems></div>
+      <div class="row wrap mt"><div class="segmented" data-tabs><button class="on" data-t="programs">Startup items</button><button data-t="services">${mac ? "Background services" : "Services"}</button></div>
+        <input class="input" style="flex:1;min-width:180px" data-q placeholder="Filter by name or company">
+        <label class="row small muted" style="gap:6px"><input type="checkbox" data-all> Show ${mac ? "macOS" : "Windows"}’ own</label>
+        <button class="btn" data-refresh>${ico("refresh")} Refresh</button></div>
+      <div data-list class="mt"></div>`;
+    const list = $("[data-list]", root);
+    const load = async () => {
+      list.innerHTML = `<div class="card card-pad row"><div class="spinner"></div> Reading what starts by itself. This can take up to half a minute…</div>`;
+      let r;
+      try { r = await call("startup_list"); } catch { list.innerHTML = ""; return; }
+      items = r.items;
+      $("[data-problems]", root).innerHTML = r.problems.length ? `<div class="callout warn mt">${ico("alert")}<div>${r.problems.map(esc).join("<br>")}</div></div>` : "";
+      draw();
+    };
+    const control = (i, n) => {
+      if (i.kind === "login") return `<button class="btn sm" data-login>Open settings</button>`;
+      if (i.system) return `<span class="pill" title="Shown for information. DiskWitness does not change it.">${ico("lock")} ${esc(START_MODES[i.mode] || (i.enabled ? "On" : "Off"))}</span>`;
+      if (i.kind === "service") return `<select class="input" style="height:30px;width:170px" data-mode="${n}" aria-label="Start type of ${esc(i.name)}">${Object.entries(START_MODES).map(([k, t]) => `<option value="${k}" ${i.mode === k ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+      return `<button class="btn sm ${i.enabled ? "" : "ghost"}" data-flip="${n}">${i.enabled ? "Switch off" : "Switch on"}</button>`;
+    };
+    const change = async (n, mode) => {
+      const i = items[n];
+      if (S.busy) return draw();
+      await runTask(async () => {
+        try {
+          items[n] = await call("startup_set", { id: i.id, mode });
+          toast(`${i.name}: ${mode === "disabled" ? "will no longer start by itself" : "changed"}.`, "ok");
+        } catch { /* shown already */ }
+      });
+      draw();
+    };
+    function draw() {
+      const mine = items.map((i, n) => [i, n]).filter(([i]) => isService(i) === (tab === "services"));
+      const rows = mine.filter(([i]) => (all || !i.system) && (!q || `${i.name} ${i.company} ${i.about}`.toLowerCase().includes(q)));
+      const admin = !mac && !S.sys.is_admin && rows.some(([i]) => i.machine && !i.system);
+      list.innerHTML = `
+        ${admin ? `<div class="callout warn" style="margin-bottom:12px">${ico("lock")}<div><b>Some changes need administrator rights,</b> such as services and items for every user. <a data-elev>Restart as administrator</a></div></div>` : ""}
+        <div class="table-wrap" style="max-height:560px"><table><thead><tr><th>Name</th><th>Made by</th><th>Kind</th><th>State</th><th style="width:180px">At start</th></tr></thead><tbody>
+        ${rows.map(([i, n]) => `<tr><td style="max-width:420px"><span class="primary-cell">${esc(i.name)}</span><div class="small muted ellipsis" title="${esc(i.about + "\n" + i.command)}">${esc(i.about || i.command)}</div></td><td>${esc(i.company || "—")}</td><td>${START_KINDS[i.kind] || esc(i.kind)}${i.machine ? "" : ' <span class="muted small">(you)</span>'}</td><td>${i.missing ? '<span class="pill amber" title="The program it starts is no longer there">Program is gone</span>' : i.running ? '<span class="pill green">Running</span>' : i.enabled ? '<span class="pill blue">On</span>' : '<span class="pill">Off</span>'}</td><td>${control(i, n)}</td></tr>`).join("")}
+        </tbody></table>${rows.length ? "" : `<div class="empty">${ico("check")}<h3>Nothing to show</h3><div>${q ? "Nothing matches this filter." : "Nothing here starts by itself, apart from the system’s own."}</div></div>`}</div>
+        <p class="muted small">${num(rows.length)} of ${num(mine.length)} shown.</p>`;
+      const e = $("[data-elev]", list); if (e) e.onclick = () => call("relaunch_admin");
+      $$("[data-login]", list).forEach((b) => (b.onclick = () => call("open_login_items")));
+      $$("[data-flip]", list).forEach((b) => (b.onclick = () => { b.disabled = true; change(+b.dataset.flip, items[+b.dataset.flip].enabled ? "disabled" : "enabled"); }));
+      $$("[data-mode]", list).forEach((s) => (s.onchange = () => { s.disabled = true; change(+s.dataset.mode, s.value); }));
+    }
+    $$("[data-t]", root).forEach((b) => (b.onclick = () => { tab = b.dataset.t; $$("[data-t]", root).forEach((x) => x.classList.toggle("on", x === b)); if (items.length) draw(); }));
+    $("[data-q]", root).oninput = (e) => { q = e.target.value.trim().toLowerCase(); if (items.length) draw(); };
+    $("[data-all]", root).onchange = (e) => { all = e.target.checked; if (items.length) draw(); };
+    $("[data-refresh]", root).onclick = load;
+    load();
+  },
+};
+
+// ============================================================ FIX WINDOWS BOOT
+PAGES.boot = {
+  title: "Fix Windows boot",
+  sub: "Checks why a Windows does not start and repairs it with Windows’ own commands. Works on this PC, or on a drive from another PC connected to this one.",
+  render(root) {
+    root.innerHTML = `
+      <div class="grid-2"><div class="callout info">${ico("info")}<div><b>PC does not start at all?</b> Connect its drive to this PC and check it here, or print the command sheet and type the steps in Windows’ recovery tools, where <code>bootrec</code> is. <a data-sheet>Show the command sheet</a></div></div>
+      <div class="callout warn">${ico("alert")}<div><b>Files come first.</b> If that drive holds files you cannot lose, recover or copy them before repairing. Repairs write to the drive.</div></div></div>
+      <div data-sheet-box></div>
+      ${S.sys.is_admin ? "" : `<div class="callout warn mt">${ico("lock")}<div><b>This needs administrator rights.</b> <a data-elev>Restart as administrator</a></div></div>`}
+      <div class="row mt"><button class="btn primary lg" data-check>${ico("play")} Check what Windows needs to start</button></div>
+      <div data-out class="mt"></div>`;
+    const el = $("[data-elev]", root); if (el) el.onclick = () => call("relaunch_admin");
+    $("[data-sheet]", root).onclick = async () => {
+      const box = $("[data-sheet-box]", root);
+      if (box.innerHTML) { box.innerHTML = ""; return; }
+      const text = await call("boot_sheet", { out: null });
+      box.innerHTML = `<div class="card card-pad mt"><div class="row"><div class="card-title grow">What to type when Windows does not start</div><button class="btn sm" data-save>${ico("file")} Save to print…</button></div><pre class="mono selectable" style="white-space:pre-wrap;max-height:420px;overflow:auto">${esc(text)}</pre></div>`;
+      $("[data-save]", box).onclick = async () => {
+        const out = await dialog.save({ title: "Save the command sheet", defaultPath: "Windows does not start.txt" });
+        if (out) { await call("boot_sheet", { out }); toast("Saved.", "ok"); }
+      };
+    };
+    const out = $("[data-out]", root);
+    const check = () => runTask(async () => {
+      out.innerHTML = `<div class="card card-pad row"><div class="spinner"></div> Looking at the drives. Nothing is changed…</div>`;
+      let r;
+      try { r = await call("boot_check"); } catch { out.innerHTML = ""; return; }
+      out.innerHTML = `${r.locked.length ? `<div class="callout warn">${ico("lock")}<div>${r.locked.map(esc).join(", ")} cannot be read. If BitLocker protects it, unlock it in Windows first.</div></div>` : ""}
+        ${r.installs.length ? "" : `<div class="card"><div class="empty">${ico("disk")}<h3>No Windows found</h3><div>Connect the drive of the PC that does not start, then check again.</div></div></div>`}`;
+      r.installs.forEach((i) => { const d = document.createElement("div"); d.className = "card card-pad mt"; out.appendChild(d); install(d, i); });
+    });
+    $("[data-check]", root).onclick = check;
+
+    function install(box, i) {
+      const step = (s, why) => `<div class="stepper"><div class="n ${s.suggested || why ? "hot" : ""}">${ico(s.changes ? "check" : "radar")}</div><div class="grow"><h4>${esc(s.title)}</h4><p>${esc(why || s.about)}</p><code class="selectable">${esc(s.command)}</code></div><button class="btn sm ${s.changes ? "" : "primary"}" data-fix="${s.fix}">${s.changes ? "Run…" : "Run"}</button></div>`;
+      const best = i.steps.filter((s) => s.suggested), rest = i.steps.filter((s) => !s.suggested);
+      box.innerHTML = `
+        <div class="card-title">${ico("disk")} Windows on ${esc(i.letter)}: <span class="pill ${i.this_pc ? "blue" : "violet"}">${i.this_pc ? "This PC" : "Another drive"}</span></div>
+        <p class="card-sub">${esc(i.disk.name)} · starts through ${i.uefi ? "UEFI" : "BIOS"}</p>
+        ${i.findings.length ? i.findings.map((f) => `<div class="callout ${["disk_failing", "registry_missing"].includes(f.problem) ? "bad" : "warn"}" style="margin-bottom:8px">${ico("alert")}<div>${esc(f.text)}</div></div>`).join("") : `<div class="callout good">${ico("check")}<div><b>The files Windows needs to start are all there.</b> If it still does not start, describe what happens below.</div></div>`}
+        ${best.length ? `<div class="section-title"><h2>Suggested, in this order</h2></div><div class="steps">${best.map((s) => step(s)).join("")}</div>` : ""}
+        <div class="section-title"><h2>Ask the AI helper</h2></div>
+        <div class="input-group"><input class="input" data-ask placeholder="What do you see when it starts? For example: blue screen, error 0xc000000f"><button class="btn" data-ask-go>${ico("spark")} Ask</button></div>
+        <div data-ai class="mt"></div>
+        <details class="mt"><summary class="muted">All commands for this Windows (${num(rest.length)} more)</summary><div class="steps">${rest.map((s) => step(s)).join("")}</div></details>
+        <div data-res></div>`;
+      const wire = (r) => $$("[data-fix]", r).forEach((b) => {
+        const s = i.steps.find((x) => x.fix === b.dataset.fix), label = b.innerHTML;
+        if (s.changes) twoStep(b, label, "Click again to run", () => run(s)); else b.onclick = () => run(s);
+      });
+      wire(box);
+      const ask = async () => {
+        const question = $("[data-ask]", box).value.trim(), slot = $("[data-ai]", box);
+        if (!question) return toast("Say what happens when the PC starts.", "info");
+        if (S.busy) return toast("Wait for the running job.", "info");
+        const st = await call("ai_status");
+        if (!st.supported) return toast("The AI helper does not run on this computer. The suggestions above work without it.", "info");
+        if (!st.ready) { slot.innerHTML = `<div class="callout info">${ico("spark")}<div>The AI helper is not set up yet. It is an optional download. <a data-setup>Set it up</a></div></div>`; $("[data-setup]", slot).onclick = () => go("ai"); return; }
+        const r = await runTask(() => aiRun(slot, "Asking the AI helper", "boot_ask", { letter: i.letter, question }));
+        if (!r) return;
+        const picks = r.value.commands.map((p) => [i.steps.find((s) => s.fix === p.id), p.why]).filter(([s]) => s);
+        slot.innerHTML = `<div class="callout info">${ico("spark")}<div style="white-space:pre-wrap">${esc(r.value.answer)}</div></div>${picks.length ? `<div class="steps">${picks.map(([s, why]) => step(s, why)).join("")}</div>` : ""}<p class="muted small">AI can be wrong. It can only point to the commands on this page, and nothing runs until you confirm it.</p>`;
+        wire(slot);
+      };
+      $("[data-ask-go]", box).onclick = ask;
+      $("[data-ask]", box).onkeydown = (e) => { if (e.key === "Enter") ask(); };
+
+      function run(s) {
+        if (S.busy) return toast("Wait for the running job.", "info");
+        runTask(async () => {
+          const res = $("[data-res]", box);
+          res.innerHTML = "";
+          const pc = progressCard({ title: s.title, determinate: false, labels: [] });
+          $("[data-stop]", pc.el).remove();
+          pc.set(null, "Running. Do not switch off the PC…");
+          pc.el.classList.add("mt");
+          res.appendChild(pc.el);
+          pc.el.scrollIntoView({ block: "nearest" });
+          progressSink = (p) => { if (p.task === "boot") pc.set(null, p.message); };
+          let r;
+          try { r = await call("boot_run", { letter: i.letter, fix: s.fix }); } catch { res.innerHTML = ""; return; } finally { progressSink = null; }
+          res.innerHTML = `<div class="callout ${r.ok ? "good" : "bad"} mt">${ico(r.ok ? "check" : "alert")}<div><b>${esc(s.title)}:</b> ${esc(r.text)}${r.backup ? `<br>The earlier startup records are kept in <span class="mono selectable" style="overflow-wrap:anywhere">${esc(r.backup)}</span>` : ""}</div></div>
+            <pre class="hex selectable mt" style="white-space:pre-wrap">${esc(r.output.join("\n"))}</pre><button class="btn sm mt" data-again>${ico("refresh")} Check again</button>`;
+          $("[data-again]", res).onclick = check;
+        });
+      }
+    }
+  },
+};
+
 // ============================================================ AI HELPER
 // The last results, shortened, so the helper can explain them. They stay in
 // this app and the engine it starts on this computer.
@@ -1543,6 +1824,7 @@ function aiDocs(root) {
   renderNav();
   try { S.sys = await invoke("system_info"); } catch {}
   try { S.carvers = await invoke("list_carvers"); } catch {}
+  renderNav();
   $("#version").textContent = `Version ${S.sys.version}`;
   renderAdmin();
   go("home");
@@ -1553,6 +1835,24 @@ async function mockInvoke(cmd) {
   await new Promise((r) => setTimeout(r, 250));
   const M = {
     system_info: { is_admin: false, os: "windows", version: "0.6.0" },
+    dupes_find: { files_seen: 48210, online_only: 12, unreadable: 1, folders_skipped: 9, cancelled: false, groups: [
+      { size: 734003200, hash: "a", files: [ { path: "C:\\Users\\Ann\\Videos\\Holiday.mp4", modified: 1780000000 }, { path: "C:\\Users\\Ann\\Downloads\\Holiday (1).mp4", modified: 1790000000 } ] },
+      { size: 5242880, hash: "b", files: [ { path: "C:\\Users\\Ann\\Pictures\\2026\\IMG_0042.jpg", modified: 1770000000 }, { path: "D:\\Phone\\IMG_0042.jpg", modified: 1770000100 }, { path: "D:\\Old\\beach.jpg", modified: 1775000000 } ] } ] },
+    dupes_remove: { files: 3, bytes: 744488960, failed: [["D:\\Old\\beach.jpg", "it is no longer the same as the copy to keep"]], cancelled: false },
+    startup_list: { problems: [], items: [
+      { id: "run:HKCU:Player", kind: "run", name: "Example Player", command: "C:\\Program Files\\Player\\player.exe --tray", path: "", company: "Example Ltd", about: "Example Player helper", enabled: true, mode: null, running: null, machine: false, system: false, missing: false },
+      { id: "run:HKLM:Printer", kind: "run", name: "Printer Monitor", command: "C:\\Old\\monitor.exe", path: "", company: "", about: "", enabled: true, mode: null, running: null, machine: true, system: false, missing: true },
+      { id: "task:\\Updater", kind: "task", name: "Updater", command: "C:\\Program Files\\Updater\\u.exe", path: "", company: "Example Ltd", about: "Keeps programs up to date", enabled: false, mode: null, running: false, machine: true, system: false, missing: false },
+      { id: "service:ExampleSync", kind: "service", name: "Example Sync Service", command: "", path: "", company: "Example Ltd", about: "Keeps files in step", enabled: true, mode: "delayed", running: true, machine: true, system: false, missing: false },
+      { id: "service:EventLog", kind: "service", name: "Windows Event Log", command: "", path: "", company: "Microsoft Corporation", about: "Keeps the event logs", enabled: true, mode: "automatic", running: true, machine: true, system: true, missing: false } ] },
+    startup_set: { id: "run:HKCU:Player", kind: "run", name: "Example Player", command: "", path: "", company: "Example Ltd", about: "Example Player helper", enabled: false, mode: null, running: null, machine: false, system: false, missing: false },
+    boot_sheet: "WINDOWS DOES NOT START: WHAT TO TYPE\n\n1. OPEN THE RECOVERY TOOLS\n   …",
+    boot_check: { locked: ["F:"], installs: [ { letter: "E", this_pc: false, uefi: true, disk: { number: 1, name: "Samsung SSD 870 (USB)", style: "GPT", health: "Healthy" }, findings: [ { problem: "boot_files_missing", text: "The program that starts Windows (boot manager) is missing." }, { problem: "boot_records_missing", text: "The list of what to start (BCD) is missing." } ], steps: [
+      { fix: "rebuild_boot", title: "Rebuild the startup files", about: "Copies fresh startup files from Windows and rebuilds the list of what to start. Does the work of bootrec /rebuildbcd.", command: "bcdboot E:\\Windows /s S: /f UEFI", changes: true, suggested: true },
+      { fix: "check_disk", title: "Check the drive for errors", about: "Reads the filesystem and lists errors. Changes nothing.", command: "chkdsk E:", changes: false, suggested: false },
+      { fix: "check_files", title: "Check and repair Windows files", about: "Compares Windows' own files with the originals and replaces damaged ones.", command: "sfc /scannow /offbootdir=E:\\ /offwindir=E:\\Windows", changes: true, suggested: false } ] } ] },
+    boot_run: { ok: true, text: "Done.", output: ["Boot files successfully created."], backup: "C:\\Users\\Ann\\AppData\\Local\\DiskWitness\\startup-backups\\E-1798000000" },
+    boot_ask: { answer: "The files that start Windows are missing, which fits the error you see. Rebuilding them is the usual repair.", commands: [ { id: "rebuild_boot", why: "It puts the missing startup files back." } ] },
     list_carvers: new Array(25).fill(0),
     find_partitions: [
       { offset: 1048576, len: 104857600, fs: "FAT32", label: "SYSTEM", status: "in_table", conflict: false, restorable: false, note: "" },

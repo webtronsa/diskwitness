@@ -771,6 +771,7 @@ dependencies = [
  "rx-partition",
  "rx-ransom",
  "rx-repair",
+ "rx-tidy",
  "serde",
  "serde_json",
  "walkdir",
@@ -791,6 +792,7 @@ dependencies = [
  "rx-partition",
  "rx-ransom",
  "rx-repair",
+ "rx-tidy",
  "serde",
  "serde_json",
  "tauri",
@@ -2840,6 +2842,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rx-tidy"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "hex",
+ "plist",
+ "same-file",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "trash",
+ "walkdir",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3836,6 +3854,18 @@ name = "tracing-core"
 version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
+
+[[package]]
+name = "trash"
+version = "5.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e1720ba5e47e99caccf9c4ffa27fff6721ef3739be724bca9f1cff22e6a4e79"
+dependencies = [
+ "log",
+ "objc2",
+ "objc2-foundation",
+ "windows",
+]
 
 [[package]]
 name = "tray-icon"
