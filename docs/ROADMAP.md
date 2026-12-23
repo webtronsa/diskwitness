@@ -79,11 +79,12 @@ Runs on the user's own computer; nothing about the drive leaves it. It only advi
 ## Extras — looking after your computer
 Small tools beside data recovery. They are not part of the phases.
 
-- [ ] Duplicate file remover (Windows, Mac): compares full contents, moves extra copies to the Recycle Bin or Trash, always keeps one. Not for a drive you still want to recover files from
-- [ ] Startup items and services (Windows: programs, Startup folder, Store apps, tasks, services; Mac: login items, agents, daemons): switches off, never deletes
-- [ ] Drive to virtual machine: copies a drive or partition to a virtual disk for VMware, VirtualBox or Hyper-V, and attaches it to a virtual machine. The original is only read
-- [ ] Fix Windows boot: checks why Windows does not start, on this PC or a drive from another PC, and runs the right Windows command after confirmation, chosen with the AI helper if wanted
-- [ ] Printable sheet of Windows recovery commands
+- [x] Start wizard: choose the drive, look at it without writing, choose the recovery *(in the next version)*
+- [x] Duplicate file remover (Windows, Mac): compares full contents, moves extra copies to the Recycle Bin or Trash, always keeps one. Not for a drive you still want to recover files from *(in the next version)*
+- [x] Startup items and services (Windows: programs, Startup folder, Store apps, tasks, services; Mac: login items, agents, daemons): switches off, never deletes *(in the next version)*
+- [x] Drive to virtual machine: copies a drive or partition to a virtual disk for VMware, VirtualBox or Hyper-V, and attaches it to a virtual machine. The original is only read *(in the next version)*
+- [x] Fix Windows boot: checks why Windows does not start, on this PC or a drive from another PC, and runs the right Windows command after confirmation, chosen with the AI helper if wanted *(in the next version)*
+- [x] Printable sheet of Windows recovery commands *(in the next version)*
 
 ## Open decisions
 - [ ] Licence: GPL-3.0 (current) or Apache-2.0/MIT
