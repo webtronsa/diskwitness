@@ -291,7 +291,7 @@ jobs:
   mac-filesystems:
     # Phase 2: deleted-file recovery on real HFS+ and APFS volumes.
     name: Mac undelete round-trip (HFS+, APFS)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
