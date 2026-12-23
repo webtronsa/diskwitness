@@ -4,7 +4,7 @@
 //! were deleted, even when no page lists them any more.
 
 use super::{item, u16_, u32_, u64_, File, Item, Run, Vol, ROOT};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Log pages hold their own size; this is the usual and smallest one.
 pub(super) const PAGE: usize = 4096;
@@ -162,7 +162,13 @@ impl State {
             }
             (1, 2) if kind == OUTSIDE && blocks_row(r.value(0)) && r.value(1).len() > 0x88 => {
                 let mut runs = Vec::new();
-                vol.runs(r.value(1), u32_(r.value(1), 0), 0, &mut runs);
+                vol.runs(
+                    r.value(1),
+                    u32_(r.value(1), 0),
+                    0,
+                    &mut runs,
+                    &mut HashSet::new(),
+                );
                 for r in runs {
                     self.cut(r.vcn, r.count);
                     self.runs.insert(r.vcn, (r.address, r.count));
@@ -183,7 +189,7 @@ impl State {
                 }
                 let (address, count) = (u64_(r.value(0), 0), u32_(r.value(0), 8) as u64);
                 let vcn = u64_(r.value(2), 0);
-                if count == 0 || count > vol.per || vcn >= 1 << 48 {
+                if count == 0 || count > vol.per || vcn >= 1 << 47 {
                     return;
                 }
                 self.cut(vcn, count);

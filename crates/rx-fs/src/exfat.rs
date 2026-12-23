@@ -63,7 +63,9 @@ impl ExFat<'_> {
         v
     }
     fn contiguous(&self, start: u64, n: u64) -> Vec<u64> {
-        (start..start + n).filter(|&c| self.valid(c)).collect()
+        // `n` comes from the disk and may be damaged: stop at the last cluster.
+        let end = start.saturating_add(n).min(self.clusters as u64 + 2);
+        (start..end).filter(|&c| self.valid(c)).collect()
     }
     fn is_free(&self, c: u64) -> Option<bool> {
         let b = self.bitmap.as_ref()?;
@@ -90,6 +92,9 @@ fn ts(t: u32) -> Option<i64> {
     dos_datetime((t >> 16) as u16, t as u16)
 }
 
+/// The largest folder exFAT allows.
+const FOLDER: u64 = 256 << 20;
+
 struct Dir {
     clusters: Vec<u64>,
     bytes: u64,
@@ -109,18 +114,22 @@ pub fn scan(
     }
     let bps = 1u64 << b[108].min(12);
     let spc = 1u64 << b[109].min(25);
+    let cluster = bps * spc;
+    // No more clusters than the source can hold, plus one so that a file
+    // running past the end is still seen to do so.
+    let most = (src.size() / cluster + 1).min(u32::MAX as u64) as u32;
     let mut fs = ExFat {
         src,
-        cluster: bps * spc,
+        cluster,
         fat_off: le32(&b, 80) as u64 * bps,
         heap: le32(&b, 88) as u64 * bps,
-        clusters: le32(&b, 92),
+        clusters: le32(&b, 92).min(most),
         bitmap: None,
         fat_pages: RefCell::new(HashMap::new()),
     };
     let root = le32(&b, 96) as u64;
     let root_chain = fs.chain(root, u64::MAX);
-    let root_bytes = root_chain.len() as u64 * fs.cluster;
+    let root_bytes = (root_chain.len() as u64 * fs.cluster).min(FOLDER);
 
     // First pass over the root: allocation bitmap and volume label.
     let mut label = String::new();
@@ -134,7 +143,7 @@ pub fn scan(
                 if (list.len() as u64) < n {
                     list = fs.contiguous(first, n);
                 }
-                fs.bitmap = Some(fs.read(&list, len));
+                fs.bitmap = Some(fs.read(&list, len.min(fs.clusters as u64 / 8 + 1)));
             }
             0x83 => {
                 let n = (e[1] as usize).min(11);
@@ -227,7 +236,7 @@ pub fn scan(
                 if !clusters.is_empty() && seen.insert(first) && dir.depth < 64 {
                     work.push(Dir {
                         clusters: clusters.clone(),
-                        bytes: size,
+                        bytes: size.min(FOLDER),
                         path: path.clone(),
                         deleted,
                         depth: dir.depth + 1,
@@ -282,4 +291,55 @@ pub fn scan(
         }
     }
     Ok((label, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rx_media::MemSource;
+
+    /// 512-byte clusters: FAT at 512, clusters from 1024, root in cluster 2.
+    fn volume(clusters: u32, size: u64) -> MemSource {
+        let mut d = vec![0u8; 8192];
+        d[3..11].copy_from_slice(b"EXFAT   ");
+        d[80..84].copy_from_slice(&1u32.to_le_bytes());
+        d[88..92].copy_from_slice(&2u32.to_le_bytes());
+        d[92..96].copy_from_slice(&clusters.to_le_bytes());
+        d[96..100].copy_from_slice(&2u32.to_le_bytes());
+        d[108] = 9;
+        d[512 + 8..512 + 12].fill(0xFF);
+        // A deleted file "a" that starts in cluster 3 and has no FAT chain.
+        let e = &mut d[1024..1024 + 96];
+        (e[0], e[1]) = (0x05, 2);
+        (e[32], e[33], e[35]) = (0x40, 3, 1);
+        e[52..56].copy_from_slice(&3u32.to_le_bytes());
+        e[56..64].copy_from_slice(&size.to_le_bytes());
+        (e[64], e[66]) = (0x41, b'a');
+        MemSource {
+            name: "exfat".into(),
+            data: d,
+        }
+    }
+
+    #[test]
+    fn damaged_sizes_do_not_hang() {
+        // The second one also claims far more clusters than there are.
+        for (clusters, size) in [(14, 9 << 48 | 8), (u32::MAX, u64::MAX)] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let r = scan(
+                    &volume(clusters, size),
+                    &Options::default(),
+                    &mut |_, _, _| {},
+                );
+                let _ = tx.send(r.unwrap().1);
+            });
+            let found = rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the scan hangs");
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].name, "a");
+            assert!(found[0].extents.iter().map(|x| x.len).sum::<u64>() <= 8192);
+        }
+    }
 }

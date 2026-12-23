@@ -18,6 +18,12 @@ truncate -s 6M "$O/volumes/table.img"; printf 'label: gpt\nstart=2048, size=8192
 for i in 1 2 3 4; do head -c 400 /dev/urandom > "$O/filesystems/$i"; done
 # Found earlier: an HFS+ catalog that claims to be enormous.
 echo VVVVVVVVVVVVVVVVAUNEMDAxAbpMtsDUvyeQk/WbRSP/a7w///trtJcq9v9C9Ncy0lGD/VmkGbFCRt1GsWFy1tyerzCh9QnypcCa4QZ5A9ARq6VXmhnWukZC5Kc4 | base64 -d > "$O/filesystems/hfs-size"
+# An exFAT file that claims to be enormous, and an ext3 volume with too many inodes per group.
+echo AAAA3zwzXXB+IAlTt31nNCEXRTNDOUUzMTYtMEI1Qy00REI4LRgxN0QtRjkyREYwKWbf9PbnOsZ6UBp7z31oXwFHXhLJ1W+BlYFtouBhEOj9gwOUZNFLwGWk8dyT/PeqdkglyVVfZUkt08/MRdextet4Dgo1UTXZHi2VSybG5Peb0yZvoLBTze1YOGGrcJqHZHUueO4GvkuDreHJKv0O01ziWHPxJTdOsNiOtddprmXT7A== | base64 -d > "$O/filesystems/exfat-size"
+echo AQAAKwDq | base64 -d > "$O/filesystems/ext3-inodes"
+# An ext4 volume with impossible group descriptors, and NTFS volumes with an impossible place and size of the file table.
+printf '\x02\0\0\xff\0\x40' > "$O/filesystems/ext4-descriptors"
+printf '\x07\0\0\x36\0\x37' > "$O/filesystems/ntfs-table-place"; printf '\x07\0\0\x40\0\x80' > "$O/filesystems/ntfs-record-size"
 truncate -s 1M small.raw; dd if=src/Docs/deep/a.bin of=small.raw conv=notrunc status=none
 qemu-img convert -O vmdk small.raw "$O/containers/a"; qemu-img convert -O vmdk -o subformat=streamOptimized small.raw "$O/containers/b"
 qemu-img convert -O qcow2 -o cluster_size=4096 small.raw "$O/containers/c"; qemu-img convert -c -O qcow2 -o cluster_size=4096 small.raw "$O/containers/d"

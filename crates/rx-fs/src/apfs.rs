@@ -256,7 +256,11 @@ impl Records {
 /// Assemble a file from extent versions, newest first; older versions only
 /// fill gaps. Returns sorted pieces and the bytes covered.
 fn assemble(pieces: &[Piece], size: u64) -> (Vec<Piece>, u64) {
-    let mut v = pieces.to_vec();
+    let mut v: Vec<Piece> = pieces
+        .iter()
+        .filter(|p| p.logical.checked_add(p.len).is_some())
+        .copied()
+        .collect();
     v.sort_by_key(|p| (std::cmp::Reverse(p.xid), p.logical));
     let mut out: Vec<Piece> = Vec::new();
     for p in v {
@@ -333,11 +337,12 @@ struct Space {
 
 impl Space {
     fn load(c: &Container, nx: &[u8]) -> Option<Space> {
-        let (base, count) = (le64(nx, 112), (le32(nx, 104) & 0x7FFF_FFFF) as u64);
+        let base = le64(nx, 112);
+        let count = (le32(nx, 104) & 0x7FFF_FFFF).min(65536) as u64;
         let (want, now) = (le64(nx, 152), xid(nx));
         // Ephemeral objects: id → (block, size), from this checkpoint's map.
         let mut eph: HashMap<u64, (u64, usize)> = HashMap::new();
-        for b in (base..base + count).filter_map(|n| c.block(n)) {
+        for b in (base..base.saturating_add(count)).filter_map(|n| c.block(n)) {
             if otype(&b) != OBJ_CHECKPOINT_MAP || xid(&b) != now {
                 continue;
             }
@@ -351,7 +356,7 @@ impl Space {
             }
         }
         let &(paddr, size) = eph.get(&want)?;
-        if size > 64 << 20 {
+        if size > 64 << 20 || paddr >= c.blocks {
             return None;
         }
         let sm = c
@@ -360,6 +365,11 @@ impl Space {
             .ok()?;
         let per_chunk = le32(&sm, 36) as u64;
         let (cibs, cabs) = (le32(&sm, 64) as usize, le32(&sm, 68) as usize);
+        if per_chunk == 0 {
+            return None;
+        }
+        // Damaged lists may repeat; there is no use for more than this.
+        let most = (c.blocks / per_chunk) as usize + 1;
         let list = le32(&sm, 80) as usize;
         let n = if cabs > 0 { cabs } else { cibs };
         let addrs = sm.get(list..list + n * 8)?;
@@ -372,6 +382,7 @@ impl Space {
         if cabs > 0 {
             cib_list = cib_list
                 .iter()
+                .take(most)
                 .filter_map(|&a| c.block(a))
                 .flat_map(|b| {
                     let n = le32(&b, 36) as usize;
@@ -383,10 +394,14 @@ impl Space {
                         .map(|a| le64(a, 0))
                         .collect::<Vec<_>>()
                 })
+                .take(most)
                 .collect();
         }
         let mut chunks = Vec::new();
         for a in cib_list {
+            if chunks.len() >= most {
+                break;
+            }
             let b = c.block(a)?;
             for i in b[40..]
                 .as_chunks::<32>()
@@ -397,7 +412,7 @@ impl Space {
                 chunks.push(le64(i, 24));
             }
         }
-        (per_chunk > 0).then_some(Space {
+        Some(Space {
             per_chunk,
             chunks,
             cache: HashMap::new(),
@@ -713,6 +728,31 @@ pub fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn impossible_places_are_skipped() {
+        let p = Piece {
+            xid: 1,
+            logical: u64::MAX - 10,
+            len: 4096,
+            phys: 1,
+        };
+        assert_eq!(assemble(&[p], 8000).1, 0);
+        // A list of checkpoints that would run past the last number.
+        let src = rx_media::MemSource {
+            name: "m".into(),
+            data: vec![0; 8192],
+        };
+        let c = Container {
+            src: &src,
+            bs: 4096,
+            blocks: 2,
+        };
+        let mut nx = vec![0u8; 4096];
+        nx[104..108].copy_from_slice(&5u32.to_le_bytes());
+        nx[112..120].fill(0xFF);
+        assert!(Space::load(&c, &nx).is_none());
+    }
 
     #[test]
     fn fletcher_accepts_sealed_block_only() {

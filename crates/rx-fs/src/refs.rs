@@ -131,7 +131,9 @@ impl Vol<'_> {
     fn block(&self, address: u64) -> Option<u64> {
         let c = self.containers.get(&(address / (2 * self.per)))?;
         let within = address % (2 * self.per);
-        (within < self.per).then_some(c + within)
+        // Within reach, so that the place in bytes fits in 64 bits.
+        let at = c.checked_add(within).filter(|&n| n < 1 << 47)?;
+        (within < self.per).then_some(at)
     }
 
     /// A page; `direct` when its place needs no container table.
@@ -148,7 +150,8 @@ impl Vol<'_> {
         out.starts_with(b"MSB+").then_some(out)
     }
 
-    /// Every row below a node.
+    /// Every row below a node. Asks before it reads a page: damaged trees may
+    /// lead to the same one over and over.
     fn walk(
         &self,
         b: &[u8],
@@ -156,7 +159,7 @@ impl Vol<'_> {
         direct: bool,
         depth: u32,
         f: &mut dyn FnMut(&[u8], &[u8]),
-        seen: &mut dyn FnMut(Place),
+        go_on: &mut dyn FnMut(Place) -> bool,
     ) {
         let (level, rows) = node(b, head);
         for r in rows {
@@ -164,9 +167,11 @@ impl Vol<'_> {
                 f(r.key, r.value);
             } else if depth < MAX_DEPTH {
                 let p = place(r.value);
-                seen(p);
+                if !go_on(p) {
+                    continue;
+                }
                 if let Some(b) = self.page(p, direct) {
-                    self.walk(&b, self::head(&b), direct, depth + 1, f, seen);
+                    self.walk(&b, self::head(&b), direct, depth + 1, f, go_on);
                 }
             }
         }
@@ -176,13 +181,20 @@ impl Vol<'_> {
         let b = self.page(p, direct)?;
         seen(p);
         let mut out = Vec::new();
+        let mut been = HashSet::from([p]);
         self.walk(
             &b,
             head(&b),
             direct,
             0,
             &mut |k, v| out.push((k.to_vec(), v.to_vec())),
-            seen,
+            &mut |p| {
+                let new = been.insert(p);
+                if new {
+                    seen(p);
+                }
+                new
+            },
         );
         Some(out)
     }
@@ -203,6 +215,7 @@ impl Vol<'_> {
 
     fn file(&self, v: &[u8]) -> File {
         let mut f = self.head(v);
+        let mut been = HashSet::new();
         self.walk(
             v,
             u32_(v, 0),
@@ -222,26 +235,34 @@ impl Vol<'_> {
                     }
                     0x8000_0002 if u32_(val, 0) >= 0x48 && val.len() > 0x88 => {
                         f.valid = u64_(val, 0x40);
-                        self.runs(val, u32_(val, 0), 0, &mut f.runs);
+                        self.runs(val, u32_(val, 0), 0, &mut f.runs, &mut HashSet::new());
                         f.found = true;
                     }
                     _ => {}
                 }
             },
-            &mut |_| {},
+            &mut |p| been.insert(p),
         );
         f.runs.sort_by_key(|r| r.vcn);
         f
     }
 
-    fn runs(&self, b: &[u8], head: usize, depth: u32, out: &mut Vec<Run>) {
+    fn runs(
+        &self,
+        b: &[u8],
+        head: usize,
+        depth: u32,
+        out: &mut Vec<Run>,
+        been: &mut HashSet<Place>,
+    ) {
         if b.get(head + 12).copied().unwrap_or(0) > 0 {
             for r in node(b, head).1 {
-                if let Some(p) = self
-                    .page(place(r.value), false)
-                    .filter(|_| depth < MAX_DEPTH)
-                {
-                    self.runs(&p, self::head(&p), depth + 1, out);
+                let at = place(r.value);
+                if depth >= MAX_DEPTH || !been.insert(at) {
+                    continue;
+                }
+                if let Some(p) = self.page(at, false) {
+                    self.runs(&p, self::head(&p), depth + 1, out, been);
                 }
             }
             return;
@@ -254,7 +275,7 @@ impl Vol<'_> {
                 vcn: u64_(b, e + 12),
                 count: u32_(b, e + 20) as u64,
             };
-            if run.count > 0 && run.count <= self.per && run.vcn < 1 << 48 {
+            if run.count > 0 && run.count <= self.per && run.vcn < 1 << 47 {
                 out.push(run);
             }
         }
@@ -383,7 +404,10 @@ fn open(src: &dyn BlockSource) -> Result<(Vol<'_>, Vec<Place>)> {
         0 => 64 << 20,
         n => n,
     };
-    if !matches!(cluster, 4096 | 65536) || !container.is_power_of_two() || container < 1 << 20 {
+    if !matches!(cluster, 4096 | 65536)
+        || !container.is_power_of_two()
+        || !(1 << 20..=1 << 40).contains(&container)
+    {
         bail!("damaged ReFS header");
     }
     let mut vol = Vol {
@@ -527,7 +551,11 @@ pub fn scan(
                 record_containers.insert(n);
             }
         }
-        record_containers.into_iter().collect()
+        let most = src.size().div_ceil(step);
+        record_containers
+            .into_iter()
+            .filter(|&n| n < most)
+            .collect()
     };
     parts.sort_unstable();
     let page = if vol.cluster >= 65536 {
@@ -719,4 +747,58 @@ fn entry(vol: &Vol, path: String, name: String, f: &File) -> Entry {
         e.note = Some("compressed by Windows; comes back in its compressed form".into());
     }
     e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn container_that_lies_nowhere() {
+        let src = rx_media::MemSource {
+            name: "m".into(),
+            data: vec![],
+        };
+        let vol = Vol {
+            src: &src,
+            cluster: 4096,
+            per: 16384,
+            containers: HashMap::from([(0, u64::MAX), (1, 7)]),
+        };
+        assert_eq!(vol.block(5), None);
+        assert_eq!(vol.block(2 * 16384 + 5), Some(12));
+    }
+
+    #[test]
+    fn page_that_leads_to_itself() {
+        // Every one of its 64 rows leads to cluster 0, where it is.
+        let mut b = vec![0u8; 4096];
+        b[..4].copy_from_slice(b"MSB+");
+        b[0x50] = 0x10;
+        let head = 0x60;
+        (b[head + 12], b[head + 16], b[head + 20]) = (1, 0x40, 64);
+        for i in 0..64 {
+            b[head + 0x40 + i * 4..][..2].copy_from_slice(&0x200u16.to_le_bytes());
+        }
+        let e = head + 0x200;
+        (b[e + 4], b[e + 10], b[e + 12]) = (16, 16, 32);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let src = rx_media::MemSource {
+                name: "m".into(),
+                data: b,
+            };
+            let vol = Vol {
+                src: &src,
+                cluster: 4096,
+                per: 16384,
+                containers: HashMap::new(),
+            };
+            let _ = tx.send(vol.table([0; 4], true, &mut |_| {}).map(|r| r.len()));
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(Some(0))
+        );
+    }
 }

@@ -30,10 +30,10 @@ pub struct Partition {
 
 impl Partition {
     pub fn offset(&self) -> u64 {
-        self.start_lba * SECTOR
+        self.start_lba.saturating_mul(SECTOR)
     }
     pub fn len(&self) -> u64 {
-        self.sectors * SECTOR
+        self.sectors.saturating_mul(SECTOR)
     }
     pub fn is_empty(&self) -> bool {
         self.sectors == 0
@@ -263,7 +263,7 @@ fn try_gpt(src: &dyn BlockSource, t: &mut Table) -> anyhow::Result<()> {
     };
 
     let bytes = src.read_vec(
-        h.entries_lba * SECTOR,
+        h.entries_lba.saturating_mul(SECTOR),
         (h.n_entries * h.entry_size) as usize,
     )?;
     if crc32fast::hash(&bytes) != h.entries_crc {
@@ -293,7 +293,7 @@ fn try_gpt(src: &dyn BlockSource, t: &mut Table) -> anyhow::Result<()> {
             index: i + 1,
             scheme: Scheme::Gpt,
             start_lba: first,
-            sectors: last - first + 1,
+            sectors: (last - first).saturating_add(1),
             type_name: gpt_type_name(&type_id),
             type_id,
             name: String::from_utf16_lossy(&name_u16),
@@ -327,6 +327,32 @@ mod tests {
         assert_eq!(t.partitions[0].start_lba, 2048);
         assert!(t.partitions[0].bootable);
         assert_eq!(t.partitions[0].type_name, "NTFS / exFAT");
+    }
+
+    #[test]
+    fn impossible_gpt_places_do_not_panic() {
+        let mut d = vec![0u8; 512 * 8];
+        for (i, (first, last)) in [(0, u64::MAX), (1 << 60, u64::MAX)].iter().enumerate() {
+            let e = &mut d[1024 + i * 128..][..128];
+            e[0] = 1;
+            e[32..40].copy_from_slice(&u64::to_le_bytes(*first));
+            e[40..48].copy_from_slice(&u64::to_le_bytes(*last));
+        }
+        let h = &mut d[512..604];
+        h[..8].copy_from_slice(b"EFI PART");
+        h[12] = 92;
+        h[72] = 2; // the entries
+        (h[80], h[84]) = (2, 128);
+        let sum = crc32fast::hash(h);
+        h[16..20].copy_from_slice(&sum.to_le_bytes());
+        let t = read_table(&MemSource {
+            name: "t".into(),
+            data: d,
+        })
+        .unwrap();
+        assert_eq!(t.partitions.len(), 2);
+        assert_eq!(t.partitions[1].offset(), u64::MAX);
+        assert_eq!(t.partitions[0].len(), u64::MAX);
     }
 
     #[test]

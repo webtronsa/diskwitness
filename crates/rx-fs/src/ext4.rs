@@ -15,7 +15,7 @@ use crate::undelete::{percent, Chance, Entry, Extent, Options, Progress};
 use crate::{le16, le32};
 use anyhow::{bail, Result};
 use rx_media::BlockSource;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 const JBD_MAGIC: u32 = 0xC03B_3998;
@@ -67,6 +67,9 @@ struct Ext<'a> {
     /// Transactions from this one on were never written back to their place.
     dirty_from: Option<u32>,
     bitmaps: RefCell<HashMap<u64, Option<Vec<u8>>>>,
+    /// Block numbers one block list may still use. None has more than there
+    /// are blocks, but damaged ones can lead to the same blocks over and over.
+    budget: Cell<u64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -185,6 +188,7 @@ impl Ext<'_> {
     /// Data runs of an inode, or `None` when the block list is gone.
     fn runs(&self, ino: &Inode) -> Option<Vec<Run>> {
         let ib = &ino.raw[40..100];
+        self.budget.set(self.blocks.saturating_add(1024));
         let mut out = Vec::new();
         if ino.flags() & EXTENTS_FL != 0 {
             if le16(ib, 0) != 0xF30A {
@@ -208,6 +212,11 @@ impl Ext<'_> {
         }
         out.sort_by_key(|r| r.logical);
         Some(out)
+    }
+
+    fn spend(&self) -> Option<()> {
+        self.budget.set(self.budget.get().checked_sub(1)?);
+        Some(())
     }
 
     fn walk_extents(&self, node: &[u8], depth: u16, out: &mut Vec<Run>) -> Option<()> {
@@ -252,6 +261,7 @@ impl Ext<'_> {
                 {
                     continue;
                 }
+                self.spend()?;
                 let mut sub = Vec::new();
                 if self.walk_extents(&b, depth - 1, &mut sub).is_none() {
                     continue;
@@ -291,6 +301,9 @@ impl Ext<'_> {
             if p >= self.blocks {
                 return None;
             }
+            if p != 0 {
+                self.spend()?;
+            }
             if level == 1 {
                 push_ptr(out, *logical, p);
                 *logical += 1;
@@ -305,7 +318,10 @@ impl Ext<'_> {
         let i = ino.checked_sub(1)?;
         let g = self.groups.get((i / self.ipg) as usize)?;
         let byte = (i % self.ipg) as u64 * self.inode_size as u64;
-        Some((g.table + byte / self.bs, (byte % self.bs) as usize))
+        Some((
+            g.table.saturating_add(byte / self.bs),
+            (byte % self.bs) as usize,
+        ))
     }
 
     fn inode_now(&self, ino: u32) -> Option<Inode> {
@@ -404,7 +420,11 @@ fn load_journal(fs: &mut Ext, inum: u32, progress: &mut dyn FnMut(&str, u64, u64
         return;
     };
     let Some(runs) = fs.runs(&ino) else { return };
-    let phys: Vec<u64> = runs.iter().flat_map(|r| r.phys..r.phys + r.len).collect();
+    let phys: Vec<u64> = runs
+        .iter()
+        .flat_map(|r| r.phys..r.phys + r.len)
+        .take(fs.blocks as usize)
+        .collect();
     let Some(sb) = phys.first().and_then(|&p| fs.disk(p)) else {
         return;
     };
@@ -582,12 +602,20 @@ fn open(src: &dyn BlockSource) -> Result<(Ext<'_>, Vec<u8>)> {
     if bpg == 0 || ipg == 0 || !(128..=bs as usize).contains(&inode_size) {
         bail!("damaged ext superblock");
     }
+    // One block maps the inodes of a group, and inode numbers have 32 bits.
+    let n = blocks.saturating_sub(first_block).div_ceil(bpg);
+    if ipg as u64 > bs * 8 || n.saturating_mul(ipg as u64) > u32::MAX as u64 - 1024 {
+        bail!("damaged ext superblock");
+    }
     let desc = if is64 {
-        (le16(&sb, 254) as usize).max(32)
+        // Always 64 in practice; anything impossible is damage.
+        match le16(&sb, 254) as usize {
+            n @ (32 | 64 | 128 | 256 | 512 | 1024) => n,
+            _ => 64,
+        }
     } else {
         32
     };
-    let n = blocks.saturating_sub(first_block).div_ceil(bpg);
     let per = bs / desc as u64;
     let first_meta = le32(&sb, 260) as u64;
     let sparse = le32(&sb, 100) & 1 != 0;
@@ -640,6 +668,7 @@ fn open(src: &dyn BlockSource) -> Result<(Ext<'_>, Vec<u8>)> {
             journal: HashMap::new(),
             dirty_from: None,
             bitmaps: RefCell::new(HashMap::new()),
+            budget: Cell::new(0),
         },
         sb,
     ))
@@ -719,7 +748,7 @@ pub fn scan(
             used
         };
         for b in 0..used.div_ceil(per_block) {
-            let Some(block) = fs.current(gd.table + b as u64) else {
+            let Some(block) = fs.current(gd.table.saturating_add(b as u64)) else {
                 continue;
             };
             for s in 0..per_block {
@@ -755,7 +784,7 @@ pub fn scan(
             break;
         }
         for b in 0..fs.ipg.div_ceil(per_block) {
-            let home = gd.table + b as u64;
+            let home = gd.table.saturating_add(b as u64);
             let copies = fs.copies(home);
             if copies.is_empty() {
                 continue;
@@ -912,6 +941,30 @@ pub fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rx_media::MemSource;
+
+    #[test]
+    fn damaged_inode_count_does_not_hang() {
+        let mut d = vec![0u8; 65536];
+        let sb = &mut d[1024..2048];
+        sb[4..8].copy_from_slice(&64u32.to_le_bytes()); // blocks
+        sb[20..24].copy_from_slice(&1u32.to_le_bytes()); // first block
+        sb[32..36].copy_from_slice(&8192u32.to_le_bytes()); // blocks per group
+        sb[40..44].copy_from_slice(&0xEA00_0400u32.to_le_bytes()); // inodes per group
+        sb[56..58].copy_from_slice(&0xEF53u16.to_le_bytes());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let src = MemSource {
+                name: "ext".into(),
+                data: d,
+            };
+            let _ = tx.send(scan(&src, &Options::default(), &mut |_, _, _| {}).is_err());
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true)
+        );
+    }
 
     fn put(b: &mut [u8], o: usize, ino: u32, rec: u16, name: &str, ft: u8) {
         b[o..o + 4].copy_from_slice(&ino.to_le_bytes());
