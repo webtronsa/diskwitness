@@ -10,7 +10,12 @@ function Test-That($name, $ok) { if ($ok) { "PASS $name" } else { "FAIL $name"; 
 $rng = [Random]::new(5)
 function New-Data($path, $size) { $b = [byte[]]::new($size); $rng.NextBytes($b); [IO.File]::WriteAllBytes($path, $b) }
 function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; $o = diskpart /s "$work\d.txt"; if ($LASTEXITCODE) { throw "diskpart: $lines $o" }; Start-Sleep 3 }
-function Get-State($root) { $h = @{}; Get-ChildItem $root -Recurse -File | ForEach-Object { $h[$_.FullName.Substring($root.Length)] = (Get-FileHash -LiteralPath $_.FullName).Hash }; $h }
+# Not Get-ChildItem: the question mark in \\?\Volume{...} is a wildcard to it.
+function Get-State($root) {
+  $h = @{}; $o = [IO.EnumerationOptions]::new(); $o.RecurseSubdirectories = $true; $o.AttributesToSkip = 'System'
+  foreach ($f in [IO.Directory]::EnumerateFiles($root, '*', $o)) { $h[$f.Substring($root.Length)] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($f))) }
+  $h
+}
 # Open a virtual disk read-only with Windows and compare its files.
 function Test-Copy($name, $file, $want) {
   if (-not (Test-Path $file)) { Test-That "$name`: no file" $false; return }
@@ -22,7 +27,7 @@ function Test-Copy($name, $file, $want) {
     $v = Get-Partition -DiskNumber $n | Get-Volume | Where-Object FileSystem -eq 'NTFS' | Select-Object -First 1
     $have = Get-State $v.Path
     $bad = @($want.Keys | Where-Object { $have[$_] -ne $want[$_] })
-    Test-That "$name`: all $($want.Count) files the same" ($bad.Count -eq 0 -and $want.Count -gt 20); $bad | Select-Object -First 5
+    Test-That "$name`: all $($want.Count) files the same" ($bad.Count -eq 0 -and $want.Count -gt 20); if ($bad) { "  $($have.Count) files found in $($v.Path)"; $bad | Select-Object -First 5 }
   } finally { Dismount-DiskImage $file | Out-Null }
   Test-That "$name`: file not changed by looking" ((Get-FileHash $file).Hash -eq $before)
 }
@@ -44,6 +49,7 @@ Test-That 'drive in use: said so' (($said -join ' ') -match 'in use \(V:')
 & $bin to-vm $drive "V:\x.vhdx" 2>&1 | Tee-Object -Variable said
 Test-That 'onto itself: refused' ($LASTEXITCODE -ne 0 -and ($said -join ' ') -match 'on the drive that is being copied' -and -not (Test-Path V:\x.vhdx))
 & $bin to-vm '\\.\V:' "$work\volume.vhdx" --verify 2>&1 | Tee-Object -Variable said
+Test-That 'one volume: read to its last byte' (-not (($said -join ' ') -match 'unreadable'))
 Test-That 'one volume: converted' ($LASTEXITCODE -eq 0 -and ($said -join ' ') -match 'data disk')
 $part = (Get-Partition -DriveLetter V).PartitionNumber
 & $bin to-vm $drive "$work\part.vhd" --partition $part --verify 2>&1 | Out-Host
@@ -56,6 +62,7 @@ $job = Start-Job { $r = [Random]::new(1); $b = [byte[]]::new(3000000); while ($t
 Start-Sleep 5
 & $bin --snapshot 1 to-vm $drive "$work\shadow.vhdx" --verify 2>&1 | Tee-Object -Variable said
 Test-That 'shadow copy: converted' ($LASTEXITCODE -eq 0 -and ($said -join ' ') -match 'shadow copy 1')
+Test-That 'shadow copy: read to its last byte' (-not (($said -join ' ') -match 'unreadable'))
 Test-That 'shadow copy: still writing meanwhile' ($job.State -eq 'Running')
 Stop-Job $job; Remove-Job $job -Force
 Invoke-DiskPart "select vdisk file=$v", 'detach vdisk'
@@ -103,7 +110,6 @@ foreach ($x in @('whole.vhdx', 'New UEFI', 2), @('volume.vhdx', 'New BIOS', 1)) 
   $m = Get-VM -Name $x[1]
   Test-That "Hyper-V: $($x[1]) machine" ($m.Generation -eq $x[2] -and $m.MemoryStartup -eq 1GB -and @($m | Get-VMHardDiskDrive).Path -eq "$work\$($x[0])")
 }
-# Does a machine really start with this disk? The one place where one is run.
 try {
   Start-VM 'New UEFI'; Start-Sleep 3
   & $bin vm attach "$work\volume.vhdx" --app hyperv --vm 'New UEFI' 2>&1 | Tee-Object -Variable said

@@ -296,20 +296,28 @@ impl FileSource {
 fn device_size(f: &File) -> Option<u64> {
     use std::os::windows::io::AsRawHandle;
     const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007_405C;
-    let (mut size, mut n) = (0i64, 0u32);
-    let ok = unsafe {
-        windows_sys::Win32::System::IO::DeviceIoControl(
-            f.as_raw_handle(),
-            IOCTL_DISK_GET_LENGTH_INFO,
-            std::ptr::null(),
-            0,
-            (&raw mut size).cast(),
-            8,
-            &mut n,
-            std::ptr::null_mut(),
-        )
+    const FSCTL_ALLOW_EXTENDED_DASD_IO: u32 = 0x0009_0083;
+    let ask = |code: u32, out: &mut [u8]| {
+        let mut n = 0u32;
+        let ok = unsafe {
+            windows_sys::Win32::System::IO::DeviceIoControl(
+                f.as_raw_handle(),
+                code,
+                std::ptr::null(),
+                0,
+                out.as_mut_ptr().cast(),
+                out.len() as u32,
+                &mut n,
+                std::ptr::null_mut(),
+            )
+        };
+        ok != 0
     };
-    (ok != 0).then_some(size as u64)
+    // Let this handle read a volume up to its very end, where NTFS keeps its
+    // spare boot sector. Whole drives refuse this and do not need it.
+    ask(FSCTL_ALLOW_EXTENDED_DASD_IO, &mut []);
+    let mut size = [0; 8];
+    ask(IOCTL_DISK_GET_LENGTH_INFO, &mut size).then_some(u64::from_le_bytes(size))
 }
 
 /// Read from a drive without the system's cache.
