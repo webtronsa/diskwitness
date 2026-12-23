@@ -258,7 +258,13 @@ function Test-Damaged($what, $k, $list) {
   $bad = @($fate.Hurt | Where-Object { $named -notcontains $_ })
   Test-That "$what copy $($k + 1): all $($fate.Hurt.Count) damaged files are named" ($bad.Count -eq 0); $bad | Select-Object -First 6
   $bad = @($fate.Missed | Where-Object { $r.right -notcontains $_ })
-  Test-That "$what copy $($k + 1): no file record elsewhere was missed" ($bad.Count -eq 0); $bad | Select-Object -First 6
+  if (@($list | Where-Object { $_ -match "^\s*$n\s+at an unknown time" }).Count) {
+    # A record from later on counts only if it is older than the copy. With the
+    # copy's date lost that cannot be told, so leaving the file out is right.
+    Test-That "$what copy $($k + 1): its date is lost, so records from later on are not trusted" ($bad.Count -eq $fate.Missed.Count -and $r.told)
+  } else {
+    Test-That "$what copy $($k + 1): no file record elsewhere was missed" ($bad.Count -eq 0); $bad | Select-Object -First 6
+  }
   $bad = @($fate.Gone | Where-Object { $r.right -contains $_ -and $r.unsure -notcontains $_ })
   Test-That "$what copy $($k + 1): files with a record from a later copy are marked as not certain" ($bad.Count -eq 0); $bad | Select-Object -First 6
   Test-That "$what copy $($k + 1): files that are missing are spoken of" ($r.absent -eq 0 -or $r.told)
