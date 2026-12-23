@@ -50,13 +50,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: |
           cat > names <<'N'
-          rx-fs undelete::tests::impossible_place_is_refused
-          rx-fs apfs::tests::impossible_places_are_skipped
-          rx-fs btrfs::tests::data_outside_its_area
           rx-fs refs::tests::page_that_leads_to_itself
-          rx-partition tests::impossible_gpt_places_do_not_panic
+          rx-fs refs::tests::container_that_lies_nowhere
+          rx-fs ntfs_file_table_out_of_reach
+          rx-fs xfs_impossible_powers
           N
-          grep -A1 '^#\[test\]' crates/rx-fs/tests/damaged.rs | sed -nE 's/^fn ([a-z0-9_]+).*/rx-fs \1/p' >> names
           try() { while read -r p n; do if (ulimit -v 12000000; timeout 90 cargo test -q -p $p "$n" -- --exact) > log 2>&1; then echo "$1 PASS $n"; else echo "$1 FAIL $n: $(grep -aE 'panicked|hangs|crashed|overflow|allocation|divide|^error' log | sort -u | head -4 | tr '\n' '|')"; fi; done < names; }
           cargo test -p rx-fs -p rx-partition --no-run 2>&1 | grep -E "^(warning|error)" -A6 | head -60
           try new

@@ -129,7 +129,7 @@ const HUGE: u64 = (1 << 40) - 1;
 #[test]
 fn ntfs_file_table_out_of_reach() {
     let mut d = ntfs();
-    d[54] = 0x37;
+    d[55] = 0x37;
     assert!(finishes(rx_fs::ntfs::scan, d).is_none());
 }
 
@@ -208,9 +208,9 @@ fn xfs() -> Vec<u8> {
 
 #[test]
 fn xfs_impossible_powers() {
-    for at in [123, 192] {
+    for (at, power) in [(123, 200), (192, 63)] {
         let mut d = xfs();
-        d[at] = 63;
+        d[at] = power;
         assert!(finishes(rx_fs::xfs::scan, d).is_none());
     }
 }

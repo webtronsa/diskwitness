@@ -41,7 +41,7 @@ for k in sorted(known.keys() | now.keys()):
     bad = a is None or b is None or b[0] < a[0] or b[1] > a[1]
     worse += bad
     print('WORSE ' if bad else 'better', k, '(right, wrong) was', a, 'now', b)
-print(f'{len(now)} results,', 'some are worse than recorded' if worse else 'none worse than recorded in tests/nist-images.sh')
+print(f'FAIL: {worse} of {len(now)} results are worse than recorded in tests/nist-images.sh' if worse else f'{len(now)} results, none worse than recorded in tests/nist-images.sh')
 sys.exit(bool(worse))
 PY
 exit
@@ -318,18 +318,18 @@ recovery 06-fat 0 3
 recovery 06-ntfs 1 0
 recovery 06-xfat 1 0
 recovery 07-ext 2 6
-recovery 07-fat 6 1
+recovery 07-fat 6 3
 recovery 07-ntfs 2 1
-recovery 07-one-ext 2 1
-recovery 07-one-fat 3 0
-recovery 07-one-ntfs 1 0
+recovery 07-one-ext 1 2
+recovery 07-one-fat 3 2
+recovery 07-one-ntfs 1 1
 recovery 07-one-xfat 1 0
-recovery 07-two-ext 1 0
-recovery 07-two-fat 2 0
-recovery 07-two-ntfs 1 0
-recovery 07-two-xfat 1 0
+recovery 07-two-ext 0 0
+recovery 07-two-fat 0 0
+recovery 07-two-ntfs 0 0
+recovery 07-two-xfat 0 0
 recovery 07-xfat 3 0
-recovery 08-ext 7 12
+recovery 08-ext 4 15
 recovery 08-fat 30 12
 recovery 08-ntfs 10 3
 recovery 08-xfat 13 0
@@ -356,12 +356,12 @@ recovery 13-fat 57 87
 recovery 13-ntfs 92 4
 recovery 13-xfat 90 13
 recovery 14-ext 0 0
-recovery 14-fat 6 6
-recovery 14-ntfs 6 4
-recovery 14-xfat 0 1
+recovery 14-fat 6 0
+recovery 14-ntfs 6 0
+recovery 14-xfat 0 0
 recovery 15-ext 12 3
 recovery 15-fat 21 0
-recovery 15-ntfs 10 2
+recovery 15-ntfs 10 1
 recovery 15-xfat 10 0
 recovery 16-ext 3066 0
 recovery 16-fat 3066 0

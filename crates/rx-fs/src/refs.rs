@@ -150,7 +150,8 @@ impl Vol<'_> {
         out.starts_with(b"MSB+").then_some(out)
     }
 
-    /// Every row below a node.
+    /// Every row below a node. Asks before it reads a page: damaged trees may
+    /// lead to the same one over and over.
     fn walk(
         &self,
         b: &[u8],
@@ -158,8 +159,7 @@ impl Vol<'_> {
         direct: bool,
         depth: u32,
         f: &mut dyn FnMut(&[u8], &[u8]),
-        seen: &mut dyn FnMut(Place),
-        been: &mut HashSet<Place>,
+        go_on: &mut dyn FnMut(Place) -> bool,
     ) {
         let (level, rows) = node(b, head);
         for r in rows {
@@ -167,13 +167,11 @@ impl Vol<'_> {
                 f(r.key, r.value);
             } else if depth < MAX_DEPTH {
                 let p = place(r.value);
-                // Damaged trees may lead to the same page over and over.
-                if !been.insert(p) {
+                if !go_on(p) {
                     continue;
                 }
-                seen(p);
                 if let Some(b) = self.page(p, direct) {
-                    self.walk(&b, self::head(&b), direct, depth + 1, f, seen, been);
+                    self.walk(&b, self::head(&b), direct, depth + 1, f, go_on);
                 }
             }
         }
@@ -183,14 +181,20 @@ impl Vol<'_> {
         let b = self.page(p, direct)?;
         seen(p);
         let mut out = Vec::new();
+        let mut been = HashSet::from([p]);
         self.walk(
             &b,
             head(&b),
             direct,
             0,
             &mut |k, v| out.push((k.to_vec(), v.to_vec())),
-            seen,
-            &mut HashSet::from([p]),
+            &mut |p| {
+                let new = been.insert(p);
+                if new {
+                    seen(p);
+                }
+                new
+            },
         );
         Some(out)
     }
@@ -211,6 +215,7 @@ impl Vol<'_> {
 
     fn file(&self, v: &[u8]) -> File {
         let mut f = self.head(v);
+        let mut been = HashSet::new();
         self.walk(
             v,
             u32_(v, 0),
@@ -236,8 +241,7 @@ impl Vol<'_> {
                     _ => {}
                 }
             },
-            &mut |_| {},
-            &mut HashSet::new(),
+            &mut |p| been.insert(p),
         );
         f.runs.sort_by_key(|r| r.vcn);
         f
@@ -750,6 +754,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn container_that_lies_nowhere() {
+        let src = rx_media::MemSource {
+            name: "m".into(),
+            data: vec![],
+        };
+        let vol = Vol {
+            src: &src,
+            cluster: 4096,
+            per: 16384,
+            containers: HashMap::from([(0, u64::MAX), (1, 7)]),
+        };
+        assert_eq!(vol.block(5), None);
+        assert_eq!(vol.block(2 * 16384 + 5), Some(12));
+    }
+
+    #[test]
     fn page_that_leads_to_itself() {
         // Every one of its 64 rows leads to cluster 0, where it is.
         let mut b = vec![0u8; 4096];
@@ -772,10 +792,8 @@ mod tests {
                 src: &src,
                 cluster: 4096,
                 per: 16384,
-                containers: HashMap::from([(0, u64::MAX)]),
+                containers: HashMap::new(),
             };
-            // A container that lies nowhere.
-            assert_eq!(vol.block(5), None);
             let _ = tx.send(vol.table([0; 4], true, &mut |_| {}).map(|r| r.len()));
         });
         assert_eq!(
