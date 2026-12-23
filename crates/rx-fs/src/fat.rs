@@ -340,6 +340,7 @@ pub fn scan(
                 x.chance = Chance::from_percent(x.intact_percent);
                 if gone && (list.len() as u64) < need {
                     x.note = Some("file runs past the end of the volume".into());
+                    x.at_most_partial();
                 } else if gone && x.intact_percent < 100 {
                     x.note = Some(
                         "some clusters are in use by other files; the file may be fragmented or partly overwritten"

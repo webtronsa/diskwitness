@@ -37,7 +37,7 @@ The website shows the same state, in the feature lists of `site/index.html`: cha
 - [x] VMDK, VHD/VHDX, QCOW2, VDI
 - [x] Shadow copies (VSS) from drives and images, without Windows
 - [ ] Shadow copies that were deleted
-- [ ] macOS-compressed files (APFS and HFS+)
+- [x] macOS-compressed files (APFS and HFS+) *(in the next version)*
 
 ### Forensic tools
 Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet AXIOM, Autopsy).
@@ -52,7 +52,7 @@ Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet
 - [x] Windows activity: registry, event logs, USB history, recent files
 - [x] Browser history and downloads
 - [x] Search inside documents and archives
-- [ ] Results checked against public NIST test images (a test, not a certificate)
+- [x] Results checked against public NIST test images: [the numbers](VALIDATION.md) (a test, not a certificate) *(in the next version)*
 
 ## Phase 3 — partition manager, RAID, encryption, tape (current)
 
@@ -60,9 +60,10 @@ Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet
 - [x] BitLocker with the owner's password, recovery key or key file
 - [x] LUKS 1 and 2 with the owner's passphrase or key file
 - [x] Linux LVM volumes that lie in one piece on one disk
-- [ ] FileVault, with the owner's password or recovery key
+- [x] FileVault, with the owner's password or recovery key. Not the built-in drive of a Mac with a T2 or Apple chip, which only that Mac can open *(in the next version)*
 - [ ] Resize, move and convert partitions
-- [ ] Tape: LTO/DLT drives, LTFS, tar, MTF, NetBackup
+- [x] Backup tapes and tape images: tar, LTFS, NTBackup and Backup Exec (MTF). Tested on images and a simulated drive, not yet on a physical one *(in the next version)*
+- [ ] NetBackup tapes
 
 ## Phase 4 — AI and network
 

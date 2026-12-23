@@ -431,17 +431,22 @@ fn parse_reply(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
 }
 
 /// Tools the helper may point to: the app's page ids, and what each does.
-pub const PAGES: [(&str, &str); 12] = [
+pub const PAGES: [(&str, &str); 17] = [
     ("undelete", "bring back deleted files with their names and folders"),
     ("carve", "deep scan: find files by content after a format, or when the filesystem is damaged; names are lost"),
     ("ransom", "after a ransomware attack: name the strain, find shadow copies, salvage partly encrypted files"),
     ("recycle", "restore files from the Recycle Bin, also after it was emptied"),
     ("lost", "find partitions that disappeared and put them back"),
     ("raid", "put a RAID or NAS array back together from its disks"),
-    ("bitlocker", "unlock a BitLocker drive with the owner's password or recovery key"),
+    ("bitlocker", "unlock a BitLocker, LUKS or FileVault drive with the owner's password or recovery key"),
     ("image", "make a full copy of a drive, best done first if it may be failing"),
     ("health", "check whether a drive is failing"),
     ("repair", "repair a drive that asks to be formatted, with undo"),
+    ("boot", "find out why Windows does not start and run the right Windows repair command"),
+    ("tape", "read files from backup tapes and tape images"),
+    ("vm", "copy a drive to a virtual disk for VMware, VirtualBox or Hyper-V"),
+    ("dupes", "find duplicate files; not for a drive that lost files"),
+    ("startup", "switch off programs that start with the computer"),
     ("drives", "look at drives, partitions and raw data"),
     ("evidence", "search a whole drive for words, build a timeline, show activity, keep a case log"),
 ];

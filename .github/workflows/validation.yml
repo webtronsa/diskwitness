@@ -3,8 +3,6 @@ name: Validation
 # Compares DiskWitness with the published contents of NIST's test images.
 # What the numbers mean: docs/VALIDATION.md
 on:
-  push:
-    branches: [feature/validation]
   pull_request:
     paths: ["crates/rx-media/**", "crates/rx-partition/**", "crates/rx-fs/**", "crates/rx-carve/**", "crates/rx-forensic/**", "tests/nist-images.sh", ".github/workflows/validation.yml"]
   schedule:
@@ -40,34 +38,3 @@ jobs:
         with:
           name: nist-results-${{ matrix.set }}
           path: nist-results
-  proof:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: |
-          cat > names <<'N'
-          rx-fs refs::tests::page_that_leads_to_itself
-          rx-fs refs::tests::container_that_lies_nowhere
-          rx-fs ntfs_file_table_out_of_reach
-          rx-fs xfs_impossible_powers
-          N
-          try() { while read -r p n; do if (ulimit -v 12000000; timeout 90 cargo test -q -p $p "$n" -- --exact) > log 2>&1; then echo "$1 PASS $n"; else echo "$1 FAIL $n: $(grep -aE 'panicked|hangs|crashed|overflow|allocation|divide|^error' log | sort -u | head -4 | tr '\n' '|')"; fi; done < names; }
-          cargo test -p rx-fs -p rx-partition --no-run 2>&1 | grep -E "^(warning|error)" -A6 | head -60
-          try new
-          python3 - <<'P'
-          import subprocess
-          m = "#[cfg(test)]\nmod tests {"
-          for f in subprocess.check_output("git diff --name-only 43f2d21 -- crates/rx-fs/src crates/rx-partition/src", shell=True, text=True).split():
-              old = subprocess.check_output(["git", "show", "43f2d21:" + f], text=True)
-              new = open(f).read()
-              if m in new:
-                  open(f, "w").write(old.split(m)[0] + m + new.split(m)[1])
-              else:
-                  open(f, "w").write(old)
-          P
-          cargo test -p rx-fs -p rx-partition --no-run 2>&1 | grep -E "^error" -A6 | head -60
-          try old

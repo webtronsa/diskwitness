@@ -203,13 +203,13 @@
         <p class="progress-note">A feature is marked done only when it is built and its automated tests pass. “In the next version” means it has passed but is not in the download yet. The percentage of a phase is the share of its features, in the lists on this page, that have passed.</p>
         <ul>
           <li class="doing" data-phase="2"><b>Deleted shadow copies</b> <em>In progress</em><span>Finds earlier versions of a Windows drive after the shadow copies themselves were deleted.</span></li>
-          <li class="doing" data-phase="2"><b>macOS-compressed files</b> <em>In progress</em><span>Deleted files that macOS had stored compressed, on APFS and HFS+.</span></li>
-          <li class="doing" data-phase="3"><b>FileVault</b> <em>In progress</em><span>Opens encrypted Mac drives with your own password or recovery key.</span></li>
+          <li class="next" data-phase="2"><b>macOS-compressed files</b> <em>In the next version</em><span>Deleted files that macOS had stored compressed, on APFS and HFS+.</span></li>
+          <li class="next" data-phase="3"><b>FileVault</b> <em>In the next version</em><span>Opens encrypted Mac drives with your own password or recovery key. The built-in drive of a Mac with a T2 or Apple chip can only be opened on that Mac.</span></li>
           <li class="doing" data-phase="3"><b>Resize, move and convert partitions</b> <em>In progress</em><span>Changes the size, place or type of a partition. Not for a drive you still want to recover files from.</span></li>
-          <li class="doing" data-phase="3"><b>Backup tapes</b> <em>In progress</em><span>Reads files from backup tapes and tape images.</span></li>
+          <li class="next" data-phase="3"><b>Backup tapes</b> <em>In the next version</em><span>Reads files from tar, LTFS, NTBackup and Backup Exec tapes and tape images. Tested on images and a simulated drive, not yet on a physical one.</span></li>
           <li class="doing" data-phase="4"><b>Files in pieces</b> <em>In progress</em><span>Puts files back together when their parts are scattered over the drive.</span></li>
           <li class="doing" data-phase="4"><b>Quality scoring</b> <em>In progress</em><span>Shows how complete each recovered file is likely to be.</span></li>
-          <li class="doing" data-phase="2"><b>NIST test images</b> <em>In progress</em><span>Checks results against public test images from NIST. This is a test, not a certificate.</span></li>
+          <li class="next" data-phase="2"><b>NIST test images</b> <em>In the next version</em><span>Our own test on public NIST images, not a certificate. 3,496 deleted files came back exactly; about 5,472 were still whole. 182 files were rated good but had wrong contents. <a href="https://github.com/webtronsa/diskwitness/blob/main/docs/VALIDATION.md">All results</a></span></li>
           <li class="doing" data-phase="1"><b>24-hour damaged-data run</b> <em>In progress</em><span>Feeds damaged data to the readers for 24 hours, looking for crashes and hangs.</span></li>
           <li class="planned" data-phase="4"><b>Work over a network</b> <em>Planned</em><span>Recover from a computer in another place.</span></li>
         </ul>

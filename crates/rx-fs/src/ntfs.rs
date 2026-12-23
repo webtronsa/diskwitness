@@ -580,6 +580,7 @@ pub fn scan(
                 };
                 if d.flags & 0x0001 != 0 {
                     notes.push("NTFS-compressed: raw clusters are recovered but not decompressed");
+                    e.at_most_partial();
                 }
                 if d.flags & 0x4000 != 0 {
                     notes.push("EFS-encrypted: needs the owner's certificate to open");
