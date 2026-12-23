@@ -40,6 +40,11 @@ pub trait BlockSource: Send + Sync {
     /// Human-readable description (path, device name…).
     fn describe(&self) -> String;
 
+    /// Whether this area can be relied on; see [`overlay::Trust`].
+    fn trust(&self, _offset: u64, _len: u64) -> overlay::Trust {
+        overlay::Trust::Good
+    }
+
     /// Read up to `len` bytes, truncated at end of media.
     fn read_vec(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
         let size = self.size();
@@ -223,6 +228,10 @@ impl BlockSource for FileSource {
     fn describe(&self) -> String {
         self.path.display().to_string()
     }
+
+    fn trust(&self, offset: u64, len: u64) -> overlay::Trust {
+        overlay::trust(&self.overlays, offset, len)
+    }
 }
 
 impl FileSource {
@@ -387,6 +396,9 @@ impl BlockSource for SliceSource<'_> {
     }
     fn describe(&self) -> String {
         format!("{}[{}+{}]", self.inner.describe(), self.start, self.len)
+    }
+    fn trust(&self, offset: u64, len: u64) -> overlay::Trust {
+        self.inner.trust(self.start.saturating_add(offset), len)
     }
 }
 

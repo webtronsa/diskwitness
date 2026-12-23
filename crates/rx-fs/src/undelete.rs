@@ -8,6 +8,7 @@
 
 use crate::bootsector::{identify, FsKind};
 use crate::packed::Packed;
+use rx_media::overlay::Trust;
 use rx_media::{BlockSource, SliceSource};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -69,6 +70,8 @@ pub struct Entry {
     pub chance: Chance,
     /// Anything the user should know (compressed, start cluster lost…).
     pub note: Option<String>,
+    /// In a deleted shadow copy: whether the contents can be relied on.
+    pub trust: Trust,
     #[serde(skip)]
     pub extents: Vec<Extent>,
     #[serde(skip)]
@@ -108,6 +111,7 @@ impl Entry {
             intact_percent: 0,
             chance: Chance::Unknown,
             note: None,
+            trust: Trust::Good,
             extents: vec![],
             resident: None,
             packed: vec![],
@@ -377,6 +381,7 @@ pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) ->
                 });
                 for e in &mut entries {
                     e.volume_offset = offset;
+                    judge(src, e);
                     e.id = out.entries.len();
                     out.entries.push(e.clone());
                 }
@@ -393,6 +398,41 @@ pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) ->
     }
     out.cancelled |= opts.cancelled();
     out
+}
+
+/// Mark files whose contents may not be the old ones.
+fn judge(src: &dyn BlockSource, e: &mut Entry) {
+    let mut left = e.size;
+    let mut parts: Vec<(u64, u64)> = Vec::new();
+    for x in &e.extents {
+        let n = x.len.min(left);
+        left -= n;
+        if !x.sparse && n > 0 {
+            parts.push((x.offset, n));
+        }
+    }
+    parts.extend(e.packed.iter().map(|p| (p.offset, p.len)));
+    let of = |p: (u64, u64)| src.trust(e.volume_offset.saturating_add(p.0), p.1);
+    let contents = parts.into_iter().map(of).max().unwrap_or_default();
+    e.trust = e.trust.max(contents);
+    if e.trust == Trust::Unsure {
+        e.chance = Chance::Unknown;
+    }
+    let note = match contents {
+        Trust::Good => return,
+        Trust::Unsure => {
+            "not certain: this space may have been used again after the shadow copy was deleted"
+        }
+        Trust::Lost => {
+            e.chance = Chance::Poor;
+            e.intact_percent = 0;
+            "damaged: overwritten after the shadow copy was deleted"
+        }
+    };
+    e.note = Some(match e.note.take() {
+        Some(n) => format!("{note}; {n}"),
+        None => note.into(),
+    });
 }
 
 /// Copy a found file's bytes to `out`. Returns the number of bytes written.

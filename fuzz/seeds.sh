@@ -30,6 +30,24 @@ qemu-img convert -O qcow2 -o cluster_size=4096 small.raw "$O/containers/c"; qemu
 qemu-img convert -O vdi small.raw "$O/containers/e"; qemu-img convert -O vpc small.raw "$O/containers/f"
 ewfacquire -u -q -t ev small.raw >/dev/null; cp ev.E01 "$O/containers/g"
 truncate -s 2200K luks; printf pass | cryptsetup luksFormat -q --type luks1 --pbkdf-force-iterations 1000 luks -; head -c 900K luks > "$O/containers/h"
+# Two deleted shadow copies in the free space of a small NTFS volume.
+truncate -s 2M vss; if mkntfs -F -Q -c 4096 vss >log 2>&1; then
+truncate -s 960K vss
+python3 - vss "$O/containers/i" <<'PY'
+import struct, sys
+d = bytearray(open(sys.argv[1], "rb").read())
+ID = bytes.fromhex("6B87083876C1484EB7AE04046E6CC752")
+d[0x1E00:0x1E18] = ID + struct.pack("<II", 1, 1)
+def piece(n, kind, inside, body=b""):
+    b = ID + struct.pack("<IIQQQ", 1, kind, inside << 14, n << 14, 0)
+    d[n << 14:(n + 1) << 14] = (b.ljust(128, b"\0") + body).ljust(16384, b"\0")
+for n, home in (45, 1), (52, 2):
+    piece(n, 4, 0, bytes([n]) * 64)
+    piece(n + 1, 3, 1, struct.pack("<QQQII", home << 14, 3 << 14, (n + 3) << 14, 0, 0) + struct.pack("<QQQII", 9 << 14, 10 << 14, 0, 1, 0))
+    piece(n + 2, 5, 2, struct.pack("<QQQ", (n + 3) << 14, 3 << 14, 4 << 14))
+open(sys.argv[2], "wb").write(d)
+PY
+else echo "SKIP vss:"; cat log; fi
 (cd src && zip -qr "$O/files/z.zip" .); cp "$O"/containers/[a-f] "$O/files/"
 { head -c 8192 "$O/files/z.zip"; head -c 4096 /dev/zero; tail -c +8193 "$O/files/z.zip"; } > "$O/files/split.zip"
 printf '%%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\nxref\n0 1\ntrailer<<>>\nstartxref\n9\n%%%%EOF\n' > "$O/files/p.pdf"
@@ -64,5 +82,5 @@ P
 # Files compressed by macOS: LZVN and LZFSE, in the attribute.
 printf 'fpmc\x07\0\0\0\x0a\0\0\0\0\0\0\0\xc0\x03abc\xe1x\xf3\x06\0' > "$O/files/lzvn"
 printf 'fpmc\x0b\0\0\0\x05\0\0\0\0\0\0\0bvx-\x05\0\0\0hellobvx$' > "$O/files/lzfse"
-rm -rf src mnt small.raw ev.E01 luks log; ls -la "$O"/*
+rm -rf src mnt small.raw ev.E01 luks vss log; ls -la "$O"/*
 [ "$(ls "$O/volumes" | wc -l)" -ge 8 ] || { echo "too few volumes to start from"; exit 1; }

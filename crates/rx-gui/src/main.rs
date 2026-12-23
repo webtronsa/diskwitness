@@ -1491,6 +1491,8 @@ async fn fs_scan(
 struct FsRecoverSummary {
     out_dir: String,
     saved: usize,
+    /// Of those saved, how many may not hold their old contents.
+    unsure: usize,
     failed: Vec<String>,
     cancelled: bool,
 }
@@ -1552,6 +1554,7 @@ async fn fs_recover(
             .len()
             > 1;
         let mut report = Report::new();
+        let mut unsure = 0;
         let mut failed = Vec::new();
         let total = ids.len() as u64;
         let mut th = Throttle::new();
@@ -1578,6 +1581,11 @@ async fn fs_recover(
             if multi {
                 rel.push(format!("volume-{}", e.volume_offset));
             }
+            // From a deleted shadow copy, and the space was used since.
+            let sure = e.trust == rx_media::overlay::Trust::Good;
+            if !sure {
+                rel.push("not-certain");
+            }
             rel.push(safe_rel(&e.path));
             let mut dest = out.join(&rel);
             let mut k = 1;
@@ -1596,6 +1604,7 @@ async fn fs_recover(
             })();
             match res {
                 Ok(()) => {
+                    unsure += !sure as usize;
                     let (hashes, length) = hash_file(&dest).map_err(err)?;
                     report.items.push(RecoveredItem {
                         output_path: dest.display().to_string(),
@@ -1630,6 +1639,7 @@ async fn fs_recover(
         Ok(FsRecoverSummary {
             out_dir,
             saved: report.items.len(),
+            unsure,
             failed,
             cancelled: flag.load(Ordering::Relaxed),
         })
@@ -1785,6 +1795,32 @@ async fn bitlocker_unlock(
 #[tauri::command]
 async fn snapshots_in(path: String) -> CmdResult<Vec<rx_fs::vss::Snapshot>> {
     blocking(move || rx_fs::vss::list(Path::new(&path)).map_err(err)).await
+}
+
+/// Look for deleted shadow copies as well. Reads the whole drive once.
+#[tauri::command]
+async fn snapshots_search(app: AppHandle, path: String) -> CmdResult<Vec<rx_fs::vss::Snapshot>> {
+    blocking(move || {
+        let path = Path::new(&path);
+        let mut th = Throttle::new();
+        rx_fs::vss::search(path, &mut |pos, total| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "snapshots",
+                        pos,
+                        total,
+                        found: 0,
+                        message: String::new(),
+                    },
+                );
+            }
+        })
+        .map_err(err)?;
+        rx_fs::vss::list(path).map_err(err)
+    })
+    .await
 }
 
 /// Show the drive as it was in a shadow copy; no number: as it is now.
@@ -2909,6 +2945,7 @@ fn main() {
             bitlocker_unlock,
             bitlocker_lock,
             snapshots_in,
+            snapshots_search,
             snapshot_show,
             repair_check,
             repair_apply,

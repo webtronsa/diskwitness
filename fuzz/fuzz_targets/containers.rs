@@ -12,6 +12,15 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     let _ = rx_crypt::find(&p);
-    let _ = rx_fs::vss::list(&p).map(|l| l.first().map(|s| rx_fs::vss::show(&p, s.number)));
+    let _ = rx_fs::vss::search(&p, &mut |_, _| {});
+    for s in rx_fs::vss::list(&p).unwrap_or_default().iter().take(4) {
+        if rx_fs::vss::show(&p, s.number).is_ok() {
+            if let Ok(s) = FileSource::open(&p) {
+                for at in (0..s.size()).step_by(16384) {
+                    let _ = s.read_vec(at, 4096);
+                }
+            }
+        }
+    }
     rx_fs::vss::hide(&p);
 });

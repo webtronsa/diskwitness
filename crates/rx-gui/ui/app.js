@@ -482,6 +482,7 @@ PAGES.undelete = {
           const r = await call("fs_recover", { ids: [...sel], outDir: getOut() });
           pc.done();
           pc.set(100, `${r.cancelled ? "Stopped. " : ""}Saved ${num(r.saved)} file(s) to ${r.out_dir}, with an evidence report (diskwitness-report.json).`, [num(r.saved), num(r.saved)]);
+          if (r.unsure) rr.insertAdjacentHTML("beforeend", `<div class="callout warn mt">${ico("alert")}<div><b>${num(r.unsure)} file(s) may not hold their old contents.</b> They come from a deleted snapshot, and their space may have been used since. They are in the folder “not-certain”. Open and check each one.</div></div>`);
           if (r.failed.length) rr.insertAdjacentHTML("beforeend", `<div class="callout warn mt">${ico("alert")}<div><b>${r.failed.length} file(s) could not be recovered.</b><div class="small">${r.failed.slice(0, 8).map(esc).join("<br>")}</div></div></div>`);
           rr.insertAdjacentHTML("beforeend", `<div class="row mt"><button class="btn" data-open>${ico("folder")} Open folder</button></div>`);
           $("[data-open]", rr).onclick = () => call("open_path", { path: r.out_dir });
@@ -895,14 +896,19 @@ function ransomShadows(root) {
     <div data-out class="mt"></div>
     <div class="card card-pad mt"><div class="card-title">Snapshots on another drive or in an image</div><p class="card-sub">For a drive taken from another computer, or an image of one. Choose a snapshot and DiskWitness shows that drive as it was on that day.</p><div data-src></div><div data-snaps class="mt"></div></div>`;
   const snaps = $("[data-snaps]", root);
-  const look = async (src) => {
+  const look = async (src, deep) => {
     let l;
-    snaps.innerHTML = `<div class="row small muted"><div class="spinner"></div> Looking for snapshots…</div>`;
-    try { l = await call("snapshots_in", { path: src.path }); } catch { snaps.innerHTML = ""; return; }
-    if (!l.length) { snaps.innerHTML = `<div class="callout warn">${ico("history")}<div>No snapshots on this drive. If it is locked, <a href="#" data-unlock>unlock it</a> first.</div></div>`; $("[data-unlock]", snaps).onclick = (e) => { e.preventDefault(); go("bitlocker"); }; return; }
+    snaps.innerHTML = `<div class="row small muted"><div class="spinner"></div> <span data-at>${deep ? "Reading the whole drive for deleted snapshots…" : "Looking for snapshots…"}</span></div>`;
+    if (deep) progressSink = (p) => { const at = $("[data-at]", snaps); if (p.task === "snapshots" && at) at.textContent = `Reading the whole drive for deleted snapshots: ${bytes(p.pos)} of ${bytes(p.total)}`; };
+    try { l = await call(deep ? "snapshots_search" : "snapshots_in", { path: src.path }); } catch { snaps.innerHTML = ""; return; }
+    const more = deep || l.some((s) => s.deleted) ? "" : `<div class="row mt"><div class="muted small grow">Deleted snapshots can sometimes be brought back. Finding them means reading the whole drive once. Only this drive is read; nothing is written to it.</div><button class="btn" data-deep>${ico("refresh")} Look for deleted snapshots</button></div>`;
+    const deeper = () => { const b = $("[data-deep]", snaps); if (b) b.onclick = () => look(src, true); };
+    if (!l.length) { snaps.innerHTML = `<div class="callout warn">${ico("history")}<div>No ${deep ? "snapshots, not even deleted ones," : "snapshots"} on this drive. If it is locked, <a href="#" data-unlock>unlock it</a> first.</div></div>${more}`; $("[data-unlock]", snaps).onclick = (e) => { e.preventDefault(); go("bitlocker"); }; deeper(); return; }
     const shown = l.find((s) => s.shown);
-    snaps.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Made on</th><th>Size of the drive</th><th></th></tr></thead><tbody>${l.map((s) => `<tr><td class="primary-cell">${esc(new Date(s.created * 1000).toLocaleString())}</td><td>${bytes(s.size)}</td><td style="text-align:right">${s.shown ? `<span class="pill">Showing now</span>` : `<button class="btn" data-show="${s.number}">Show the drive as it was</button>`}</td></tr>`).join("")}</tbody></table></div>
-      ${shown ? `<div class="callout good mt">${ico("check")}<div><b>Every page now reads this drive as it was on ${esc(new Date(shown.created * 1000).toLocaleString())}.</b> <a href="#" data-files>Get files back</a> with "Also list files that were not deleted" on, or <a href="#" data-now>go back to how it is now</a>.</div></div>` : ""}`;
+    const day = (s) => s.created ? new Date(s.created * 1000).toLocaleString() : "an unknown day";
+    snaps.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Made on</th><th>Size of the drive</th><th></th></tr></thead><tbody>${l.map((s) => `<tr><td><span class="primary-cell">${esc(day(s))}</span>${s.deleted ? ` <span class="pill amber">Deleted, ${s.complete}% left</span>` : ""}${s.note ? `<div class="muted small">${esc(s.note)}</div>` : ""}</td><td>${bytes(s.size)}</td><td style="text-align:right">${s.shown ? `<span class="pill">Showing now</span>` : `<button class="btn" data-show="${s.number}">Show the drive as it was</button>`}</td></tr>`).join("")}</tbody></table></div>
+      ${shown ? `<div class="callout good mt">${ico("check")}<div><b>Every page now reads this drive as it was on ${esc(day(shown))}.</b> <a href="#" data-files>Get files back</a> with "Also list files that were not deleted" on, or <a href="#" data-now>go back to how it is now</a>.${shown.deleted ? " <b>This snapshot was deleted.</b> Files whose space may have been used since are saved in a folder named “not-certain”. Open and check each of those." : ""}</div></div>` : ""}${more}`;
+    deeper();
     snaps.querySelectorAll("[data-show]").forEach((b) => (b.onclick = async () => { b.disabled = true; try { await call("snapshot_show", { path: src.path, number: +b.dataset.show }); } catch { b.disabled = false; return; } look(src); }));
     if (shown) {
       $("[data-files]", snaps).onclick = (e) => { e.preventDefault(); S.selected = src; go("undelete"); };
@@ -2299,6 +2305,7 @@ async function mockInvoke(cmd) {
     bitlocker_unlock: [ { offset: 122683392, error: null } ],
     bitlocker_lock: 1, snapshot_show: null,
     snapshots_in: [ { number: 1, volume: 1048576, id: "1", created: 1790000000, size: 499900000256, shown: false }, { number: 2, volume: 1048576, id: "2", created: 1791000000, size: 499900000256, shown: true } ],
+    snapshots_search: [ { number: 1, volume: 1048576, id: "1", created: 1790000000, size: 499900000256, shown: false, complete: 100 }, { number: 2, volume: 1048576, id: "3", created: 1789000000, size: 499900000256, shown: true, deleted: true, complete: 83, note: "some of it was overwritten after it was deleted" } ],
     surface_scan: { size: 5e11, done: 5e11, bad: [[2.1e11, 1048576], [2.2e11, 4096]], slow: [[2.3e11, 5242880]], average_ms: 7.4, worst_ms: 2210, cells: Array.from({ length: 600 }, (_, i) => (i === 252 || i === 264 ? 3 : i === 276 ? 2 : 1)) },
     capacity_test: { verdict: "fake", claimed: 2e12, real: 32e9, wraps: true, tested: 512, failed: 470, restored: true, journal: "D:\\Journals\\diskwitness-repair-1-capacity.json" },
     repair_check: [

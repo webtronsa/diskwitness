@@ -235,6 +235,9 @@ jobs:
       - shell: pwsh
         if: always()
         run: tests/vss-roundtrip.ps1
+      - shell: pwsh
+        if: always()
+        run: tests/vss-deleted-roundtrip.ps1
 
   capacity:
     name: fake flash-drive test (wrapping, lost and failing writes)

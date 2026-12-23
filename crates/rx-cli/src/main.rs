@@ -233,8 +233,13 @@ enum Cmd {
     /// Show BitLocker, LUKS (Linux) and FileVault (Mac) volumes and what unlocks them. Add --unlock to check a key
     #[command(alias = "luks")]
     Bitlocker { source: PathBuf },
-    /// List the Windows shadow copies on a drive or image. Works on any computer
-    Snapshots { source: PathBuf },
+    /// List the Windows shadow copies on a drive or image, also deleted ones. Works on any computer
+    Snapshots {
+        source: PathBuf,
+        /// Leave out deleted ones: finding those means reading the whole drive
+        #[arg(long)]
+        quick: bool,
+    },
     /// Rebuild RAID arrays from their disks or disk images. Read-only.
     #[command(subcommand)]
     Raid(RaidCmd),
@@ -625,15 +630,38 @@ static SECRET: std::sync::OnceLock<rx_crypt::Secret> = std::sync::OnceLock::new(
 fn open(path: &Path) -> Result<FileSource> {
     unlock(path)?;
     if let Some(&n) = SNAPSHOT.get() {
-        if !rx_fs::vss::list(path)?.iter().any(|s| s.shown) {
+        let all = rx_fs::vss::list(path)?;
+        if !all.iter().any(|s| s.shown) {
+            if n > all.len() {
+                find_deleted_snapshots(path)?;
+            }
             let s = rx_fs::vss::show(path, n)?;
-            eprintln!(
-                "showing shadow copy {n}, made {}",
-                rx_forensic::utc(s.created)
-            );
+            eprintln!("showing shadow copy {n}, made {}", snapshot_date(&s));
+            if s.deleted {
+                eprintln!("this copy was deleted; {}% of it is left", s.complete);
+            }
+            if let Some(n) = &s.note {
+                eprintln!("CAUTION: {n}");
+            }
         }
     }
     Ok(FileSource::open(path)?)
+}
+
+fn find_deleted_snapshots(path: &Path) -> Result<()> {
+    let mut p = progress_line();
+    rx_fs::vss::search(path, &mut |done, total| {
+        p("looking for deleted shadow copies", done, total)
+    })?;
+    eprintln!();
+    Ok(())
+}
+
+fn snapshot_date(s: &rx_fs::vss::Snapshot) -> String {
+    match s.created {
+        0 => "at an unknown time".into(),
+        t => rx_forensic::utc(t),
+    }
 }
 
 fn unlock(path: &Path) -> Result<()> {
@@ -1459,20 +1487,32 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             };
             to_vm(&o)?
         }
-        Cmd::Snapshots { source } => {
+        Cmd::Snapshots { source, quick } => {
             unlock(&source)?;
+            if !quick {
+                find_deleted_snapshots(&source)?;
+            }
             let all = rx_fs::vss::list(&source)?;
             for s in &all {
                 println!(
-                    "{:>3}  {}  volume at byte {}  {}  {}",
+                    "{:>3}  {}  volume at byte {}  {}  {}{}",
                     s.number,
-                    rx_forensic::utc(s.created),
+                    snapshot_date(s),
                     s.volume,
                     human(s.size),
-                    s.id
+                    s.id,
+                    if s.deleted {
+                        format!("  DELETED, {}% left", s.complete)
+                    } else {
+                        String::new()
+                    }
                 );
+                if let Some(n) = &s.note {
+                    println!("     {n}");
+                }
             }
-            println!("{} shadow copies", all.len());
+            let deleted = all.iter().filter(|s| s.deleted).count();
+            println!("{} shadow copies, {deleted} of them deleted", all.len());
             if !all.is_empty() {
                 println!("To get files back as they were: diskwitness --snapshot <number> undelete {} --all --out <folder on another drive>", source.display());
             }
@@ -2676,13 +2716,17 @@ fn undelete(
     std::fs::create_dir_all(out)?;
     let mut report = Report::new();
     let multi = result.volumes.len() > 1;
-    let mut ok = 0usize;
+    let (mut ok, mut failed, mut unsure) = (0usize, 0usize, 0usize);
     for e in picked.iter().filter(|e| !e.is_dir) {
         let mut rel = PathBuf::new();
         if multi {
             rel.push(format!("volume-{}", e.volume_offset));
         }
         rel.push(safe_rel(&e.path));
+        if e.trust != rx_media::overlay::Trust::Good {
+            rel = Path::new("not-certain").join(rel);
+            unsure += 1;
+        }
         let mut dest = out.join(&rel);
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
@@ -2712,11 +2756,25 @@ fn undelete(
                 });
                 ok += 1;
             }
-            Err(err) => eprintln!("  failed {}: {err:#}", e.path),
+            Err(err) => {
+                eprintln!("  failed {}: {err:#}", e.path);
+                failed += 1;
+            }
         }
     }
     report.write_json(&out.join("diskwitness-report.json"))?;
     outcome(format!("recovered {ok} file(s) to {}", out.display()));
+    if unsure > 0 {
+        outcome(format!(
+            "CAUTION: {unsure} file(s) may not hold their old contents, because the drive was used after the shadow copy was deleted. They are in {}. Check each one",
+            out.join("not-certain").display()
+        ));
+    }
+    if failed > 0 {
+        outcome(format!(
+            "{failed} file(s) could not be read to the end and are not complete"
+        ));
+    }
     file_hash_note("recovery report", &out.join("diskwitness-report.json"))?;
     Ok(())
 }
