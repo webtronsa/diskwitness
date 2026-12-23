@@ -58,7 +58,11 @@ impl Target {
         let size = match file.metadata() {
             Ok(m) if m.is_file() => m.len(),
             _ => {
-                let end = file.seek(SeekFrom::End(0))?;
+                // Windows drives do not know their end; they are asked below.
+                let end = match file.seek(SeekFrom::End(0)) {
+                    Err(_) if cfg!(windows) => 0,
+                    end => end?,
+                };
                 file.seek(SeekFrom::Start(0))?;
                 end
             }
@@ -146,22 +150,20 @@ impl Target {
     /// uses the old one.
     pub fn reread_table(&self) -> bool {
         let f = self.file.lock().unwrap();
-        if f.metadata().is_ok_and(|m| m.is_file()) {
-            return true;
-        }
+        let image = f.metadata().is_ok_and(|m| m.is_file());
         #[cfg(windows)]
         {
-            win::reread_table(&f)
+            image || win::reread_table(&f)
         }
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::AsRawFd;
             const BLKRRPART: u32 = 0x125F;
-            unsafe { libc::ioctl(f.as_raw_fd(), BLKRRPART as _) == 0 }
+            image || unsafe { libc::ioctl(f.as_raw_fd(), BLKRRPART as _) == 0 }
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         {
-            false
+            image
         }
     }
 }

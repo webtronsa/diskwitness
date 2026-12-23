@@ -61,7 +61,11 @@ try {
   Test-Drive 'start' 'MBR'
   $letter = (Get-Partition -DiskNumber $num | Where-Object Offset -eq 64MB).DriveLetter
   $open = [IO.File]::OpenRead("${letter}:\Documents\large.bin")
-  if ((& $bin repair convert $disk --to gpt --journal "$work\j" --yes 2>&1 | Out-String) -notmatch 'could not lock') { throw 'changed a drive with an open file' }
+  $ErrorActionPreference = 'Continue'
+  & $bin info $disk 2>&1 | Out-String | Write-Host
+  $out = & $bin repair convert $disk --to gpt --journal "$work\j" --yes 2>&1 | Out-String
+  $ErrorActionPreference = 'Stop'
+  if ($out -notmatch 'could not lock') { throw "a drive with an open file: $out" }
   $open.Close()
   'PASS a drive with an open file is refused'
 
