@@ -96,8 +96,8 @@ def mounted(kind, vols):
         else: raise OSError(f'cannot mount volume {i}')
         yield i, off, d
     for i in range(len(vols)): subprocess.run(['sudo', 'umount', f'mnt/{i}'], capture_output=True)
-def tree(d):
-    r = subprocess.run(['sudo', 'find', d, '-xdev', '-type', 'f', '-printf', '%P\\0'], capture_output=True, check=True)
+def tree(d, what='f'):
+    r = subprocess.run(['sudo', 'find', d, '-xdev', '-type', what, '-printf', '%P\\0'], capture_output=True, check=True)
     return [os.fsdecode(x) for x in r.stdout.split(b'\0') if x]
 def data(p): return subprocess.run(['sudo', 'cat', p], capture_output=True).stdout
 
@@ -115,8 +115,9 @@ for path in sorted(glob.glob(f'{NIST}/dfr-*.dd.bz2')):
     if len(rep) != len(files): sys.exit(f'FAIL {img}: {len(files) - len(rep)} listed file(s) not written')
     if case in ('15', '16', '17'):
         # Nothing was deleted: the listing must match what the system sees.
-        want = {}
+        want, links = {}, set()
         for i, off, d in mounted(kind, vols):
+            links |= {(off, unicodedata.normalize('NFC', '/' + p)) for p in tree(d, 'l')}
             for p in tree(d):
                 if not p.startswith('$'): want[off, unicodedata.normalize('NFC', '/' + p)] = hashlib.sha256(data(f'{d}/{p}')).hexdigest()
         have = collections.defaultdict(set)
@@ -125,7 +126,7 @@ for path in sorted(glob.glob(f'{NIST}/dfr-*.dd.bz2')):
         good = [k for k in want if want[k] in have.get(k, ())]
         for k in want:
             if k not in good: note(img, 'listed' if k in have else 'NOT LISTED', k)
-        extra = [k for k in have if k not in want and not k[1].startswith('/$')]
+        extra = [k for k in have if k not in want and k not in links and not k[1].startswith('/$')]
         for k in extra: note(img, 'extra', k)
         print('recovery', img, len(good), len(want) - len(good) + len(extra), f'| listing: {len(want)} files on the volume, {len(good)} listed with the same contents, {len(extra)} extra')
         continue
@@ -152,6 +153,7 @@ for path in sorted(glob.glob(f'{NIST}/dfr-*.dd.bz2')):
     whole = {k for k in gone if (sizes[k[1]][1] == len(blocks(there[k])) and (not sizes[k[1]][2] or 'tail' in there[k]) if k[1] in sizes
              else sorted(blocks(there[k])) == list(range(len(blocks(there[k])))))}
     exact, named, wrong, honest = set(), set(), [], []
+    tests = set(sizes) | {k[1] for k in there}
     for e, r in zip(files, rep):
         if not e['deleted']: continue
         labels, other = [], 0
@@ -162,11 +164,16 @@ for path in sorted(glob.glob(f'{NIST}/dfr-*.dd.bz2')):
         owners = {l[0] for l in labels if l}
         test_file = owners or other or any(same_name(e['name'], n, e['fs']) for n in sizes) or re.match(r'x?[A-F]\d+-', e['name'])
         if not test_file: continue  # made by the system, not by NIST
+        if e['name'].endswith('.lnk') or e['name'].startswith('symbolic-link'):
+            note(img, 'not judged, a link has no labels', e['path'], size, e['chance']); continue
         n = labels[0][0] if labels and labels[0] else None
         seq = [l[1] for l in labels if l and l[0] == n]
         right = n and len(seq) == len(labels) and seq in (list(range(len(seq))), list(range(len(seq) - 1)) + ['tail'])
         if right and n in sizes: right = size == sizes[n][0]
         k = (e['volume_offset'], n)
+        # Whole, but another test file's contents: the space was used again.
+        if right and not same_name(e['name'], n, e['fs']) and not e['name'].startswith('hard-link'):
+            right = not any(same_name(e['name'], o, e['fs']) for o in tests if o != n)
         if right and (k in gone or k not in there):
             exact.add(k)
             if same_name(e['name'], n, e['fs']): named.add(k)
@@ -204,13 +211,11 @@ for n, d in {**small, **large}.items():  # each original by itself
     r = json.load(open('out/diskwitness-report.json'))['items']
     alone[n] = next((i['length'] for i in r if i['source_offset'] == 0), 0)
     note('alone', n, 'size', len(d), 'found', alone[n], [(i['source_offset'], i['length'], i['output_path'][-4:]) for i in r[:4]])
-print('# image | files placed | in one piece | found exactly | found with the wrong length | other finds')
+print('# image | in one piece | found exactly | found with the wrong length | other finds')
 def one(img, path, src, align='512'):
     f = open(path, 'rb'); m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
     at = collections.defaultdict(list)
-    placed = set()
     for n, d in src.items():
-        if m.find(d[:512]) >= 0 or m.find(d[4096:4608]) >= 0: placed.add(n)
         p = m.find(d)
         while p >= 0: at[p].append(n); p = m.find(d, p + 1)
     shutil.rmtree('out', ignore_errors=True); tool('carve', path, 'out', '--align', align)
@@ -224,7 +229,7 @@ def one(img, path, src, align='512'):
     hits = {i['source_offset'] for i in found}
     for p in sorted(at):
         if p not in hits: note(img, 'MISSED', at[p][0], 'at', p, '' if p % 512 == 0 else '(not on a sector boundary)')
-    print('carving', img, len(exact), len(length) + len(other), f'| {len(placed)} | {len(at)} | {len(exact)} | {len(length)} | {len(other)}', flush=True)
+    print('carving', img, len(exact), len(length) + len(other), f'| {len(at)} | {len(exact)} | {len(length)} | {len(other)}', flush=True)
     note(img, 'exact', exact)
 for n in sorted(x for x in os.listdir(NIST) if x[0] == 'L'):
     unpack(n); one(n[:-7], 'i.dd', small)
@@ -275,6 +280,143 @@ for code in ('utf-8', 'utf-16-le', 'utf-16-be'):
 #=end
 
 #=known
+recovery 01-ext 0 0
+recovery 01-fat 3 0
+recovery 01-ntfs 1 0
+recovery 01-osx 2 0
+recovery 01-recycle-ext 0 0
+recovery 01-recycle-fat 3 0
+recovery 01-recycle-ntfs 1 0
+recovery 01-xfat 1 0
+recovery 02-ext 0 0
+recovery 02-fat 0 0
+recovery 02-ntfs 1 0
+recovery 02-xfat 1 0
+recovery 03-ext 0 0
+recovery 03-fat 0 0
+recovery 03-ntfs 1 0
+recovery 03-xfat 1 0
+recovery 04-ext 0 0
+recovery 04-fat 36 0
+recovery 04-ntfs 12 0
+recovery 04-osx 24 0
+recovery 04-xfat 12 0
+recovery 05-braid-ext 0 0
+recovery 05-braid-fat 0 6
+recovery 05-braid-ntfs 2 0
+recovery 05-braid-xfat 2 0
+recovery 05-ext 0 0
+recovery 05-fat 0 0
+recovery 05-nest-ext 0 0
+recovery 05-nest-fat 0 0
+recovery 05-nest-ntfs 2 0
+recovery 05-nest-xfat 2 0
+recovery 05-ntfs 2 0
+recovery 05-xfat 2 0
+recovery 06-ext 2 0
+recovery 06-fat 0 3
+recovery 06-ntfs 1 0
+recovery 06-xfat 1 0
+recovery 07-ext 2 6
+recovery 07-fat 6 1
+recovery 07-ntfs 2 1
+recovery 07-one-ext 2 1
+recovery 07-one-fat 3 0
+recovery 07-one-ntfs 1 0
+recovery 07-one-xfat 1 0
+recovery 07-two-ext 1 0
+recovery 07-two-fat 2 0
+recovery 07-two-ntfs 1 0
+recovery 07-two-xfat 1 0
+recovery 07-xfat 3 0
+recovery 08-ext 7 12
+recovery 08-fat 30 12
+recovery 08-ntfs 10 3
+recovery 08-xfat 13 0
+recovery 09-ext 0 0
+recovery 09-fat 780 0
+recovery 09-ntfs 260 0
+recovery 09-xfat 260 0
+recovery 10-ext 407 0
+recovery 10-fat 780 0
+recovery 10-ntfs 260 0
+recovery 10-xfat 260 0
+recovery 11-compress-ntfs 0 3
+recovery 11-ext 0 0
+recovery 11-fat 9 0
+recovery 11-mft-ntfs 3 0
+recovery 11-ntfs 3 0
+recovery 11-xfat 3 0
+recovery 12-ext 0 3
+recovery 12-fat 9 18
+recovery 12-ntfs 9 0
+recovery 12-xfat 9 0
+recovery 13-ext 2 0
+recovery 13-fat 57 87
+recovery 13-ntfs 92 4
+recovery 13-xfat 90 13
+recovery 14-ext 0 0
+recovery 14-fat 6 6
+recovery 14-ntfs 6 4
+recovery 14-xfat 0 1
+recovery 15-ext 12 3
+recovery 15-fat 21 0
+recovery 15-ntfs 10 2
+recovery 15-xfat 10 0
+recovery 16-ext 3066 0
+recovery 16-fat 3066 0
+recovery 16-ntfs 1022 0
+recovery 16-xfat 1025 0
+recovery 17-ext 135 0
+recovery 17-fat 135 0
+recovery 17-ntfs 45 0
+recovery 17-xfat 48 0
+carving L0_Archive 3 1
+carving L0_Audio 0 3
+carving L0_Documents 5 2
+carving L0_Graphic 5 0
+carving L0_Video 3 0
+carving L1_Archive 3 1
+carving L1_Audio 0 3
+carving L1_Documents 5 2
+carving L1_Graphic 5 0
+carving L1_Video 3 0
+carving L2_Archive 0 3
+carving L2_Audio 0 3
+carving L2_Documents 0 3
+carving L2_Graphic 0 2
+carving L2_Video 0 3
+carving L3_Archive 0 1
+carving L3_Audio 0 3
+carving L3_Documents 0 2
+carving L3_Graphic 0 0
+carving L3_Video 0 0
+carving L4_Archive 2 1
+carving L4_Audio 0 3
+carving L4_Documents 2 4
+carving L4_Graphic 2 1
+carving L4_Video 1 3
+carving L5_Archive 0 2
+carving L5_Audio 0 3
+carving L5_Documents 0 3
+carving L5_Graphic 0 1
+carving L5_Video 0 3
+carving graphic-basic 40 0
+carving graphic-braid 10 2
+carving graphic-disorder 0 6
+carving graphic-nofill 40 0
+carving graphic-notshifted 40 0
+carving graphic-partials 9 5
+carving graphic-shifted 0 0
+carving graphic-shifted-align-1 40 0
+carving graphic-simple-frag 10 12
+search files.dd 7 11
+search nested.dd 5 10
+search tea-room-image-hash 1 0
+search tea-room-english 8 0
+search tea-room-russian 0 8
+search russian-utf-8 6 0
+search russian-utf-16-be 0 4
 #=end
 
 #=hashes
