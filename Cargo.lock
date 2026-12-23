@@ -771,6 +771,7 @@ dependencies = [
  "rx-partition",
  "rx-ransom",
  "rx-repair",
+ "rx-vm",
  "serde",
  "serde_json",
  "walkdir",
@@ -2832,6 +2833,26 @@ dependencies = [
  "rx-fs",
  "rx-media",
  "rx-partition",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rx-vm"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "crc32fast",
+ "hex",
+ "libc",
+ "rx-crypt",
+ "rx-fs",
+ "rx-media",
+ "rx-partition",
+ "rx-repair",
  "serde",
  "serde_json",
  "sha2 0.10.9",

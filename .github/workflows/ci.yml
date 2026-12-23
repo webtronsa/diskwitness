@@ -293,3 +293,39 @@ jobs:
           sudo ./target/debug/diskwitness carve "$LOOP" out
           sudo losetup -d "$LOOP"
           sha256sum -c before.sha
+
+  virtual-machines:
+    # Written files checked by QEMU and by VirtualBox, attached to its machines.
+    name: virtual machines (VMDK, VDI, VHDX, VHD, VirtualBox attach)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-utils ntfs-3g dosfstools dmsetup jq
+          sudo apt-get install -y --no-install-recommends virtualbox
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+      - run: cargo build -p diskwitness
+      - run: tests/vm-roundtrip.sh
+        env:
+          VBOX: 1
+
+  virtual-machines-windows:
+    # A drive in use and a shadow copy, opened by Windows; Hyper-V attach.
+    name: virtual machines (Windows drives, Hyper-V, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p diskwitness
+      - shell: pwsh
+        run: tests/vm-windows.ps1

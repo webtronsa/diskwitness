@@ -210,6 +210,59 @@ enum Cmd {
     /// Safe repair: preview, journal, verify and undo (the only command that writes to a disk)
     #[command(subcommand)]
     Repair(RepairCmd),
+    /// Copy a drive, partition or image to a virtual disk for VMware, VirtualBox or Hyper-V. Read-only
+    ToVm {
+        source: PathBuf,
+        /// The new file, on another drive: .vmdk (VMware), .vdi (VirtualBox), .vhdx or .vhd (Hyper-V)
+        out: PathBuf,
+        /// vmdk, vdi, vhdx or vhd (default: from the file name)
+        #[arg(long)]
+        format: Option<String>,
+        /// Copy only this partition, by its number in `info`
+        #[arg(long)]
+        partition: Option<usize>,
+        /// Read the finished file back and compare it with what was read
+        #[arg(long)]
+        verify: bool,
+        /// Mark the finished file read-only, to keep it as evidence
+        #[arg(long)]
+        read_only: bool,
+        /// Start even if the file may not fit; it is removed if it does not
+        #[arg(long)]
+        try_anyway: bool,
+    },
+    /// Virtual machines: list them, and attach a virtual disk
+    #[command(subcommand)]
+    Vm(VmCmd),
+}
+
+#[derive(Subcommand)]
+enum VmCmd {
+    /// Show which programs are installed and their virtual machines
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Attach a virtual disk to a machine that is switched off, or to a new one
+    #[command(group(clap::ArgGroup::new("machine").required(true).args(["vm", "new"])))]
+    Attach {
+        disk: PathBuf,
+        /// virtualbox, vmware or hyperv
+        #[arg(long)]
+        app: String,
+        /// Name or id of an existing machine; for VMware also its .vmx file
+        #[arg(long, allow_hyphen_values = true)]
+        vm: Option<String>,
+        /// Make a new machine with this name
+        #[arg(long)]
+        new: Option<String>,
+        /// New machine: memory in MB
+        #[arg(long, default_value_t = rx_vm::machines::MEMORY_MB, requires = "new")]
+        memory: u32,
+        /// New machine: folder to keep it in (default: the program's own)
+        #[arg(long, requires = "new")]
+        folder: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -895,10 +948,139 @@ fn raid_cmd(c: RaidCmd) -> Result<()> {
     Ok(())
 }
 
+fn to_vm(o: &rx_vm::Options) -> Result<()> {
+    if o.decrypted {
+        unlock(&o.source)?;
+    }
+    if let Some(&n) = SNAPSHOT.get() {
+        rx_fs::vss::show(&o.source, n)?;
+    }
+    let mut p = progress_line();
+    let r = rx_vm::convert(o, |s, d, t| {
+        p(s, d, t);
+        true
+    });
+    eprintln!();
+    let c = r?.context("stopped")?;
+    outcome(format!(
+        "{}: a disk of {} in a file of {}",
+        c.path.display(),
+        human(c.disk_size),
+        human(c.file_size)
+    ));
+    outcome(format!("SHA-256 of the disk inside: {}", c.sha256));
+    for (at, n) in &c.unreadable {
+        outcome(format!("unreadable: {n} bytes at offset {at}"));
+    }
+    if c.unreadable_ranges > c.unreadable.len() as u64 {
+        outcome(format!(
+            "… and {} more unreadable places",
+            c.unreadable_ranges - c.unreadable.len() as u64
+        ));
+    }
+    for n in &c.notes {
+        outcome(format!("note: {}", n.text));
+    }
+    if c.verified {
+        outcome("VERIFIED: the file was read back and matches what was read".into());
+    }
+    Ok(())
+}
+
+fn vm_cmd(c: VmCmd) -> Result<()> {
+    use rx_vm::{App, Target};
+    match c {
+        VmCmd::List { json } => {
+            let mut all = Vec::new();
+            for d in rx_vm::detect() {
+                let (machines, error) = match d.tool.as_ref().map(|_| rx_vm::list(d.app)) {
+                    Some(Ok(m)) => (m, None),
+                    Some(Err(e)) => (vec![], Some(format!("{e:#}"))),
+                    None => (vec![], None),
+                };
+                if !json {
+                    match (&d.tool, &error) {
+                        (None, _) => println!("{}: not found", d.name),
+                        (_, Some(e)) => println!("{}: {e}", d.name),
+                        _ => println!("{}: {} virtual machine(s)", d.name, machines.len()),
+                    }
+                    for m in &machines {
+                        let state = format!("{:?}", m.state).to_lowercase();
+                        println!("  {:<8} {}  [{}]", state, m.name, m.id);
+                    }
+                }
+                all.push(serde_json::json!({
+                    "app": d.app, "name": d.name, "tool": d.tool, "machines": machines, "error": error,
+                }));
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+            }
+        }
+        VmCmd::Attach {
+            disk,
+            app,
+            vm,
+            new,
+            memory,
+            folder,
+        } => {
+            let app = App::parse(&app).context("--app must be virtualbox, vmware or hyperv")?;
+            let to = match (vm, new) {
+                (Some(m), _) => Target::Existing(m),
+                (_, Some(name)) => Target::New {
+                    name,
+                    memory_mb: memory,
+                    folder,
+                },
+                _ => bail!("choose --vm or --new"),
+            };
+            let a = rx_vm::attach(&disk, app, &to)?;
+            for l in &a.done {
+                outcome(l.clone());
+            }
+            for l in &a.notes {
+                outcome(format!("note: {l}"));
+            }
+            println!("To undo:");
+            for l in &a.undo {
+                println!("  {l}");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run_cmd(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Case(c) => case_cmd(c)?,
         Cmd::Raid(c) => raid_cmd(c)?,
+        Cmd::Vm(c) => vm_cmd(c)?,
+        Cmd::ToVm {
+            source,
+            out,
+            format,
+            partition,
+            verify,
+            read_only,
+            try_anyway,
+        } => {
+            let name = format
+                .or_else(|| Some(out.extension()?.to_str()?.to_string()))
+                .unwrap_or_default();
+            let format = rx_vm::Format::parse(&name).context(
+                "choose --format vmdk (VMware), vdi (VirtualBox), vhdx or vhd (Hyper-V)",
+            )?;
+            let o = rx_vm::Options {
+                partition,
+                verify,
+                read_only,
+                decrypted: SECRET.get().is_some(),
+                even_if_tight: try_anyway,
+                ..rx_vm::Options::new(source, out, format)
+            };
+            to_vm(&o)?
+        }
         Cmd::Snapshots { source } => {
             unlock(&source)?;
             let all = rx_fs::vss::list(&source)?;
