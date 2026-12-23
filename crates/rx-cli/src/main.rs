@@ -313,6 +313,60 @@ enum RepairCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Convert the partition table between MBR and GPT. Undoable
+    Convert {
+        disk: PathBuf,
+        /// gpt or mbr
+        #[arg(long, value_parser = ["gpt", "mbr"])]
+        to: String,
+        /// Folder for the undo journal, on a different drive
+        #[arg(long)]
+        journal: PathBuf,
+        /// Confirm that you want to write to this disk
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Move the end of a partition over free space. The volume inside keeps its size. Undoable
+    Resize {
+        disk: PathBuf,
+        /// Partition number from `info`
+        #[arg(long)]
+        partition: usize,
+        /// New size in bytes, `max` for all free space after it, or `min` for the size of its volume
+        #[arg(long)]
+        size: String,
+        /// Folder for the undo journal, on a different drive
+        #[arg(long)]
+        journal: PathBuf,
+        /// Confirm that you want to write to this disk
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Move a partition with everything in it to another place on the drive. Undoable
+    Move {
+        disk: PathBuf,
+        /// Partition number from `info`
+        #[arg(long)]
+        partition: usize,
+        /// New start in bytes, a multiple of 1048576
+        #[arg(long)]
+        to: u64,
+        /// Folder for the undo journal, on a different drive
+        #[arg(long)]
+        journal: PathBuf,
+        /// Confirm that you want to write to this disk
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Finish a convert, resize or move that was interrupted, e.g. by a power cut
+    Resume {
+        journal: PathBuf,
+        /// Disk or image to go on with, if its path changed
+        #[arg(long)]
+        target: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1955,6 +2009,61 @@ fn print_plan(p: &rx_repair::Plan) {
     }
 }
 
+/// Show a change to a disk's partitions and, with `yes`, carry it out.
+fn change_partitions(
+    disk: &Path,
+    op: rx_repair::partition::Op,
+    journal: &Path,
+    yes: bool,
+) -> Result<()> {
+    let target = disk.to_string_lossy();
+    let change = rx_repair::partition::preview(&target, &op)?;
+    println!("{}", change.title);
+    for s in &change.steps {
+        println!("  - {s}");
+    }
+    for w in &change.warnings {
+        println!("  ! {w}");
+    }
+    if !yes {
+        bail!("nothing written. Add --yes to make this change.");
+    }
+    guard_output(disk, journal)?;
+    let o = rx_repair::partition::apply(&target, &op, &change, journal, &mut progress_line())?;
+    print_outcome("done", &o);
+    Ok(())
+}
+
+fn print_outcome(what: &str, o: &rx_repair::change::Outcome) {
+    println!("{what}  (undo journal: {})", o.journal.display());
+    if o.restart {
+        println!("The system still uses the old partition table. Reconnect the drive or restart the computer before using it.");
+    }
+}
+
+fn print_journal(path: &Path) -> Result<()> {
+    let j = rx_repair::change::Log::open(path)?;
+    println!(
+        "journal: {} on {} (state: {})",
+        j.head.change.title,
+        j.head.target,
+        j.state()
+    );
+    Ok(())
+}
+
+/// Reports every fifth percent.
+fn progress_line() -> impl FnMut(u64, u64) {
+    let mut last = 0;
+    move |done, total| {
+        let p = (done as f64 / total.max(1) as f64 * 20.0) as u64 * 5;
+        if p != last {
+            last = p;
+            eprintln!("  {p}%");
+        }
+    }
+}
+
 fn repair(rc: RepairCmd) -> Result<()> {
     match rc {
         RepairCmd::Check { source } => {
@@ -2033,6 +2142,19 @@ fn repair(rc: RepairCmd) -> Result<()> {
             journal,
             target,
             yes,
+        } if rx_repair::change::is_journal(&journal) => {
+            print_journal(&journal)?;
+            if !yes {
+                bail!("nothing written. Add --yes to take this change back.");
+            }
+            let t = target.map(|t| t.to_string_lossy().to_string());
+            let o = rx_repair::change::undo(&journal, t.as_deref(), &mut progress_line())?;
+            print_outcome("undone", &o);
+        }
+        RepairCmd::Undo {
+            journal,
+            target,
+            yes,
         } => {
             let j = rx_repair::load_journal(&journal)?;
             println!("journal: {} on {} (state: {})", j.title, j.target, j.state);
@@ -2045,6 +2167,64 @@ fn repair(rc: RepairCmd) -> Result<()> {
                 "undone: {} range(s) restored, {} already original",
                 r.restored, r.already_original
             );
+        }
+        RepairCmd::Convert {
+            disk,
+            to,
+            journal,
+            yes,
+        } => {
+            use rx_repair::partition::Op;
+            let op = if to == "gpt" { Op::ToGpt } else { Op::ToMbr };
+            change_partitions(&disk, op, &journal, yes)?;
+        }
+        RepairCmd::Resize {
+            disk,
+            partition,
+            size,
+            journal,
+            yes,
+        } => {
+            use rx_repair::partition::{Op, Size};
+            let size = match size.as_str() {
+                "max" => Size::Max,
+                "min" => Size::Min,
+                n => Size::Bytes(
+                    n.parse()
+                        .with_context(|| format!("'{n}' is not a size in bytes, max or min"))?,
+                ),
+            };
+            let op = Op::Resize {
+                index: partition,
+                size,
+            };
+            change_partitions(&disk, op, &journal, yes)?;
+        }
+        RepairCmd::Move {
+            disk,
+            partition,
+            to,
+            journal,
+            yes,
+        } => {
+            let op = rx_repair::partition::Op::Move {
+                index: partition,
+                to,
+            };
+            change_partitions(&disk, op, &journal, yes)?;
+        }
+        RepairCmd::Resume {
+            journal,
+            target,
+            yes,
+        } => {
+            print_journal(&journal)?;
+            if !yes {
+                bail!("nothing written. Add --yes to finish this change.");
+            }
+            let t = target.map(|t| t.to_string_lossy().to_string());
+            let o = rx_repair::change::resume(&journal, t.as_deref(), &mut progress_line())?;
+            print_outcome("finished", &o);
         }
     }
     Ok(())

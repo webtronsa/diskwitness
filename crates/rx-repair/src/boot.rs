@@ -27,8 +27,12 @@ pub(crate) fn structures_ok(src: &dyn BlockSource, off: u64, b: &[u8], info: &Bo
     let bps = info.bytes_per_sector as u64;
     match info.kind {
         FsKind::Ntfs => {
-            let mft = off + info.key_cluster * info.sectors_per_cluster as u64 * bps;
-            read(src, mft, 4).is_some_and(|r| r == b"FILE")
+            let mft = info
+                .key_cluster
+                .checked_mul(info.sectors_per_cluster as u64 * bps)
+                .and_then(|m| m.checked_add(off));
+            mft.and_then(|m| read(src, m, 4))
+                .is_some_and(|r| r == b"FILE")
         }
         FsKind::Fat12 | FsKind::Fat16 | FsKind::Fat32 => {
             let fat = off + le16(b, 14) as u64 * bps;
@@ -43,7 +47,7 @@ pub(crate) fn structures_ok(src: &dyn BlockSource, off: u64, b: &[u8], info: &Bo
 
 /// exFAT boot checksum over sectors 0–10, skipping VolumeFlags and
 /// PercentInUse, which change while mounted.
-fn exfat_checksum(region: &[u8], bps: usize) -> u32 {
+pub(crate) fn exfat_checksum(region: &[u8], bps: usize) -> u32 {
     region[..bps * 11]
         .iter()
         .enumerate()

@@ -63,7 +63,7 @@ pub struct Volume {
 
 impl Volume {
     fn end(&self) -> u64 {
-        self.offset + self.len
+        self.offset.saturating_add(self.len)
     }
     fn overlaps(&self, start: u64, end: u64) -> bool {
         self.offset < end && start < self.end()
@@ -111,7 +111,7 @@ fn btrfs_header(b: &[u8]) -> bool {
 }
 
 /// Is there a real volume starting at `off`? Checks its structures.
-fn probe(src: &dyn BlockSource, off: u64) -> Option<Volume> {
+pub(crate) fn probe(src: &dyn BlockSource, off: u64) -> Option<Volume> {
     let b = read(src, off, 4096)?;
     let v = btrfs(src, off);
     if v.is_none() && !looks_like_volume(&b) {
@@ -191,7 +191,7 @@ fn ext(src: &dyn BlockSource, off: u64, b: &[u8]) -> Option<Volume> {
         0
     };
     let table = le32(&gd, 8) as u64 | hi << 32;
-    if table == 0 || table >= blocks {
+    if table == 0 || table >= blocks || blocks.checked_mul(bs).is_none_or(|n| n > src.size()) {
         return None;
     }
     let isize = if le32(s, 76) == 0 { 128 } else { le16(s, 88) } as u64;
@@ -464,7 +464,7 @@ pub fn find(src: &dyn BlockSource, mut progress: impl FnMut(u64)) -> Vec<Volume>
 
 // ------------------------------------------------------------ plan
 
-fn guid(text: &str) -> [u8; 16] {
+pub(crate) fn guid(text: &str) -> [u8; 16] {
     let h = hex::decode(text.replace('-', "")).expect("constant GUID");
     let mut g: [u8; 16] = h.try_into().expect("constant GUID");
     g[0..4].reverse();
@@ -475,7 +475,7 @@ fn guid(text: &str) -> [u8; 16] {
 
 /// Partition and disk ids must be unique, but the preview and the repair must
 /// agree, so they are derived from the content instead of being random.
-fn derived_guid(seed: &[&[u8]]) -> [u8; 16] {
+pub(crate) fn derived_guid(seed: &[&[u8]]) -> [u8; 16] {
     let mut h = Sha256::new();
     for s in seed {
         h.update(s);
@@ -648,7 +648,7 @@ fn add_to_mbr(src: &dyn BlockSource, vols: &[Volume], mbr: &[u8], signed: bool) 
 }
 
 /// Header of `h` describing a changed partition list.
-fn header_for(h: &Header, array: &[u8]) -> Vec<u8> {
+pub(crate) fn header_for(h: &Header, array: &[u8]) -> Vec<u8> {
     let mut t = h.clone();
     let crc = crc32fast::hash(&array[..h.array_bytes()]);
     t.raw[88..92].copy_from_slice(&crc.to_le_bytes());
@@ -730,6 +730,17 @@ fn new_gpt(src: &dyn BlockSource, vols: &[Volume], mbr: &[u8], last: u64) -> Res
         }
         slot.copy_from_slice(&gpt_entry(src, v));
     }
+    write_new_gpt(src, array, mbr, last)
+}
+
+/// Both copies of a new GPT holding `array` (128 places), and then sector 0,
+/// which brings it into use.
+pub(crate) fn write_new_gpt(
+    src: &dyn BlockSource,
+    array: Vec<u8>,
+    mbr: &[u8],
+    last: u64,
+) -> Result<Vec<Write>> {
     let mut raw = vec![0u8; 512];
     raw[0..8].copy_from_slice(b"EFI PART");
     raw[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
@@ -754,7 +765,7 @@ fn new_gpt(src: &dyn BlockSource, vols: &[Volume], mbr: &[u8], last: u64) -> Res
         (0, "protective MBR (LBA 0)", gpt::protective_mbr(mbr, last)),
     ] {
         let Some(old) = read(src, lba * SECTOR, new.len()) else {
-            bail!("the space for the {what} cannot be read; image the drive and restore the partitions on the copy");
+            bail!("the space for the {what} cannot be read; image the drive and work on the copy");
         };
         out.push(Write::new(lba * SECTOR, what, old, new));
     }

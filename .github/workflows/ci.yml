@@ -293,3 +293,22 @@ jobs:
           sudo ./target/debug/diskwitness carve "$LOOP" out
           sudo losetup -d "$LOOP"
           sha256sum -c before.sha
+
+  partitions:
+    # Phase 3: real volumes moved, resized and converted, and the program
+    # killed at many points. On Windows, a real (virtual) drive.
+    name: partition changes (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y jq gdisk ntfs-3g dosfstools exfatprogs cryptsetup-bin strace
+      - run: cargo build -p diskwitness
+      - shell: bash
+        run: tests/partition-changes.sh
