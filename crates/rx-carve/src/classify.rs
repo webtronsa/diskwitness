@@ -84,7 +84,8 @@ pub fn classify(b: &[u8]) -> (Kind, String) {
     // A block of n random bytes has a little less than 8 bits in each.
     // Compressed data with long tables or few symbols has a little less still.
     let dense = bits > (7.9 - 220.0 / b.len() as f64).min(7.5);
-    if bits > 7.0 {
+    // Packed text made of few symbols can be this uneven.
+    if bits > 6.0 {
         if let Some(at) = deflate_block(b) {
             return (
                 Kind::Deflate,
@@ -146,7 +147,11 @@ impl Follower {
             even.push(((last as u16 | (*x as u16) << 8) >> step) as u8);
             last = *x;
         }
-        let good = u.feed(&even, u64::MAX).is_ok();
+        // If it ends early in the block, the block is mostly something else.
+        let good = match u.feed(&even, u64::MAX) {
+            Ok(used) => !u.done || used * 2 >= b.len(),
+            Err(_) => false,
+        };
         if good && !u.done {
             self.going = Some((u, step, last));
         }

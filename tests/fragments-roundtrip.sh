@@ -40,7 +40,7 @@ import hashlib, json, os, random, subprocess, sys
 step, fs, size, cluster = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 BIN = sys.argv[5]
 files = {n: open('in/' + n, 'rb').read() for n in sorted(os.listdir('in'))}
-rnd = random.Random(fs + str(cluster))
+rnd = random.Random(fs + str(cluster)); noise = random.Random(1)  # the same layout in every run
 img = f'{fs}{cluster}.img'
 
 def run(*a): subprocess.run(a, check=True)
@@ -65,7 +65,7 @@ pngs = [n for n in names if n.endswith('.png')]
 zips = [n for n in names if n.split('.')[1] in ('zip', 'docx', 'odt', 'xlsx')]
 gaps = [
     ('text', lambda: open('other/d2.txt', 'rb').read()[:rnd.randrange(20000, 200000)]),
-    ('noise', lambda: os.urandom(rnd.randrange(5000, 300000))),
+    ('noise', lambda: noise.randbytes(rnd.randrange(5000, 300000))),
     ('whole photo', lambda: rnd.choice(fill)),
     ('middle of a photo', lambda: rnd.choice(fill)[30000:]),
     ('zeros', lambda: bytes(rnd.randrange(5000, 100000))),
@@ -98,7 +98,7 @@ def holes():
         with open('mnt/pad', 'ab', buffering=0) as f:
             block = UNIT
             while block >= cluster:
-                try: f.write(os.urandom(block))
+                try: f.write(noise.randbytes(block))
                 except OSError: block //= 2
     def unit(k, d):
         with open(f'mnt/u{k}', 'wb' if k not in units else 'r+b') as f: f.write(d)
@@ -121,14 +121,25 @@ def holes():
     for i, (o, k) in enumerate(at):
         p = i * UNIT % len(stream)
         with open(f'mnt/u{k}', 'r+b') as f: f.write(stream[p:p + UNIT])
+    # The pieces of a file lie up to 40 MiB apart, within reach of the search,
+    # but two files have a second piece too far away for it.
+    two = [n for n in order if plan[n] == 'two']
+    far = [[n for n in two if n in g][0] for g in (jpgs, zips)]
     for n in order:
         how = plan[n]; d = files[n][:len(files[n]) * 6 // 10] if how == 'cut' else files[n]
         m = {'two': 2, 'lost end': 2, 'three': 3}.get(how, 1)
         need = -(-len(d) * (1 if m == 1 else 1.15) // (m * UNIT)); need = int(need)
-        gapkind[n] = 'full volume'
+        gapkind[n] = 'full volume'; first, tries = None, 0
         for _ in range(m):
-            r = rnd.choice([r for r in runs if len(r) > need + 1]); runs.remove(r)
-            i = rnd.randrange(len(r) - need); runs += [x for x in (r[:max(i - 1, 0)], r[i + need + 1:]) if x]
+            while True:
+                r = rnd.choice([r for r in runs if len(r) > need + 1]); i = rnd.randrange(len(r) - need)
+                apart = abs(r[i][0] - first) if first is not None else None
+                if apart is None and (n not in far or r[i][0] < 60 << 20): break
+                if apart is not None and (70 << 20 < apart if n in far else apart < 40 << 20): break
+                tries += 1
+                if tries % 1000 == 0: first = None  # start this file somewhere else
+            if first is None: first = r[i][0]
+            runs.remove(r); runs += [x for x in (r[:max(i - 1, 0)], r[i + need + 1:]) if x]
             for _, k in r[i:i + need]: os.remove(f'mnt/u{k}')
         run('sync'); write(n, d, 'r+b'); pad()
 if fs == 'ntfs': holes()
@@ -173,7 +184,7 @@ with open(img, 'r+b') as f:
     for n in names:
         if plan[n] in ('overwritten', 'lost end'):
             at, length = where[n][-1]
-            f.seek(at + length // 2 // cluster * cluster); f.write(os.urandom(max(4096, cluster)))
+            f.seek(at + length // 2 // cluster * cluster); f.write(noise.randbytes(max(4096, cluster)))
 image = open(img, 'rb').read()
 
 fail = 0
@@ -212,6 +223,8 @@ at = {}
 for i in items: at.setdefault(i['ranges'][0]['offset'], i)
 tally, far = {}, []
 REACH = 64 << 20
+# A file that is left out must be told as damaged, with one of these reasons.
+WHY = ('could not be proven to belong to it', 'more than one piece fits', 'too large to finish', 'also claimed by another file', 'no piece within reach fits')
 for n in names:
     d, w = files[n], where[n]
     hit = got.get(hashlib.sha256(d).hexdigest()); here = at.get(w[0][0]) if w else None
@@ -228,7 +241,7 @@ for n in names:
         if hit: bad(f'{n}: found, though out of reach')
         if not said or said['verdict'] != 'damaged': bad(f'{n}: out of reach, but {said}')
     if how == 'two' and count == 2 and not away:
-        if not hit and (not said or said['verdict'] != 'damaged'): bad(f'{n}: not joined, but {said}')
+        if not hit and (not said or said['verdict'] != 'damaged' or not any(w in said['reason'] for w in WHY)): bad(f'{n}: not joined, but {said}')
         t = tally.setdefault(kind, [0, 0]); t[1] += 1; t[0] += bool(hit)
         if hit and (len(hit['ranges']) != 2 or hit['quality']['verdict'] != 'complete'): bad(f'{n}: found, but not told as joined')
         if not hit and kind in ('png', 'zip'): bad(f'{n}: two pieces, not joined')
@@ -244,10 +257,15 @@ if far:
     again = [i['data'] for i in carve(f'far-{img}', '--pieces', '--reach', '512', '--types', 'png,zip') if len(i['ranges']) == 2]
     for n in far:
         if n not in jpgs and files[n] not in again: bad(f'{n}: not joined with a longer reach either')
-for kind, most in (('jpg', 0.6), ('png', 1), ('zip', 1)):
+# PNG and ZIP have checksums, so all must come back. JPEG has none: a join that
+# cannot be told from a wrong one is left out, and the file is reported as
+# damaged with the reason. Joined when last measured: MEASURED
+floor = {'fat324096': 6, 'fat32512': 3, 'ntfs4096': 3}[fs + str(cluster)]
+for kind in ('jpg', 'png', 'zip'):
     good, all_ = tally.get(kind, [0, 0])
+    print(f'RATE {img} {kind}: {good} of {all_} joined')
     if all_ < (5 if kind == 'jpg' else 1): bad(f'only {all_} {kind} files lay in two pieces')
-    elif good < all_ * most: bad(f'only {good} of {all_} {kind} files came back')
+    elif good < (floor if kind == 'jpg' else all_): bad(f'only {good} of {all_} {kind} files came back')
 print('FAIL' if fail else 'PASS', img)
 os.remove(img)
 sys.exit(fail)

@@ -179,6 +179,9 @@ impl Area<'_> {
                 return None;
             }
         }
+        if self.note.get().is_empty() {
+            self.note.set("; no piece within reach fits as its rest");
+        }
         None
     }
 
