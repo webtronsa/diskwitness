@@ -25,7 +25,11 @@ declare -A TYPE=([ntfs]=ntfs-3g [fat32]=vfat [exfat]=exfat [ext4]=ext4)
 table() { sfdisk -J "$1" | jq -c '[.partitiontable.partitions[] | [.start, .size]] | sort'; }
 place() { sfdisk -J "$1" | jq -r ".partitiontable.partitions[$(($2 - 1))] | \"\(.start) \(.size)\""; }
 loop() { LOOP=$(sudo losetup --find --show ${4:-} --offset "$2" --sizelimit "$3" "$1"); }
-unloop() { sudo losetup -d "$LOOP"; LOOP=; }
+unloop() { # ntfs-3g may hold it a moment longer than umount says
+  sudo losetup -d "$LOOP"
+  for _ in $(seq 100); do [ -n "$(sudo losetup -l -n -O NAME "$LOOP" 2>/dev/null)" ] || break; sleep 0.2; done
+  LOOP=
+}
 
 format() { # image, start sector, sectors, filesystem, sums file
   loop "$1" $(($2 * 512)) $(($3 * 512))
