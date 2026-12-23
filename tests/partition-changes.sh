@@ -130,6 +130,8 @@ for label in gpt dos; do
     done
     echo "PASS: $label $fs: moved to five places and back, files and checker fine"
     rm -rf j
+    # Moving leaves copies in free space; from here every byte is compared.
+    cp --sparse=always orig.img disk.img
     repair resize disk.img --partition 2 --size max --journal j --yes
     [ "$(place disk.img 2)" = "131072 360448" ] || die "grown to $(place disk.img 2)"
     table_ok disk.img $label; volume_ok disk.img 131072 360448 $fs disk.img.sums
