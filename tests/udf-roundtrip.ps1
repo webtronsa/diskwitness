@@ -6,7 +6,7 @@ $script:fail = 0
 function Test-That($name, $ok) { if ($ok) { "PASS $name" } else { "FAIL $name"; $script:fail = 1 } }
 $rng = [Random]::new(6)
 function New-Data($path, $size) { $b = [byte[]]::new($size); $rng.NextBytes($b); [IO.File]::WriteAllBytes($path, $b) }
-function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; diskpart /s "$work\d.txt" | Out-Null; if ($LASTEXITCODE) { throw "diskpart: $lines" }; Start-Sleep 3 }
+function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; diskpart /s "$work\d.txt" | Out-Null; if ($LASTEXITCODE -and "$lines" -match '^select vdisk .+ detach vdisk$') { for ($try = 0; $LASTEXITCODE -and $try -lt 9; $try++) { Start-Sleep 10; diskpart /s "$work\d.txt" | Out-Null } }; if ($LASTEXITCODE) { throw "diskpart: $lines" }; Start-Sleep 3 }
 
 foreach ($rev in '1.02', '2.01', '2.50') {
   $n = "udf $rev"; "== $n"; $v = "$work\$rev.vhd"

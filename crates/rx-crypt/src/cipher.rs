@@ -1,4 +1,4 @@
-//! The block-cipher modes BitLocker and LUKS use, on top of the `aes` crate:
+//! The block-cipher modes BitLocker, LUKS and FileVault use, on top of the `aes` crate:
 //! XTS, CBC with an encrypted-offset IV, the Elephant diffuser, and CCM for
 //! the wrapped keys.
 
@@ -98,6 +98,28 @@ pub fn xts(data: &Aes, tweak: &Aes, number: u64, s: &mut [u8]) {
         let n = u128::from_le_bytes(t);
         t = ((n << 1) ^ if n >> 127 != 0 { 0x87 } else { 0 }).to_le_bytes();
     }
+}
+
+/// Unwrap a key (RFC 3394). `None` if the check value is wrong, which here
+/// means the wrong password or key.
+pub fn unwrap(key: &[u8], wrapped: &[u8]) -> Option<Vec<u8>> {
+    let k = Aes::new(key)?;
+    let n = (wrapped.len() / 8).checked_sub(1)?;
+    if n < 2 || !wrapped.len().is_multiple_of(8) {
+        return None;
+    }
+    let mut a: [u8; 8] = wrapped[..8].try_into().ok()?;
+    let mut out = wrapped[8..].to_vec();
+    for t in (1..=6 * n).rev() {
+        let r = &mut out[(t - 1) % n * 8..][..8];
+        let mut b = [0u8; 16];
+        b[..8].copy_from_slice(&(u64::from_be_bytes(a) ^ t as u64).to_be_bytes());
+        b[8..].copy_from_slice(r);
+        k.decrypt(&mut b);
+        a.copy_from_slice(&b[..8]);
+        r.copy_from_slice(&b[8..]);
+    }
+    (a == [0xA6; 8]).then_some(out)
 }
 
 /// CBC with this starting value.
@@ -245,6 +267,22 @@ mod tests {
         assert_ne!(b, plain);
         diffuse(&mut b);
         assert_eq!(b, plain);
+    }
+
+    /// RFC 3394, sections 4.1 and 4.6.
+    #[test]
+    fn unwrap_matches_the_standard() {
+        let kek: Vec<u8> = (0..32).collect();
+        let short = hex("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5");
+        let data = hex("00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f");
+        assert_eq!(unwrap(&kek[..16], &short).unwrap(), data[..16]);
+        let mut long =
+            hex("28c9f404c4b810f4cbccb35cfb87f8263f5786e2d80ed326cbc7f0e71a99f43bfb988b9b7a02dd21");
+        assert_eq!(unwrap(&kek, &long).unwrap(), data);
+        long[20] ^= 1;
+        assert!(unwrap(&kek, &long).is_none());
+        assert!(unwrap(&kek, &long[..7]).is_none());
+        assert!(unwrap(&kek, &[]).is_none());
     }
 
     #[test]

@@ -82,6 +82,10 @@ impl Fat<'_> {
     fn read_clusters(&self, list: &[u64]) -> Vec<u8> {
         let mut out = Vec::new();
         for &c in list {
+            // A folder is at most 2 MiB; a damaged chain may go on much longer.
+            if out.len() >= 32 << 20 {
+                break;
+            }
             match self.src.read_vec(self.offset(c), self.cluster as usize) {
                 Ok(b) => out.extend(b),
                 Err(_) => break,
@@ -187,6 +191,9 @@ pub fn scan(
     let label = String::from_utf8_lossy(&b[label_off..label_off + 11])
         .trim()
         .to_string();
+    // The boot sector may claim far more clusters than there is room for. One
+    // more is kept, so that a file running past the end still shows it.
+    let clusters = clusters.min((src.size() / (bps * spc) + 1).min(1 << 28) as u32);
     let fat = Fat {
         src,
         kind,
@@ -317,9 +324,7 @@ pub fn scan(
                 x.note = Some("start cluster was cleared; use a carving scan for this file".into());
             } else {
                 let list: Vec<u64> = if gone {
-                    (first as u64..first as u64 + need)
-                        .filter(|&c| c < clusters as u64 + 2)
-                        .collect()
+                    (first as u64..(first as u64 + need).min(clusters as u64 + 2)).collect()
                 } else {
                     fat.chain(first)
                 };
@@ -335,6 +340,7 @@ pub fn scan(
                 x.chance = Chance::from_percent(x.intact_percent);
                 if gone && (list.len() as u64) < need {
                     x.note = Some("file runs past the end of the volume".into());
+                    x.at_most_partial();
                 } else if gone && x.intact_percent < 100 {
                     x.note = Some(
                         "some clusters are in use by other files; the file may be fragmented or partly overwritten"

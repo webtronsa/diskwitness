@@ -108,7 +108,7 @@ fn settings(src: &dyn BlockSource, at: u64) -> Option<(String, String)> {
     let mut places = head.get(40..)?.as_chunks::<16>().0.iter();
     places.find(|p| le64(&p[..], 0) == 0)?;
     let area = places.next().map(|p| le64(p, 0)).filter(|&o| o > 0)?;
-    let h = src.read_vec(at + area, 512).ok()?;
+    let h = src.read_vec(at.saturating_add(area), 512).ok()?;
     if h.get(4..20)? != b" LVM2 x[5A%r0N*>" {
         return None;
     }
@@ -118,10 +118,13 @@ fn settings(src: &dyn BlockSource, at: u64) -> Option<(String, String)> {
     }
     // The space is used in turn, so the text may go on at its start.
     let first = len.min(size - from);
-    let mut t = src.read_full(at + area + from, first as usize).ok()?;
+    let start = at.checked_add(area)?;
+    let mut t = src
+        .read_full(start.checked_add(from)?, first as usize)
+        .ok()?;
     if first < len {
         t.extend(
-            src.read_full(at + area + 512, (len - first) as usize)
+            src.read_full(start.checked_add(512)?, (len - first) as usize)
                 .ok()?,
         );
     }
@@ -164,13 +167,13 @@ pub(crate) fn add(src: &dyn BlockSource, at: u64, t: &mut Table) {
                     return None;
                 }
                 let at: u64 = l[1].parse().ok()?;
-                if at != *first.get_or_insert(at) + done {
+                if Some(at) != first.get_or_insert(at).checked_add(done) {
                     return None;
                 }
-                done += s.number("extent_count")?;
+                done = s.number("extent_count")?.checked_add(done)?;
             }
             Some((
-                at / SECTOR + start.checked_add(first?.checked_mul(extent)?)?,
+                (at / SECTOR).checked_add(start.checked_add(first?.checked_mul(extent)?)?)?,
                 done.checked_mul(extent)?,
             ))
         };

@@ -317,3 +317,19 @@ td .primary-cell { color: var(--text); font-weight: 550; }
 @keyframes fade { from { opacity: 0; transform: translateY(4px); } }
 .hidden { display: none !important; }
 .field .segmented { align-self: flex-start; height: 38px; align-items: center; }
+
+/* start wizard */
+.wizard-steps { display: flex; flex-wrap: wrap; gap: 10px 28px; color: var(--muted); font-size: 13.5px; }
+.wizard-steps > div { display: flex; align-items: center; gap: 8px; }
+.wizard-steps .on { color: var(--text); font-weight: 620; }
+.wizard-steps .done { color: var(--ok); }
+.wizard-steps .ico { width: 13px; height: 13px; }
+.wizard-notes { display: grid; gap: 8px; font-size: 13.5px; }
+.wizard-notes > div { display: flex; gap: 10px; align-items: flex-start; }
+.wizard-notes .ico { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--muted); }
+.wizard-notes .good .ico { color: var(--ok); }
+.wizard-notes .warn .ico { color: var(--warn); }
+.wizard-notes .bad .ico { color: var(--bad); }
+.scenario.suggested { border-color: var(--accent); }
+.scenario .why { color: var(--text); display: flex; gap: 6px; }
+.scenario .why .ico { width: 14px; height: 14px; flex: none; margin-top: 3px; color: var(--ok); }

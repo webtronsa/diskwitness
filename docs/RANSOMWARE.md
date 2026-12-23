@@ -36,7 +36,7 @@ Add a family by pull request, with a public reference in `refs`.
 
 ## Planned (Phase 2–4)
 
-- VSS store parsing directly from disk images, including remnants after `vssadmin delete shadows`.
+- Shadow copies that were deleted, as with `vssadmin delete shadows`. (Shadow copies that still exist can already be read, from drives and images.)
 - NTFS `$LogFile`/`$UsnJrnl` replay to locate deleted originals by name.
 - Format-aware repair of partly encrypted Office, SQLite, VMDK/VHDX and PST files.
 - Decryptor plugin trait for families with published, documented flaws.

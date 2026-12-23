@@ -17,7 +17,7 @@ struct Cli {
     /// Case folder (from `case new`): record this command and its result in the case log
     #[arg(long, global = true, value_name = "FOLDER")]
     case: Option<PathBuf>,
-    /// Open BitLocker and LUKS volumes with this key file, or a text file holding the password,
+    /// Open BitLocker, LUKS and FileVault volumes with this key file, or a text file holding the password,
     /// passphrase or recovery key; `-` asks for it, so it never appears in the command or the case log
     #[arg(long, global = true, value_name = "FILE")]
     unlock: Option<PathBuf>,
@@ -92,6 +92,24 @@ enum Cmd {
         /// Only list hits; don't write files
         #[arg(long)]
         dry_run: bool,
+        /// Then look for JPEG, PNG and ZIP-based files (DOCX, XLSX, ODT...) that lie in two
+        /// pieces, and join them where their own checks prove it right. Slower
+        #[arg(long, conflicts_with = "dry_run")]
+        pieces: bool,
+        /// With --pieces: how many MiB before and after a file's start to look for its rest
+        #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u64).range(1..=1024))]
+        reach: u64,
+    },
+    /// Show what kind of data lies where on a disk or in a file: text, JPEG data,
+    /// compressed, video, encrypted, empty. Read-only
+    Kinds {
+        source: PathBuf,
+        /// Size of the blocks to judge
+        #[arg(long, default_value_t = 4096, value_parser = clap::value_parser!(u64).range(512..=1048576))]
+        block: u64,
+        /// Also give the reason for the first block of each stretch
+        #[arg(long)]
+        why: bool,
     },
     /// Recover deleted files with names and folders: NTFS, ReFS, FAT, exFAT, ext2/3/4, XFS, Btrfs, HFS+, APFS
     Undelete {
@@ -143,6 +161,24 @@ enum Cmd {
         #[arg(long)]
         to: Option<String>,
     },
+    /// Find files stored more than once, by their contents. `--remove` moves the extra copies to the
+    /// Recycle Bin or Trash. Not for a drive you still want to recover files from
+    Duplicates {
+        #[arg(required = true)]
+        folders: Vec<PathBuf>,
+        /// Leave out files smaller than this many bytes
+        #[arg(long, default_value_t = 1)]
+        min_size: u64,
+        /// Remove the extra copies and keep this one of each
+        #[arg(long, value_enum, value_name = "KEEP")]
+        remove: Option<Keep>,
+    },
+    /// What starts by itself: programs, tasks and services (Windows); login items, agents and daemons (Mac)
+    #[command(subcommand)]
+    Startup(StartupCmd),
+    /// Find out why Windows does not start, and repair it with Windows' own commands
+    #[command(subcommand)]
+    Boot(BootCmd),
     /// AI helper: runs on this computer, only advises, and is an optional 3.4 GB download
     Ai {
         #[command(subcommand)]
@@ -194,11 +230,16 @@ enum Cmd {
     /// Case records with a tamper-evident log
     #[command(subcommand)]
     Case(CaseCmd),
-    /// Show BitLocker and LUKS (Linux) volumes and what unlocks them. Add --unlock to check a key
+    /// Show BitLocker, LUKS (Linux) and FileVault (Mac) volumes and what unlocks them. Add --unlock to check a key
     #[command(alias = "luks")]
     Bitlocker { source: PathBuf },
-    /// List the Windows shadow copies on a drive or image. Works on any computer
-    Snapshots { source: PathBuf },
+    /// List the Windows shadow copies on a drive or image, also deleted ones. Works on any computer
+    Snapshots {
+        source: PathBuf,
+        /// Leave out deleted ones: finding those means reading the whole drive
+        #[arg(long)]
+        quick: bool,
+    },
     /// Rebuild RAID arrays from their disks or disk images. Read-only.
     #[command(subcommand)]
     Raid(RaidCmd),
@@ -207,9 +248,102 @@ enum Cmd {
     /// Ransomware triage and recovery
     #[command(subcommand)]
     Ransom(RansomCmd),
-    /// Safe repair: preview, journal, verify and undo (the only command that writes to a disk)
+    /// Safe repair of a partition table or boot sector: preview, journal, verify and undo. Writes to the disk after confirmation
     #[command(subcommand)]
     Repair(RepairCmd),
+    /// Copy a drive, partition or image to a virtual disk for VMware, VirtualBox or Hyper-V. Read-only
+    ToVm {
+        source: PathBuf,
+        /// The new file, on another drive: .vmdk (VMware), .vdi (VirtualBox), .vhdx or .vhd (Hyper-V)
+        out: PathBuf,
+        /// vmdk, vdi, vhdx or vhd (default: from the file name)
+        #[arg(long)]
+        format: Option<String>,
+        /// Copy only this partition, by its number in `info`
+        #[arg(long)]
+        partition: Option<usize>,
+        /// Read the finished file back and compare it with what was read
+        #[arg(long)]
+        verify: bool,
+        /// Mark the finished file read-only, to keep it as evidence
+        #[arg(long)]
+        read_only: bool,
+        /// Start even if the file may not fit; it is removed if it does not
+        #[arg(long)]
+        try_anyway: bool,
+    },
+    /// Virtual machines: list them, and attach a virtual disk
+    #[command(subcommand)]
+    Vm(VmCmd),
+    /// Read backup tapes and images of them: tar, LTFS, NTBackup and Backup Exec. Read-only
+    #[command(subcommand)]
+    Tape(TapeCmd),
+}
+
+#[derive(Subcommand)]
+enum VmCmd {
+    /// Show which programs are installed and their virtual machines
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Attach a virtual disk to a machine that is switched off, or to a new one
+    #[command(group(clap::ArgGroup::new("machine").required(true).args(["vm", "new"])))]
+    Attach {
+        disk: PathBuf,
+        /// virtualbox, vmware or hyperv
+        #[arg(long)]
+        app: String,
+        /// Name or id of an existing machine; for VMware also its .vmx file
+        #[arg(long, allow_hyphen_values = true)]
+        vm: Option<String>,
+        /// Make a new machine with this name
+        #[arg(long)]
+        new: Option<String>,
+        /// New machine: memory in MB
+        #[arg(long, default_value_t = rx_vm::machines::MEMORY_MB, requires = "new")]
+        memory: u32,
+        /// New machine: folder to keep it in (default: the program's own)
+        #[arg(long, requires = "new")]
+        folder: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TapeCmd {
+    /// List the files on a tape
+    List {
+        /// Drive (/dev/nst0, \\.\Tape0) or image (.tap, .bkf, .tar); tapes of one set in order
+        #[arg(required = true)]
+        source: Vec<PathBuf>,
+        #[command(flatten)]
+        pick: TapePick,
+    },
+    /// Copy files from a tape into a folder
+    Extract {
+        /// Drive (/dev/nst0, \\.\Tape0) or image (.tap, .bkf, .tar); tapes of one set in order
+        #[arg(required = true)]
+        source: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[command(flatten)]
+        pick: TapePick,
+    },
+    /// Copy a whole tape to a .tap image, going on past unreadable blocks
+    Image { source: PathBuf, dest: PathBuf },
+}
+
+#[derive(clap::Args)]
+struct TapePick {
+    /// Only paths containing this text (case-insensitive)
+    #[arg(long)]
+    filter: Option<String>,
+    /// LTFS: also files that were deleted or replaced later
+    #[arg(long)]
+    older: bool,
+    /// Block size of an image that is not a .tap file
+    #[arg(long, default_value_t = 65536)]
+    block_size: usize,
 }
 
 #[derive(Subcommand)]
@@ -313,6 +447,63 @@ enum RepairCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Convert the partition table between MBR and GPT. Undoable
+    Convert {
+        disk: PathBuf,
+        /// gpt or mbr
+        #[arg(long, value_parser = ["gpt", "mbr"])]
+        to: String,
+        /// Folder for the undo journal, on a different drive
+        #[arg(long)]
+        journal: PathBuf,
+        /// Confirm that you want to write to this disk
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Move the end of a partition over free space. The volume inside keeps its size. Undoable
+    Resize {
+        disk: PathBuf,
+        /// Partition number from `info`
+        #[arg(long)]
+        partition: usize,
+        /// New size: bytes, or with a unit such as 170MB or 40GB (1 MB is 1,000,000 bytes, as the
+        /// app shows sizes) or 160MiB or 40GiB (1 MiB is 1,048,576 bytes), rounded up to a whole
+        /// MiB. `max` takes all free space after it, `min` just what its volume needs
+        #[arg(long)]
+        size: String,
+        /// Folder for the undo journal, on a different drive
+        #[arg(long)]
+        journal: PathBuf,
+        /// Confirm that you want to write to this disk
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Move a partition with everything in it to another place on the drive. Undoable
+    Move {
+        disk: PathBuf,
+        /// Partition number from `info`
+        #[arg(long)]
+        partition: usize,
+        /// New start: bytes (a multiple of 1048576), or with a unit such as 40GB (1 GB is
+        /// 1,000,000,000 bytes) or 64MiB (1 MiB is 1,048,576 bytes), rounded up to a whole MiB
+        #[arg(long)]
+        to: String,
+        /// Folder for the undo journal, on a different drive
+        #[arg(long)]
+        journal: PathBuf,
+        /// Confirm that you want to write to this disk
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Finish a convert, resize or move that was interrupted, e.g. by a power cut
+    Resume {
+        journal: PathBuf,
+        /// Disk or image to go on with, if its path changed
+        #[arg(long)]
+        target: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -364,9 +555,24 @@ enum RansomCmd {
 }
 
 fn main() {
-    if let Err(e) = run(Cli::parse()) {
-        eprintln!("error: {e:#}");
-        std::process::exit(1);
+    // Windows gives the main thread 1 MiB of stack, which is too little for
+    // all the commands together in a build without optimisation.
+    let work = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(16 << 20)
+        .spawn(|| run(Cli::parse()));
+    match work.map(|t| t.join()) {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+        // The panic has been reported already.
+        Ok(Err(_)) => std::process::exit(101),
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -424,15 +630,38 @@ static SECRET: std::sync::OnceLock<rx_crypt::Secret> = std::sync::OnceLock::new(
 fn open(path: &Path) -> Result<FileSource> {
     unlock(path)?;
     if let Some(&n) = SNAPSHOT.get() {
-        if !rx_fs::vss::list(path)?.iter().any(|s| s.shown) {
+        let all = rx_fs::vss::list(path)?;
+        if !all.iter().any(|s| s.shown) {
+            if n > all.len() {
+                find_deleted_snapshots(path)?;
+            }
             let s = rx_fs::vss::show(path, n)?;
-            eprintln!(
-                "showing shadow copy {n}, made {}",
-                rx_forensic::utc(s.created)
-            );
+            eprintln!("showing shadow copy {n}, made {}", snapshot_date(&s));
+            if s.deleted {
+                eprintln!("this copy was deleted; {}% of it is left", s.complete);
+            }
+            if let Some(n) = &s.note {
+                eprintln!("CAUTION: {n}");
+            }
         }
     }
     Ok(FileSource::open(path)?)
+}
+
+fn find_deleted_snapshots(path: &Path) -> Result<()> {
+    let mut p = progress_line();
+    rx_fs::vss::search(path, &mut |done, total| {
+        p("looking for deleted shadow copies", done, total)
+    })?;
+    eprintln!();
+    Ok(())
+}
+
+fn snapshot_date(s: &rx_fs::vss::Snapshot) -> String {
+    match s.created {
+        0 => "at an unknown time".into(),
+        t => rx_forensic::utc(t),
+    }
 }
 
 fn unlock(path: &Path) -> Result<()> {
@@ -491,6 +720,236 @@ static NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 fn outcome(s: String) {
     println!("{s}");
     NOTES.lock().unwrap().push(s);
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Keep {
+    Oldest,
+    Newest,
+}
+
+#[derive(Subcommand)]
+enum StartupCmd {
+    /// Show every item with its name for `set`
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Switch an item on or off for the next start: `enabled` or `disabled`; for Windows services
+    /// `automatic`, `delayed`, `manual` or `disabled`
+    Set { item: String, to: String },
+}
+
+#[derive(Subcommand)]
+enum BootCmd {
+    /// Look at every Windows on this computer's drives. Read-only
+    Check {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run one of the commands that `check` lists. Startup records are copied first
+    Run {
+        /// Drive letter of the Windows to repair
+        drive: String,
+        command: String,
+        /// Really run it; without this it is only shown
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Ask the AI helper which command fits. It only advises
+    Ask {
+        /// What happens when the PC starts, with any error code
+        question: String,
+        /// Drive letter of the Windows, if there are several
+        #[arg(long)]
+        drive: Option<String>,
+    },
+    /// What to type in the Windows recovery tools on a PC that does not start
+    Sheet,
+}
+
+fn duplicates(folders: &[PathBuf], min_size: u64, remove: Option<Keep>) -> Result<()> {
+    use rx_tidy::dupes;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut line = progress_line();
+    let f = dupes::find(folders, min_size, &stop, |p| {
+        if p.total > 0 {
+            line(p.stage, p.done, p.total)
+        }
+    })?;
+    eprintln!();
+    for g in &f.groups {
+        println!("{} x {}  {}", g.files.len(), human(g.size), &g.hash[..16]);
+        for c in &g.files {
+            println!("    {}", c.path.display());
+        }
+    }
+    let extra: u64 = f.groups.iter().map(|g| g.extra()).sum();
+    outcome(format!(
+        "{} file(s) looked at, {} stored more than once, {} could be freed",
+        f.files_seen,
+        f.groups.len(),
+        human(extra)
+    ));
+    for (n, what) in [
+        (f.unreadable, "file(s) or folder(s) could not be read"),
+        (f.online_only, "item(s) stored online only were left out"),
+        (
+            f.folders_skipped,
+            "program or system folder(s) were left out",
+        ),
+    ] {
+        if n > 0 {
+            println!("{n} {what}");
+        }
+    }
+    let Some(keep) = remove else { return Ok(()) };
+    let jobs: Vec<_> = f
+        .groups
+        .into_iter()
+        .map(|g| {
+            let mut v: Vec<PathBuf> = g.files.into_iter().map(|c| c.path).collect();
+            let keep = match keep {
+                Keep::Oldest => v.remove(0),
+                Keep::Newest => v.remove(v.len() - 1),
+            };
+            dupes::Removal { keep, remove: v }
+        })
+        .collect();
+    let r = dupes::remove(&jobs, &stop, |_| {})?;
+    outcome(format!(
+        "{} extra copies moved to the Recycle Bin or Trash, {}",
+        r.files,
+        human(r.bytes)
+    ));
+    for (p, why) in &r.failed {
+        println!("left alone: {}: {why}", p.display());
+    }
+    if !r.failed.is_empty() {
+        bail!("{} file(s) were left alone", r.failed.len());
+    }
+    Ok(())
+}
+
+fn startup(c: StartupCmd) -> Result<()> {
+    use rx_tidy::startup;
+    let show = |i: &startup::Item| {
+        let state = i
+            .mode
+            .as_deref()
+            .unwrap_or(if i.enabled { "enabled" } else { "disabled" });
+        let mark = match (i.system, i.missing) {
+            (true, _) => "  [system]",
+            (_, true) => "  [program is gone]",
+            _ => "",
+        };
+        println!("{state:<10} {}  {}  {}{mark}", i.id, i.name, i.company);
+    };
+    match c {
+        StartupCmd::List { json: true } => {
+            println!("{}", serde_json::to_string_pretty(&startup::list()?)?)
+        }
+        StartupCmd::List { json: false } => {
+            let l = startup::list()?;
+            l.items.iter().for_each(show);
+            for p in l.problems {
+                println!("note: {p}");
+            }
+        }
+        StartupCmd::Set { item, to } => show(&startup::set(&item, &to)?),
+    }
+    Ok(())
+}
+
+fn boot(c: BootCmd) -> Result<()> {
+    use rx_tidy::boot::{self, Fix};
+    match c {
+        BootCmd::Sheet => println!("{}", boot::recovery_sheet()),
+        BootCmd::Check { json: true } => {
+            println!("{}", serde_json::to_string_pretty(&boot::check()?)?)
+        }
+        BootCmd::Check { json: false } => {
+            let r = boot::check()?;
+            for i in &r.installs {
+                let place = if i.this_pc {
+                    "this computer"
+                } else {
+                    "another drive"
+                };
+                println!("Windows on {}: ({place}, {})", i.letter, i.disk.name);
+                for f in &i.findings {
+                    println!("  problem: {}", f.text);
+                }
+                if i.findings.is_empty() {
+                    println!("  no problem found in what it needs to start");
+                }
+                for s in boot::steps(i) {
+                    let mark = if s.suggested { "suggested" } else { "possible" };
+                    println!("  {mark}: {}  ({})  {}", s.fix.id(), s.command, s.title);
+                }
+            }
+            for l in &r.locked {
+                println!("{l} cannot be read; unlock it first if BitLocker protects it");
+            }
+            if r.installs.is_empty() {
+                println!("no Windows was found on the drives of this computer");
+            }
+        }
+        BootCmd::Run {
+            drive,
+            command,
+            yes,
+        } => {
+            let fix = Fix::from_id(&command).context("no such command; see `boot check`")?;
+            let drive = drive.trim_end_matches([':', '\\']);
+            if !yes {
+                let r = boot::check()?;
+                let i = r
+                    .installs
+                    .iter()
+                    .find(|i| i.letter.eq_ignore_ascii_case(drive))
+                    .with_context(|| format!("no Windows was found on {drive}:"))?;
+                let argv =
+                    boot::command(fix, i).context("this command does not fit this Windows")?;
+                println!("{}\nWould run: {}", fix.about(), argv.join(" "));
+                println!("Add --yes to run it.");
+                return Ok(());
+            }
+            let r = boot::run(drive, fix, |l| println!("  {l}"))?;
+            if let Some(b) = &r.backup {
+                println!("earlier startup records: {}", b.display());
+            }
+            outcome(r.text.clone());
+            if !r.ok {
+                bail!("{command} did not succeed");
+            }
+        }
+        BootCmd::Ask { question, drive } => {
+            let r = boot::check()?;
+            let i = r
+                .installs
+                .iter()
+                .find(|i| {
+                    drive.as_ref().is_none_or(|d| {
+                        i.letter
+                            .eq_ignore_ascii_case(d.trim_end_matches([':', '\\']))
+                    })
+                })
+                .context("no such Windows was found")?;
+            let commands: Vec<_> = boot::steps(i)
+                .iter()
+                .map(|s| (s.fix.id().to_string(), s.about.to_string()))
+                .collect();
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let h = rx_ai::Helper::start(&rx_ai::setup::folder()?, &stop)?;
+            let a = h.boot_help(&boot::facts(i), &question, &commands, &stop)?;
+            println!("{}", a.answer);
+            for p in a.commands {
+                println!("try: {}: {}", p.id, p.why);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -895,24 +1354,168 @@ fn raid_cmd(c: RaidCmd) -> Result<()> {
     Ok(())
 }
 
+fn to_vm(o: &rx_vm::Options) -> Result<()> {
+    if o.decrypted {
+        unlock(&o.source)?;
+    }
+    if let Some(&n) = SNAPSHOT.get() {
+        rx_fs::vss::show(&o.source, n)?;
+    }
+    let mut p = progress_line();
+    let r = rx_vm::convert(o, |s, d, t| {
+        p(s, d, t);
+        true
+    });
+    eprintln!();
+    let c = r?.context("stopped")?;
+    outcome(format!(
+        "{}: a disk of {} in a file of {}",
+        c.path.display(),
+        human(c.disk_size),
+        human(c.file_size)
+    ));
+    outcome(format!("SHA-256 of the disk inside: {}", c.sha256));
+    for (at, n) in &c.unreadable {
+        outcome(format!("unreadable: {n} bytes at offset {at}"));
+    }
+    if c.unreadable_ranges > c.unreadable.len() as u64 {
+        outcome(format!(
+            "… and {} more unreadable places",
+            c.unreadable_ranges - c.unreadable.len() as u64
+        ));
+    }
+    for n in &c.notes {
+        outcome(format!("note: {}", n.text));
+    }
+    if c.verified {
+        outcome("VERIFIED: the file was read back and matches what was read".into());
+    }
+    Ok(())
+}
+
+fn vm_cmd(c: VmCmd) -> Result<()> {
+    use rx_vm::{App, Target};
+    match c {
+        VmCmd::List { json } => {
+            let mut all = Vec::new();
+            for d in rx_vm::detect() {
+                let (machines, error) = match d.tool.as_ref().map(|_| rx_vm::list(d.app)) {
+                    Some(Ok(m)) => (m, None),
+                    Some(Err(e)) => (vec![], Some(format!("{e:#}"))),
+                    None => (vec![], None),
+                };
+                if !json {
+                    match (&d.tool, &error) {
+                        (None, _) => println!("{}: not found", d.name),
+                        (_, Some(e)) => println!("{}: {e}", d.name),
+                        _ => println!("{}: {} virtual machine(s)", d.name, machines.len()),
+                    }
+                    for m in &machines {
+                        let state = format!("{:?}", m.state).to_lowercase();
+                        println!("  {:<8} {}  [{}]", state, m.name, m.id);
+                    }
+                }
+                all.push(serde_json::json!({
+                    "app": d.app, "name": d.name, "tool": d.tool, "machines": machines, "error": error,
+                }));
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+            }
+        }
+        VmCmd::Attach {
+            disk,
+            app,
+            vm,
+            new,
+            memory,
+            folder,
+        } => {
+            let app = App::parse(&app).context("--app must be virtualbox, vmware or hyperv")?;
+            let to = match (vm, new) {
+                (Some(m), _) => Target::Existing(m),
+                (_, Some(name)) => Target::New {
+                    name,
+                    memory_mb: memory,
+                    folder,
+                },
+                _ => bail!("choose --vm or --new"),
+            };
+            let a = rx_vm::attach(&disk, app, &to)?;
+            for l in &a.done {
+                outcome(l.clone());
+            }
+            for l in &a.notes {
+                outcome(format!("note: {l}"));
+            }
+            println!("To undo:");
+            for l in &a.undo {
+                println!("  {l}");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run_cmd(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Case(c) => case_cmd(c)?,
         Cmd::Raid(c) => raid_cmd(c)?,
-        Cmd::Snapshots { source } => {
+        Cmd::Vm(c) => vm_cmd(c)?,
+        Cmd::ToVm {
+            source,
+            out,
+            format,
+            partition,
+            verify,
+            read_only,
+            try_anyway,
+        } => {
+            let name = format
+                .or_else(|| Some(out.extension()?.to_str()?.to_string()))
+                .unwrap_or_default();
+            let format = rx_vm::Format::parse(&name).context(
+                "choose --format vmdk (VMware), vdi (VirtualBox), vhdx or vhd (Hyper-V)",
+            )?;
+            let o = rx_vm::Options {
+                partition,
+                verify,
+                read_only,
+                decrypted: SECRET.get().is_some(),
+                even_if_tight: try_anyway,
+                ..rx_vm::Options::new(source, out, format)
+            };
+            to_vm(&o)?
+        }
+        Cmd::Snapshots { source, quick } => {
             unlock(&source)?;
+            if !quick {
+                find_deleted_snapshots(&source)?;
+            }
             let all = rx_fs::vss::list(&source)?;
             for s in &all {
                 println!(
-                    "{:>3}  {}  volume at byte {}  {}  {}",
+                    "{:>3}  {}  volume at byte {}  {}  {}{}",
                     s.number,
-                    rx_forensic::utc(s.created),
+                    snapshot_date(s),
                     s.volume,
                     human(s.size),
-                    s.id
+                    s.id,
+                    if s.deleted {
+                        format!("  DELETED, {}% left", s.complete)
+                    } else {
+                        String::new()
+                    }
                 );
+                if let Some(n) = &s.note {
+                    println!("     {n}");
+                }
             }
-            println!("{} shadow copies", all.len());
+            let deleted = all.iter().filter(|s| s.deleted).count();
+            println!("{} shadow copies, {deleted} of them deleted", all.len());
+            if !quick {
+                println!("A deleted copy whose own list was overwritten cannot be found, so there may have been more.");
+            }
             if !all.is_empty() {
                 println!("To get files back as they were: diskwitness --snapshot <number> undelete {} --all --out <folder on another drive>", source.display());
             }
@@ -920,7 +1523,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
         Cmd::Bitlocker { source } => {
             let found = rx_crypt::find(&source)?;
             if found.is_empty() {
-                println!("no BitLocker or LUKS volumes found");
+                println!("no BitLocker, LUKS or FileVault volumes found");
             }
             for v in &found {
                 println!(
@@ -1026,6 +1629,13 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             file_hash_note("timeline", &out)?;
         }
         Cmd::Ai { action } => ai(action)?,
+        Cmd::Duplicates {
+            folders,
+            min_size,
+            remove,
+        } => duplicates(&folders, min_size, remove)?,
+        Cmd::Startup(c) => startup(c)?,
+        Cmd::Boot(c) => boot(c)?,
         Cmd::Activity { source, only, csv } => {
             use rx_forensic::activity::{collect, write_csv, Kind};
             unlock(&source)?;
@@ -1291,6 +1901,8 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             align,
             types,
             dry_run,
+            pieces,
+            reach,
         } => {
             guard_output(&source, &out_dir)?;
             let src = open(&source)?;
@@ -1311,40 +1923,84 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             if !dry_run {
                 std::fs::create_dir_all(&out_dir)?;
             }
-            let mut report = Report::new();
             let size = src.size();
             let opts = rx_carve::ScanOptions {
                 align,
                 ..Default::default()
             };
+            use rx_carve::join::{Broken, Piece, Range};
+            use rx_carve::quality::Verdict;
+            let mut report = Report::new();
+            // What was found out about each item of the report, in order.
+            let mut notes = Vec::new();
+            let mut counts = [0usize; 3];
+            let mut save = |p: &Piece| {
+                let name = format!("f{:012x}.{}", p.ranges[0].offset, p.ext);
+                if std::fs::write(out_dir.join(&name), &p.data).is_err() {
+                    return;
+                }
+                counts[p.quality.verdict as usize] += 1;
+                notes.push((p.quality.clone(), p.ranges.clone()));
+                report.items.push(RecoveredItem {
+                    output_path: name,
+                    source: src.describe(),
+                    source_offset: Some(p.ranges[0].offset),
+                    length: p.data.len() as u64,
+                    hashes: hash_bytes(&p.data),
+                    method: Method::Carved {
+                        signature: p.format.into(),
+                        validated: p.quality.verdict != Verdict::Damaged,
+                    },
+                    ai_assisted: false,
+                });
+            };
             let n = std::cell::Cell::new(0usize);
-            rx_carve::scan(
+            let broken = std::cell::RefCell::new(Vec::new());
+            let mut whole = Vec::new();
+            rx_carve::scan_all(
                 &src,
                 &carvers,
                 &opts,
                 |h| {
-                    n.set(n.get() + 1);
                     if dry_run {
+                        n.set(n.get() + 1);
                         println!("{:>14}  {:>10}  {}", h.offset, human(h.len), h.format);
-                        return;
+                        return true;
                     }
-                    let Ok(data) = src.read_vec(h.offset, h.len as usize) else {
-                        return;
+                    let quality = rx_carve::quality::check(&src, h);
+                    if pieces && quality.verdict == Verdict::Damaged && Broken::joinable(h.format) {
+                        broken.borrow_mut().push(Broken {
+                            offset: h.offset,
+                            format: h.format,
+                            hit: Some((h.clone(), quality)),
+                        });
+                        return false;
+                    }
+                    n.set(n.get() + 1);
+                    let range = Range {
+                        offset: h.offset,
+                        length: h.len,
                     };
-                    let name = format!("f{:012x}.{}", h.offset, h.ext);
-                    let out = out_dir.join(&name);
-                    if std::fs::write(&out, &data).is_ok() {
-                        report.items.push(RecoveredItem {
-                            output_path: name,
-                            source: src.describe(),
-                            source_offset: Some(h.offset),
-                            length: h.len,
-                            hashes: hash_bytes(&data),
-                            method: Method::Carved {
-                                signature: h.format.into(),
-                                validated: true,
-                            },
-                            ai_assisted: false,
+                    if quality.verdict == Verdict::Complete {
+                        whole.push(range);
+                    }
+                    if let Ok(data) = src.read_vec(h.offset, h.len as usize) {
+                        save(&Piece {
+                            format: h.format,
+                            ext: h.ext,
+                            ranges: vec![range],
+                            data,
+                            quality,
+                        });
+                    }
+                    true
+                },
+                |offset, format| {
+                    if pieces && Broken::joinable(format) {
+                        broken.borrow_mut().push(Broken {
+                            offset,
+                            format,
+                            hit: None,
                         });
                     }
                 },
@@ -1357,13 +2013,82 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
                 },
             );
             eprintln!();
+            let mut joined = 0;
+            if pieces {
+                let opts = rx_carve::join::JoinOptions {
+                    reach: reach << 20,
+                    ..Default::default()
+                };
+                rx_carve::join::rejoin(
+                    &src,
+                    broken.into_inner(),
+                    &whole,
+                    &opts,
+                    |p| {
+                        n.set(n.get() + 1);
+                        joined += (p.ranges.len() == 2) as usize;
+                        save(&p);
+                    },
+                    |i, all| eprint!("\rlooking for second pieces: {i} of {all}   "),
+                );
+                eprintln!();
+            }
             if !dry_run {
-                report.write_json(&out_dir.join("diskwitness-report.json"))?;
+                let mut json = serde_json::to_value(&report)?;
+                let items = json["items"].as_array_mut().into_iter().flatten();
+                for (item, (quality, ranges)) in items.zip(&notes) {
+                    item["quality"] = serde_json::to_value(quality)?;
+                    item["ranges"] = serde_json::to_value(ranges)?;
+                }
+                std::fs::write(
+                    out_dir.join("diskwitness-report.json"),
+                    serde_json::to_vec_pretty(&json)?,
+                )?;
                 println!(
                     "{} file(s) carved to {} (report: diskwitness-report.json)",
                     n.get(),
                     out_dir.display()
                 );
+                println!(
+                    "{} complete, {} damaged, {} cannot tell; the report says why for each",
+                    counts[0], counts[1], counts[2]
+                );
+                if pieces {
+                    println!("{joined} of them joined from two pieces");
+                }
+            }
+        }
+        Cmd::Kinds { source, block, why } => {
+            let src = open(&source)?;
+            let mut from = 0;
+            let mut last: Option<(rx_carve::classify::Kind, String)> = None;
+            let mut follower = rx_carve::classify::Follower::default();
+            let show = |from: u64, to: u64, k: &(rx_carve::classify::Kind, String)| {
+                print!("{from:>14}  {:>10}  {}", human(to - from), k.0);
+                println!(
+                    "{}",
+                    if why {
+                        format!(": {}", k.1)
+                    } else {
+                        String::new()
+                    }
+                );
+            };
+            for at in (0..src.size()).step_by(block as usize) {
+                let Ok(b) = src.read_vec(at, block as usize) else {
+                    continue;
+                };
+                let k = follower.judge(&b);
+                if last.as_ref().is_none_or(|l| l.0 != k.0) {
+                    if let Some(l) = &last {
+                        show(from, at, l);
+                    }
+                    from = at;
+                    last = Some(k);
+                }
+            }
+            if let Some(l) = &last {
+                show(from, src.size(), l);
             }
         }
         Cmd::RecycleBin { dir, restore } => {
@@ -1516,6 +2241,135 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
         }
         Cmd::Ransom(rc) => ransom(rc)?,
         Cmd::Repair(rc) => repair(rc)?,
+        Cmd::Tape(c) => tape(c)?,
+    }
+    Ok(())
+}
+
+fn tape(c: TapeCmd) -> Result<()> {
+    let (sources, out, pick) = match c {
+        TapeCmd::List { source, pick } => (source, None, pick),
+        TapeCmd::Extract { source, out, pick } => (source, Some(out), pick),
+        TapeCmd::Image { source, dest } => return tape_image(&source, &dest),
+    };
+    let mut reels = Vec::new();
+    for s in &sources {
+        if let Some(out) = &out {
+            guard_output(s, out)?;
+        }
+        reels.extend(rx_tape::open(s, pick.block_size)?);
+    }
+    // Names from a tape could hold codes that control the terminal.
+    let plain = |s: &str| s.replace(char::is_control, "?");
+    let filter = pick.filter.map(|f| f.to_lowercase());
+    let source = sources[0].display().to_string();
+    let mut report = Report::new();
+    let (mut files, mut problems, mut unsaved, mut bytes) = (0u64, 0u64, 0u64, 0u64);
+    let mut save = rx_tape::Save::new(
+        out.as_deref(),
+        |e| {
+            filter
+                .as_ref()
+                .is_none_or(|f| e.path.to_lowercase().contains(f))
+        },
+        |e, problem, saved| {
+            use rx_tape::Kind;
+            let is_file = matches!(e.kind, Kind::File | Kind::Hardlink);
+            files += is_file as u64;
+            bytes = bytes.saturating_add(e.size);
+            problems += problem.is_some() as u64;
+            unsaved += (saved.is_none() && is_file) as u64;
+            let size = match e.kind {
+                Kind::File => human(e.size),
+                Kind::Folder => "<dir>".into(),
+                Kind::Symlink | Kind::Hardlink => "<link>".into(),
+                Kind::Other => "<device>".into(),
+            };
+            let mut line = format!("{size:>10}  {}", plain(&e.path));
+            if let Some(l) = &e.link {
+                line += &format!(" -> {}", plain(l));
+            }
+            if let Some(n) = e.older {
+                line += &format!("  (older, index {n})");
+            }
+            if let Some(p) = problem {
+                line += &format!("  [{p}]");
+            }
+            println!("{line}");
+            if let Some((hashes, length)) = saved.and_then(|p| hash_file(p).ok()) {
+                report.items.push(RecoveredItem {
+                    output_path: saved.map_or(String::new(), |p| p.display().to_string()),
+                    source: source.clone(),
+                    source_offset: None,
+                    length,
+                    hashes,
+                    method: Method::Undeleted {
+                        filesystem: format!("{} tape", e.format),
+                        original_path: e.path.clone(),
+                        intact_percent: if problem.is_some() { 0 } else { 100 },
+                    },
+                    ai_assisted: false,
+                });
+            }
+        },
+        |n| println!("note: {}", plain(&n)),
+    )?;
+    let options = rx_tape::Options { older: pick.older };
+    let r = rx_tape::read(&mut reels, &options, &mut save);
+    drop(save);
+    outcome(format!(
+        "{files} file(s), {}, {problems} with problems",
+        human(bytes)
+    ));
+    if let Some(out) = &out {
+        let list = out.join("diskwitness-report.json");
+        report.write_json(&list)?;
+        outcome(format!(
+            "saved {} file(s) to {}{}",
+            files - unsaved,
+            out.display(),
+            match unsaved {
+                0 => String::new(),
+                n => format!("; {n} could not be saved"),
+            }
+        ));
+        file_hash_note("recovery report", &list)?;
+    }
+    r
+}
+
+fn tape_image(source: &Path, dest: &Path) -> Result<()> {
+    guard_output(source, dest)?;
+    let mut last = std::time::Instant::now();
+    for (i, reel) in rx_tape::open(source, 65536)?.iter_mut().enumerate() {
+        let dest = match i {
+            0 => dest.to_path_buf(),
+            n => dest.with_extension(format!("p{n}.tap")),
+        };
+        let c = rx_tape::copy(reel.as_mut(), &dest, &mut |blocks, bytes| {
+            if last.elapsed().as_millis() > 500 {
+                last = std::time::Instant::now();
+                eprint!("\r{blocks} blocks, {}      ", human(bytes));
+            }
+        })?;
+        eprintln!();
+        for (partition, block) in c.unreadable.iter().take(100) {
+            outcome(format!(
+                "unreadable: block {block} of partition {partition}"
+            ));
+        }
+        for n in &c.notes {
+            outcome(format!("note: {n}"));
+        }
+        outcome(format!(
+            "{} blocks, {}, {} unreadable",
+            c.blocks,
+            human(c.bytes),
+            c.unreadable.len()
+        ));
+        for f in &c.files {
+            file_hash_note("tape image", f)?;
+        }
     }
     Ok(())
 }
@@ -1865,13 +2719,17 @@ fn undelete(
     std::fs::create_dir_all(out)?;
     let mut report = Report::new();
     let multi = result.volumes.len() > 1;
-    let mut ok = 0usize;
+    let (mut ok, mut failed, mut unsure) = (0usize, 0usize, 0usize);
     for e in picked.iter().filter(|e| !e.is_dir) {
         let mut rel = PathBuf::new();
         if multi {
             rel.push(format!("volume-{}", e.volume_offset));
         }
         rel.push(safe_rel(&e.path));
+        if e.trust != rx_media::overlay::Trust::Good {
+            rel = Path::new("not-certain").join(rel);
+            unsure += 1;
+        }
         let mut dest = out.join(&rel);
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
@@ -1901,11 +2759,25 @@ fn undelete(
                 });
                 ok += 1;
             }
-            Err(err) => eprintln!("  failed {}: {err:#}", e.path),
+            Err(err) => {
+                eprintln!("  failed {}: {err:#}", e.path);
+                failed += 1;
+            }
         }
     }
     report.write_json(&out.join("diskwitness-report.json"))?;
     outcome(format!("recovered {ok} file(s) to {}", out.display()));
+    if unsure > 0 {
+        outcome(format!(
+            "CAUTION: {unsure} file(s) may not hold their old contents, because the drive was used after the shadow copy was deleted. They are in {}. Check each one",
+            out.join("not-certain").display()
+        ));
+    }
+    if failed > 0 {
+        outcome(format!(
+            "{failed} file(s) could not be read to the end and are not complete"
+        ));
+    }
     file_hash_note("recovery report", &out.join("diskwitness-report.json"))?;
     Ok(())
 }
@@ -1952,6 +2824,61 @@ fn print_plan(p: &rx_repair::Plan) {
             w.bytes_changed,
             w.what
         );
+    }
+}
+
+/// Show a change to a disk's partitions and, with `yes`, carry it out.
+fn change_partitions(
+    disk: &Path,
+    op: rx_repair::partition::Op,
+    journal: &Path,
+    yes: bool,
+) -> Result<()> {
+    let target = disk.to_string_lossy();
+    let change = rx_repair::partition::preview(&target, &op)?;
+    println!("{}", change.title);
+    for s in &change.steps {
+        println!("  - {s}");
+    }
+    for w in &change.warnings {
+        println!("  ! {w}");
+    }
+    if !yes {
+        bail!("nothing written. Add --yes to make this change.");
+    }
+    guard_output(disk, journal)?;
+    let o = rx_repair::partition::apply(&target, &op, &change, journal, &mut move_progress())?;
+    print_outcome("done", &o);
+    Ok(())
+}
+
+fn print_outcome(what: &str, o: &rx_repair::change::Outcome) {
+    println!("{what}  (undo journal: {})", o.journal.display());
+    if o.restart {
+        println!("The system still uses the old partition table. Reconnect the drive or restart the computer before using it.");
+    }
+}
+
+fn print_journal(path: &Path) -> Result<()> {
+    let j = rx_repair::change::Log::open(path)?;
+    println!(
+        "journal: {} on {} (state: {})",
+        j.head.change.title,
+        j.head.target,
+        j.state()
+    );
+    Ok(())
+}
+
+/// Reports every fifth percent.
+fn move_progress() -> impl FnMut(u64, u64) {
+    let mut last = 0;
+    move |done, total| {
+        let p = (done as f64 / total.max(1) as f64 * 20.0) as u64 * 5;
+        if p != last {
+            last = p;
+            eprintln!("  {p}%");
+        }
     }
 }
 
@@ -2033,6 +2960,19 @@ fn repair(rc: RepairCmd) -> Result<()> {
             journal,
             target,
             yes,
+        } if rx_repair::change::is_journal(&journal) => {
+            print_journal(&journal)?;
+            if !yes {
+                bail!("nothing written. Add --yes to take this change back.");
+            }
+            let t = target.map(|t| t.to_string_lossy().to_string());
+            let o = rx_repair::change::undo(&journal, t.as_deref(), &mut move_progress())?;
+            print_outcome("undone", &o);
+        }
+        RepairCmd::Undo {
+            journal,
+            target,
+            yes,
         } => {
             let j = rx_repair::load_journal(&journal)?;
             println!("journal: {} on {} (state: {})", j.title, j.target, j.state);
@@ -2045,6 +2985,61 @@ fn repair(rc: RepairCmd) -> Result<()> {
                 "undone: {} range(s) restored, {} already original",
                 r.restored, r.already_original
             );
+        }
+        RepairCmd::Convert {
+            disk,
+            to,
+            journal,
+            yes,
+        } => {
+            use rx_repair::partition::Op;
+            let op = if to == "gpt" { Op::ToGpt } else { Op::ToMbr };
+            change_partitions(&disk, op, &journal, yes)?;
+        }
+        RepairCmd::Resize {
+            disk,
+            partition,
+            size,
+            journal,
+            yes,
+        } => {
+            use rx_repair::partition::{Op, Size};
+            let size = match size.as_str() {
+                "max" => Size::Max,
+                "min" => Size::Min,
+                n => Size::Bytes(rx_repair::partition::parse_size(n)?),
+            };
+            let op = Op::Resize {
+                index: partition,
+                size,
+            };
+            change_partitions(&disk, op, &journal, yes)?;
+        }
+        RepairCmd::Move {
+            disk,
+            partition,
+            to,
+            journal,
+            yes,
+        } => {
+            let op = rx_repair::partition::Op::Move {
+                index: partition,
+                to: rx_repair::partition::parse_size(&to)?,
+            };
+            change_partitions(&disk, op, &journal, yes)?;
+        }
+        RepairCmd::Resume {
+            journal,
+            target,
+            yes,
+        } => {
+            print_journal(&journal)?;
+            if !yes {
+                bail!("nothing written. Add --yes to finish this change.");
+            }
+            let t = target.map(|t| t.to_string_lossy().to_string());
+            let o = rx_repair::change::resume(&journal, t.as_deref(), &mut move_progress())?;
+            print_outcome("finished", &o);
         }
     }
     Ok(())

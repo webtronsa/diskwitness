@@ -48,6 +48,10 @@ run() { # name mkfs-command mount-options [cut: as if the drive was pulled out]
   rm -rf "$m/Photos" "$m/Docs/Reports" "$m/home/ann"
   sync
   if [ "${4:-}" = cut ]; then cp --sparse=always "$img" "$img.cut"; sudo umount "$m"; mv "$img.cut" "$img"; else sudo umount "$m"; fi
+  # Linux may write the last of the volume after umount returns.
+  for _ in $(seq 100); do [ -n "$(losetup -n -O NAME -j "$img" 2>/dev/null)" ] || break; sleep 0.2; done
+  # From here nobody but root can write to it: a program that tries is refused.
+  chmod a-w "$img"
   local before after; before=$(sha256sum < "$img")
   "$BIN" undelete "$img" --out "$out" 2>"$W/err" | tail -n 4 || { bad "$name: undelete"; cat "$W/err"; return; }
   after=$(sha256sum < "$img"); [ "$before" = "$after" ] || bad "$name: volume changed"
@@ -59,7 +63,7 @@ run() { # name mkfs-command mount-options [cut: as if the drive was pulled out]
   fi
   if [ "$(find "$out" -type f ! -name 'diskwitness-report*' | wc -l)" -gt $(($(wc -l < "$W/sums") + 3)) ]; then bad "$name: more files than were deleted"; fi
   if [ -e "$out/Stay" ] || [ -e "$out/Many/document number 1.txt" ]; then bad "$name: live files listed as deleted"; else ok "$name: live files not listed"; fi
-  rm -rf "$out" "$img"
+  rm -rf "$out"; rm -f "$img"
 }
 
 run xfs "mkfs.xfs -q -L DWTEST" noatime

@@ -15,6 +15,7 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -39,6 +40,23 @@ jobs:
         run: |
           cargo build -p diskwitness
           tests/activity-windows.ps1
+      - name: Startup items of a real Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: tests/startup-windows.ps1
+      - name: Repair startup files on real drives
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: tests/boot-windows.ps1
+      - name: Startup items of a real Mac
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          cargo build -p diskwitness
+          tests/startup-mac.sh
+      - name: Duplicate files and the real Recycle Bin or Trash
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo build -p diskwitness
+          tests/duplicates.sh
       - name: Build release CLI
         run: cargo build --release -p diskwitness
       - uses: actions/upload-artifact@v4
@@ -53,6 +71,7 @@ jobs:
     # Phase 1: deleted-file recovery on real NTFS, FAT32 and exFAT images.
     name: undelete round-trip (NTFS, FAT32, exFAT, ext4, ext3)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -65,6 +84,7 @@ jobs:
     # Phase 2: safe repair on a damaged GPT disk with NTFS, FAT32 and exFAT.
     name: repair round-trip (GPT, NTFS, FAT32, exFAT, undo)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -77,6 +97,7 @@ jobs:
     # Phase 2: put deleted partitions back on real GPT and MBR disks.
     name: lost partitions round-trip (GPT, MBR, 5 filesystems, undo)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -89,6 +110,7 @@ jobs:
     # Phase 3: arrays made by Linux md, rebuilt with disks missing.
     name: RAID round-trip (md arrays 0, 1, 5, 6, 10, missing disks)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -103,6 +125,7 @@ jobs:
     # test set, compared with their known contents.
     name: BitLocker round-trip (Windows volumes, every cipher)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -115,6 +138,7 @@ jobs:
   discs:
     name: discs round-trip (ISO 9660, Joliet, Rock Ridge, sessions, UDF)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -128,6 +152,7 @@ jobs:
   luks:
     name: LUKS and LVM round-trip (Linux encryption, logical volumes)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -140,6 +165,7 @@ jobs:
     # Evidence images made by libewf, an independent tool.
     name: forensic tools (E01, search, documents, surface scan, hash sets, case log)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -153,6 +179,7 @@ jobs:
     # deleted, on a real disk image. Photos are tagged by ExifTool.
     name: activity traces (browser history, downloads, photos)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -165,6 +192,7 @@ jobs:
     # The real engine and model, on made-up documents and results.
     name: AI helper (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -187,6 +215,7 @@ jobs:
   carve:
     name: deep scan round-trip (real files of every kind)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -201,6 +230,7 @@ jobs:
     # Only Windows can make these.
     name: undelete round-trip (ReFS, UDF, shadow copies, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -218,10 +248,14 @@ jobs:
       - shell: pwsh
         if: always()
         run: tests/vss-roundtrip.ps1
+      - shell: pwsh
+        if: always()
+        run: tests/vss-deleted-roundtrip.ps1
 
   capacity:
     name: fake flash-drive test (wrapping, lost and failing writes)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -233,6 +267,7 @@ jobs:
   linux-filesystems:
     name: undelete round-trip (XFS, Btrfs, compression, subvolumes)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -244,6 +279,7 @@ jobs:
   virtual-disks:
     name: virtual disks (VMDK, VHD, VHDX, QCOW2, VDI, snapshots)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -255,7 +291,8 @@ jobs:
   mac-filesystems:
     # Phase 2: deleted-file recovery on real HFS+ and APFS volumes.
     name: Mac undelete round-trip (HFS+, APFS)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -275,6 +312,7 @@ jobs:
     # Principle 1: recovery commands must never write to the source.
     name: write-protection test
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -293,3 +331,164 @@ jobs:
           sudo ./target/debug/diskwitness carve "$LOOP" out
           sudo losetup -d "$LOOP"
           sha256sum -c before.sha
+
+  virtual-machines:
+    # Written files checked by QEMU and by VirtualBox, attached to its machines.
+    name: virtual machines (VMDK, VDI, VHDX, VHD, VirtualBox attach)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-utils ntfs-3g dosfstools dmsetup jq
+          # Its driver does not build for this Linux; only running needs it.
+          sudo apt-get install -y --no-install-recommends virtualbox-source virtualbox
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+      - run: cargo build -p diskwitness
+      - run: tests/vm-roundtrip.sh
+        env:
+          VBOX: 1
+
+  virtual-machines-windows:
+    # A drive in use and a shadow copy, opened by Windows; Hyper-V attach.
+    name: virtual machines (Windows drives, Hyper-V, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p diskwitness
+      - shell: pwsh
+        run: tests/vm-windows.ps1
+
+  tapes:
+    # Tapes written by GNU tar, bsdtar, the LTFS reference program, SQL Server
+    # and the go-mtf project's Microsoft Tape Format writer.
+    name: tapes round-trip (tar, LTFS, Microsoft Tape Format)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libarchive-tools cmake pkg-config icu-devtools libicu-dev libxml2-dev uuid-dev libfuse-dev fuse
+      - name: Get the programs that write the tapes
+        run: |
+          get() { git init -q "../$1" && git -C "../$1" fetch -q --depth 1 "https://github.com/$2.git" "$3" && git -C "../$1" checkout -q FETCH_HEAD; }
+          get ltfs LinearTapeFileSystem/ltfs 41b843fb1b5cebb2f3d38a0566dbd9320543fb85
+          git -C ../ltfs submodule -q update --init --depth 1
+          get go-mtf pbs-plus/go-mtf f7f4d7abf272a1e749c4fc66cda7feeaaaa38d34
+          get openconnect openconnect/openconnect 9d287e40c57233190a51b6434ba7345370e36f38
+          (cd ../ltfs && cmake -S . -B build -DLTFS_ENABLE_SNMP=OFF && cmake --build build -j"$(nproc)" && sudo cmake --install build && sudo ldconfig) > ltfs.log 2>&1 || { tail -50 ltfs.log; exit 1; }
+          curl -sSfL -o ../sql.bak https://github.com/microsoft/sql-server-samples/releases/download/adventureworks/AdventureWorksLT2012.bak
+      - run: cargo build -p diskwitness
+      - run: tests/tape-roundtrip.sh images ../go-mtf ../openconnect ../sql.bak
+
+  tape-drive:
+    # The code for real drives, on a tape library simulated by mhvtl. Says
+    # so in a warning if this computer cannot run it.
+    name: tape drive (simulated by mhvtl)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential zlib1g-dev liblzo2-dev libudev-dev mt-st mtx sg3-utils lsscsi gawk cmake pkg-config icu-devtools libicu-dev libxml2-dev uuid-dev libfuse-dev fuse
+          sudo apt-get install -y "linux-headers-$(uname -r)" || true
+      - name: Start the simulated library
+        run: |
+          get() { git init -q "../$1" && git -C "../$1" fetch -q --depth 1 "https://github.com/$2.git" "$3" && git -C "../$1" checkout -q FETCH_HEAD; }
+          get mhvtl markh794/mhvtl d46cf96a7d7c484805cc5ee908102b13a86714a6
+          get ltfs LinearTapeFileSystem/ltfs 41b843fb1b5cebb2f3d38a0566dbd9320543fb85
+          git -C ../ltfs submodule -q update --init --depth 1
+          (cd ../ltfs && cmake -S . -B build -DLTFS_ENABLE_SNMP=OFF && cmake --build build -j"$(nproc)" && sudo cmake --install build && sudo ldconfig) > ltfs.log 2>&1 || tail -50 ltfs.log
+          cd ../mhvtl
+          make > make.log 2>&1 || tail -50 make.log
+          (make -C kernel && sudo make -C kernel install) 2>&1 | tail -20
+          sudo make install 2>&1 | tail -20
+          sudo modprobe st; sudo modprobe sg; sudo modprobe mhvtl || true
+          sudo systemctl daemon-reload; sudo systemctl start mhvtl.target || true
+          sleep 15; lsscsi -g; sudo journalctl -u 'mhvtl*' -u 'vtl*' --no-pager | tail -40
+      - run: cargo build -p diskwitness
+      - run: tests/tape-roundtrip.sh drive
+
+  mac-packed:
+    # Phases 2 and 3: what macOS itself compresses and encrypts.
+    name: Mac compression and FileVault round-trip (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    env:
+      # The encrypted test disk is large; unoptimised reading takes minutes.
+      CARGO_PROFILE_DEV_OPT_LEVEL: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install afsctool
+      - run: cargo build -p diskwitness
+      - run: cargo test -p rx-fs -p rx-crypt
+      - run: tests/mac-roundtrip.sh
+      - run: tests/mac-packed-roundtrip.sh
+        env:
+          KEEP: ${{ runner.temp }}/disks
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mac-packed-disks-${{ matrix.os }}
+          path: ${{ runner.temp }}/disks
+          retention-days: 3
+
+  partitions:
+    # Phase 3: real volumes moved, resized and converted, and the program
+    # killed at many points. On Windows, a real (virtual) drive.
+    name: partition changes (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y jq gdisk ntfs-3g dosfstools exfatprogs cryptsetup-bin strace
+      - run: cargo build -p diskwitness
+      - shell: bash
+        run: tests/partition-changes.sh
+
+  fragments:
+    # Phase 4: verdicts on carved files, and files in two pieces.
+    name: files in pieces (FAT32, NTFS, joins, verdicts)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Trying many joins is slow without this.
+      CARGO_PROFILE_DEV_OPT_LEVEL: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ntfs-3g dosfstools imagemagick libjpeg-turbo-progs p7zip-full zip ffmpeg openssl ghostscript libreoffice-writer-nogui libreoffice-calc-nogui ubuntu-wallpapers-trusty ubuntu-wallpapers-xenial
+      - run: cargo build -p diskwitness
+      - run: cargo test -p rx-carve
+      - if: always()
+        run: tests/fragments-roundtrip.sh

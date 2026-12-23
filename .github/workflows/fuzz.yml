@@ -1,24 +1,32 @@
 name: Fuzz
 
 # Feeds damaged data to everything that reads disks and files.
+# Started by hand, it is the long run: GitHub stops a job after 6 hours, so the
+# time is split over five rounds, one after another, and each round goes on
+# from what the round before it learned.
 on:
   pull_request:
     paths: ["crates/**", "fuzz/**", ".github/workflows/fuzz.yml"]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes for each of the four tests, split over 5 rounds (1440 = 24 hours; at most 1650)
+        default: "1440"
 
 permissions:
   contents: read
 
 jobs:
   fuzz:
+    if: github.event_name != 'workflow_dispatch'
     name: fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        target: [filesystems, containers, files]
+        target: [filesystems, containers, files, tapes]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -42,3 +50,137 @@ jobs:
         with:
           name: fuzz-${{ matrix.target }}
           path: fuzz/artifacts
+
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
+    name: long run, build
+    runs-on: ubuntu-latest
+    outputs:
+      seconds: ${{ steps.time.outputs.seconds }}
+    steps:
+      - id: time
+        env:
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          [[ $MINUTES =~ ^[1-9][0-9]{0,3}$ ]] && [ "$MINUTES" -ge 5 ] && [ "$MINUTES" -le 1650 ] || { echo "::error::minutes must be 5 to 1650"; exit 1; }
+          echo "seconds=$((MINUTES * 60 / 5))" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo install cargo-fuzz --locked
+      - run: sudo apt-get update && sudo apt-get install -y ntfs-3g dosfstools exfatprogs hfsprogs e2fsprogs genisoimage udftools qemu-utils ewf-tools cryptsetup-bin zip
+      # Every round must use the same volumes: the corpus is a list of changes to them.
+      - run: fuzz/seeds.sh seeds
+      - run: |
+          cargo fuzz build
+          mkdir start && mv seeds start/
+          cp fuzz/target/x86_64-unknown-linux-gnu/release/{filesystems,containers,files,tapes} start/
+          tar czf start.tgz -C start .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: start
+          path: start.tgz
+          retention-days: 30
+
+  round-1:
+    needs: prepare
+    name: round 1 (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env: { ROUND: 1, BEFORE: 0 }
+    strategy: &targets
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        target: [filesystems, containers, files, tapes]
+    steps: &round
+      - uses: actions/download-artifact@v4
+        with:
+          name: start
+      - uses: actions/download-artifact@v4
+        if: env.BEFORE != '0'
+        # Without it the round still runs, from the seeds, and says so.
+        continue-on-error: true
+        with:
+          name: corpus-${{ matrix.target }}-${{ env.BEFORE }}
+      - name: Run
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_EACH: ${{ needs.prepare.outputs.seconds }}
+          ASAN_OPTIONS: detect_odr_violation=0
+        run: |
+          tar xzf start.tgz; mkdir -p corpus found
+          export SEED_IMAGES=$PWD/seeds/volumes
+          if [ -f corpus.tgz ]; then tar xzf corpus.tgz; elif [ "$BEFORE" != 0 ]; then echo "::warning::no corpus from round $BEFORE: starting again from the seeds"; fi
+          before=$(ls corpus | wc -l); began=$SECONDS
+          # Keeps going after a find, so that one bug does not end the run.
+          "./$TARGET" corpus "seeds/$TARGET" -fork=4 -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 \
+            -max_total_time="$SECONDS_EACH" -max_len=1000000 -timeout=20 -rss_limit_mb=3500 -artifact_prefix=found/ > run.log 2>&1 && code=0 || code=$?
+          ran=$((SECONDS - began)); grep -E '^#[0-9]+: cov' run.log | tail -3 || true
+          tar czf corpus.tgz corpus
+          bugs=$(find found -type f ! -name 'slow-unit-*' | wc -l)
+          { echo "### $TARGET, round $ROUND"; echo "- Ran $((ran / 60)) min $((ran % 60)) s with 4 workers (asked for $SECONDS_EACH s), exit code $code"
+            echo "- Inputs kept: $before before, $(ls corpus | wc -l) after"
+            echo "- Last line: \`$(grep -E '^#[0-9]+: cov' run.log | tail -1)\`"
+            echo "- Crashes, hangs and memory blow-ups: $bugs; slow inputs (over 10 s): $(find found -name 'slow-unit-*' | wc -l)"
+            grep -hE 'panicked at|^SUMMARY' run.log | sort | uniq -c | sort -rn | head -20 | sed 's/^/    /' || true
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$bugs" != 0 ]; then echo "::error::$bugs input(s) that crash, hang or use too much memory; see the found-$TARGET-$ROUND artifact"; exit 1; fi
+          if [ "$code" != 0 ] || [ "$ran" -lt "$SECONDS_EACH" ]; then tail -60 run.log; echo "::error::the fuzzer stopped early"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corpus-${{ matrix.target }}-${{ env.ROUND }}
+          path: corpus.tgz
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: found-${{ matrix.target }}-${{ env.ROUND }}
+          path: |
+            found
+            run.log
+          retention-days: 30
+
+  # A round that found something is marked as failed, and the next one still runs.
+  round-2:
+    needs: [prepare, round-1]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    name: round 2 (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env: { ROUND: 2, BEFORE: 1 }
+    strategy: *targets
+    steps: *round
+
+  round-3:
+    needs: [prepare, round-2]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    name: round 3 (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env: { ROUND: 3, BEFORE: 2 }
+    strategy: *targets
+    steps: *round
+
+  round-4:
+    needs: [prepare, round-3]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    name: round 4 (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env: { ROUND: 4, BEFORE: 3 }
+    strategy: *targets
+    steps: *round
+
+  round-5:
+    needs: [prepare, round-4]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    name: round 5 (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env: { ROUND: 5, BEFORE: 4 }
+    strategy: *targets
+    steps: *round

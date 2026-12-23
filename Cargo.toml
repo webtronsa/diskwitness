@@ -11,12 +11,15 @@ members = [
     "crates/rx-crypt",
     "crates/rx-forensic",
     "crates/rx-ai",
+    "crates/rx-tidy",
     "crates/rx-cli",
     "crates/rx-gui",
+    "crates/rx-vm",
+    "crates/rx-tape",
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -51,8 +54,11 @@ rx-fs = { path = "crates/rx-fs" }
 rx-ransom = { path = "crates/rx-ransom" }
 rx-forensic = { path = "crates/rx-forensic" }
 rx-ai = { path = "crates/rx-ai" }
+rx-tidy = { path = "crates/rx-tidy" }
 rx-crypt = { path = "crates/rx-crypt" }
 rx-repair = { path = "crates/rx-repair" }
+rx-vm = { path = "crates/rx-vm" }
+rx-tape = { path = "crates/rx-tape" }
 
 [profile.release]
 lto = "thin"

@@ -457,6 +457,10 @@ struct CarvedFile {
     offset: u64,
     len: u64,
     sha256: String,
+    verdict: rx_carve::quality::Verdict,
+    reason: String,
+    /// 2 if it was put together from two places.
+    pieces: usize,
 }
 
 #[derive(Serialize)]
@@ -503,6 +507,7 @@ async fn start_carve(
     out_dir: String,
     types: Vec<String>,
     align: u64,
+    pieces: bool,
 ) -> CmdResult<CarveSummary> {
     let flag = c.fresh();
     blocking(move || {
@@ -523,49 +528,95 @@ async fn start_carve(
             cancel: Some(flag.clone()),
             ..Default::default()
         };
+        use rx_carve::join::{rejoin, Broken, JoinOptions, Piece, Range};
+        use rx_carve::quality::Verdict;
         let files = std::cell::RefCell::new(Vec::<CarvedFile>::new());
         let report = std::cell::RefCell::new(Report::new());
+        let checked = std::cell::RefCell::new(Vec::new());
         let last_pos = std::cell::Cell::new(0u64);
-        let th = std::cell::RefCell::new(Throttle::new());
-        rx_carve::scan(
+        let mut th = Throttle::new();
+        let save = |p: &Piece| {
+            let first = p.ranges[0].offset;
+            let name = format!("f{first:012x}.{}", p.ext);
+            if std::fs::write(out.join(&name), &p.data).is_err() {
+                return;
+            }
+            let hashes = hash_bytes(&p.data);
+            let f = CarvedFile {
+                name: name.clone(),
+                format: p.format,
+                ext: p.ext,
+                offset: first,
+                len: p.data.len() as u64,
+                sha256: hashes.sha256.clone(),
+                verdict: p.quality.verdict,
+                reason: p.quality.reason.clone(),
+                pieces: p.ranges.len(),
+            };
+            let _ = app.emit("rx://carved", f.clone());
+            files.borrow_mut().push(f);
+            checked
+                .borrow_mut()
+                .push((p.quality.clone(), p.ranges.clone()));
+            report.borrow_mut().items.push(RecoveredItem {
+                output_path: name,
+                source: src.describe(),
+                source_offset: Some(first),
+                length: p.data.len() as u64,
+                hashes,
+                method: Method::Carved {
+                    signature: p.format.into(),
+                    validated: p.quality.verdict != Verdict::Damaged,
+                },
+                ai_assisted: false,
+            });
+        };
+        let broken = std::cell::RefCell::new(Vec::new());
+        let mut whole = Vec::new();
+        rx_carve::scan_all(
             &src,
             &carvers,
             &opts,
             |h| {
-                let Ok(data) = src.read_vec(h.offset, h.len as usize) else {
-                    return;
-                };
-                let name = format!("f{:012x}.{}", h.offset, h.ext);
-                if std::fs::write(out.join(&name), &data).is_err() {
-                    return;
+                let quality = rx_carve::quality::check(&src, h);
+                if pieces && quality.verdict == Verdict::Damaged && Broken::joinable(h.format) {
+                    broken.borrow_mut().push(Broken {
+                        offset: h.offset,
+                        format: h.format,
+                        hit: Some((h.clone(), quality)),
+                    });
+                    return false;
                 }
-                let hashes = hash_bytes(&data);
-                let f = CarvedFile {
-                    name: name.clone(),
-                    format: h.format,
-                    ext: h.ext,
+                let range = Range {
                     offset: h.offset,
-                    len: h.len,
-                    sha256: hashes.sha256.clone(),
-                };
-                let _ = app.emit("rx://carved", f.clone());
-                files.borrow_mut().push(f);
-                report.borrow_mut().items.push(RecoveredItem {
-                    output_path: name,
-                    source: src.describe(),
-                    source_offset: Some(h.offset),
                     length: h.len,
-                    hashes,
-                    method: Method::Carved {
-                        signature: h.format.into(),
-                        validated: true,
-                    },
-                    ai_assisted: false,
-                });
+                };
+                if quality.verdict == Verdict::Complete {
+                    whole.push(range);
+                }
+                if let Ok(data) = src.read_vec(h.offset, h.len as usize) {
+                    save(&Piece {
+                        format: h.format,
+                        ext: h.ext,
+                        ranges: vec![range],
+                        data,
+                        quality,
+                    });
+                }
+                true
+            },
+            |offset, format| {
+                if pieces && Broken::joinable(format) {
+                    broken.borrow_mut().push(Broken {
+                        offset,
+                        format,
+                        hit: None,
+                    });
+                }
             },
             |pos| {
                 last_pos.set(pos);
-                if th.borrow_mut().ready() {
+                if th.ready() {
                     emit(
                         &app,
                         Progress {
@@ -579,9 +630,45 @@ async fn start_carve(
                 }
             },
         );
-        let _ = report
-            .borrow()
-            .write_json(&out.join("diskwitness-report.json"));
+        if pieces {
+            let mut th = Throttle::new();
+            let opts = JoinOptions {
+                cancel: Some(flag.clone()),
+                ..Default::default()
+            };
+            rejoin(
+                &src,
+                broken.into_inner(),
+                &whole,
+                &opts,
+                |p| save(&p),
+                |i, all| {
+                    if th.ready() {
+                        emit(
+                            &app,
+                            Progress {
+                                task: "join",
+                                pos: i as u64,
+                                total: all as u64,
+                                found: files.borrow().len() as u64,
+                                message: String::new(),
+                            },
+                        );
+                    }
+                },
+            );
+        }
+        let mut json = serde_json::to_value(&*report.borrow()).map_err(err)?;
+        let items = json["items"].as_array_mut().into_iter().flatten();
+        for (item, (quality, ranges)) in items.zip(checked.borrow().iter()) {
+            item["quality"] = serde_json::to_value(quality).map_err(err)?;
+            item["ranges"] = serde_json::to_value(ranges).map_err(err)?;
+        }
+        std::fs::write(
+            out.join("diskwitness-report.json"),
+            serde_json::to_vec_pretty(&json).map_err(err)?,
+        )
+        .map_err(err)?;
         Ok(CarveSummary {
             out_dir,
             files: files.into_inner(),
@@ -769,6 +856,325 @@ async fn start_image(
             )?;
         }
         Ok(Imaged { map: m, e01: None })
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ virtual machines
+
+#[derive(Serialize)]
+struct VmApp {
+    #[serde(flatten)]
+    app: rx_vm::machines::Detected,
+    formats: &'static [rx_vm::Format],
+    machines: Vec<rx_vm::Machine>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn vm_apps() -> CmdResult<Vec<VmApp>> {
+    blocking(|| {
+        Ok(rx_vm::detect()
+            .into_iter()
+            .map(|d| {
+                let (machines, error) = match d.tool.as_ref().map(|_| rx_vm::list(d.app)) {
+                    Some(Ok(m)) => (m, None),
+                    Some(Err(e)) => (vec![], Some(format!("{e:#}"))),
+                    None => (vec![], None),
+                };
+                VmApp {
+                    formats: d.app.formats(),
+                    app: d,
+                    machines,
+                    error,
+                }
+            })
+            .collect())
+    })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+struct VmCopy {
+    source: String,
+    out: String,
+    format: String,
+    verify: bool,
+    decrypted: bool,
+    anyway: bool,
+}
+
+impl VmCopy {
+    fn options(&self) -> CmdResult<rx_vm::Options> {
+        let format = rx_vm::Format::parse(&self.format).ok_or("unknown kind of virtual disk")?;
+        guard_output(&self.source, Path::new(&self.out))?;
+        Ok(rx_vm::Options {
+            verify: self.verify,
+            decrypted: self.decrypted,
+            even_if_tight: self.anyway,
+            ..rx_vm::Options::new(&self.source, &self.out, format)
+        })
+    }
+}
+
+#[tauri::command]
+async fn vm_check(copy: VmCopy) -> CmdResult<rx_vm::convert::Check> {
+    blocking(move || rx_vm::check(&copy.options()?).map_err(err)).await
+}
+
+/// `None` when stopped; the unfinished file is removed.
+#[tauri::command]
+async fn vm_convert(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    case: State<'_, CaseState>,
+    copy: VmCopy,
+) -> CmdResult<Option<rx_vm::Converted>> {
+    let flag = c.fresh();
+    let case = case.0.clone();
+    blocking(move || {
+        let o = copy.options()?;
+        case_log(
+            &case,
+            "copy to a virtual disk started",
+            &format!("{} to {}", copy.source, copy.out),
+        )?;
+        let mut th = Throttle::new();
+        let r = rx_vm::convert(&o, |step, pos, total| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "vm",
+                        pos,
+                        total,
+                        found: 0,
+                        message: step.into(),
+                    },
+                );
+            }
+            !flag.load(Ordering::Relaxed)
+        });
+        let note = match &r {
+            Ok(Some(d)) => format!(
+                "SHA-256 of the disk inside {}; {} unreadable bytes",
+                d.sha256, d.unreadable_bytes
+            ),
+            Ok(None) => "stopped, unfinished file removed".into(),
+            Err(e) => format!("failed: {e:#}"),
+        };
+        case_log(
+            &case,
+            "copy to a virtual disk finished",
+            &format!("{}: {note}", copy.out),
+        )?;
+        r.map_err(err)
+    })
+    .await
+}
+
+/// Attaches to the machine `id`, or to a new one called `name`.
+#[tauri::command]
+async fn vm_attach(
+    case: State<'_, CaseState>,
+    disk: PathBuf,
+    app: String,
+    id: Option<String>,
+    name: Option<String>,
+    memory_mb: Option<u32>,
+) -> CmdResult<rx_vm::Attached> {
+    let case = case.0.clone();
+    blocking(move || {
+        let app = rx_vm::App::parse(&app).ok_or("unknown program")?;
+        let to = match (id, name) {
+            (Some(id), _) => rx_vm::Target::Existing(id),
+            (None, Some(name)) => rx_vm::Target::New {
+                name: name.trim().into(),
+                memory_mb: memory_mb.unwrap_or(rx_vm::machines::MEMORY_MB),
+                folder: None,
+            },
+            _ => return Err("choose a virtual machine".into()),
+        };
+        let a = rx_vm::attach(&disk, app, &to).map_err(err)?;
+        case_log(&case, "virtual disk attached", &a.done.join("; "))?;
+        Ok(a)
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ backup tapes
+
+/// Tape drives that answer.
+#[tauri::command]
+async fn tape_drives() -> CmdResult<Vec<String>> {
+    blocking(|| {
+        Ok((0..8)
+            .map(|n| {
+                if cfg!(windows) {
+                    format!(r"\\.\Tape{n}")
+                } else {
+                    format!("/dev/nst{n}")
+                }
+            })
+            .filter(|p| std::fs::File::open(p).is_ok())
+            .collect())
+    })
+    .await
+}
+
+#[derive(Default, Serialize)]
+struct TapeResult {
+    items: Vec<TapeItem>,
+    files: u64,
+    bytes: u64,
+    problems: u64,
+    saved: u64,
+    notes: Vec<String>,
+    stopped: bool,
+    /// Why reading ended early.
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TapeItem {
+    #[serde(flatten)]
+    entry: rx_tape::Entry,
+    problem: Option<String>,
+    saved: Option<PathBuf>,
+}
+
+/// Passes everything on until the user stops.
+struct UntilStopped<'a> {
+    to: rx_tape::Save<'a>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A file was started and not finished.
+    open: bool,
+}
+
+impl UntilStopped<'_> {
+    fn go_on(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.stop.load(Ordering::Relaxed), "stopped");
+        Ok(())
+    }
+}
+
+impl rx_tape::Sink for UntilStopped<'_> {
+    fn start(&mut self, e: &rx_tape::Entry) -> anyhow::Result<bool> {
+        self.go_on()?;
+        let r = self.to.start(e)?;
+        self.open = true;
+        Ok(r)
+    }
+    fn write(&mut self, at: u64, data: &[u8]) -> anyhow::Result<()> {
+        self.go_on()?;
+        self.to.write(at, data)
+    }
+    fn finish(&mut self, size: Option<u64>, damage: Option<&str>) -> anyhow::Result<()> {
+        self.open = false;
+        self.to.finish(size, damage)
+    }
+    fn note(&mut self, text: String) {
+        self.to.note(text)
+    }
+}
+
+/// Lists the files on a tape, or with `out` copies them there.
+#[tauri::command]
+async fn tape_read(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    case: State<'_, CaseState>,
+    sources: Vec<PathBuf>,
+    out: Option<PathBuf>,
+    filter: String,
+    older: bool,
+) -> CmdResult<TapeResult> {
+    const MOST: usize = 20_000;
+    let flag = c.fresh();
+    let case = case.0.clone();
+    blocking(move || {
+        let from = sources
+            .iter()
+            .map(|s| s.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut reels = Vec::new();
+        for s in &sources {
+            if let Some(out) = &out {
+                guard_output(&s.display().to_string(), out)?;
+            }
+            reels.extend(rx_tape::open(s, 65536).map_err(err)?);
+        }
+        if let Some(out) = &out {
+            let what = format!("{from} to {}", out.display());
+            case_log(&case, "copying files from tape started", &what)?;
+        }
+        let filter = filter.trim().to_lowercase();
+        let result = std::cell::RefCell::new(TapeResult::default());
+        let mut th = Throttle::new();
+        let save = rx_tape::Save::new(
+            out.as_deref(),
+            |e| filter.is_empty() || e.path.to_lowercase().contains(&filter),
+            |e, problem, saved| {
+                let r = &mut *result.borrow_mut();
+                if matches!(e.kind, rx_tape::Kind::File | rx_tape::Kind::Hardlink) {
+                    r.files += 1;
+                    r.saved += saved.is_some() as u64;
+                }
+                r.bytes = r.bytes.saturating_add(e.size);
+                r.problems += problem.is_some() as u64;
+                if r.items.len() < MOST && e.kind != rx_tape::Kind::Folder {
+                    r.items.push(TapeItem {
+                        entry: e.clone(),
+                        problem: problem.map(str::to_string),
+                        saved: saved.map(Path::to_path_buf),
+                    });
+                }
+                if th.ready() {
+                    emit(
+                        &app,
+                        Progress {
+                            task: "tape",
+                            pos: r.bytes,
+                            total: 0,
+                            found: r.files,
+                            message: e.path.clone(),
+                        },
+                    );
+                }
+            },
+            |n| {
+                let r = &mut *result.borrow_mut();
+                if r.notes.len() < 200 {
+                    r.notes.push(n);
+                }
+            },
+        )
+        .map_err(err)?;
+        let mut sink = UntilStopped {
+            to: save,
+            stop: flag.clone(),
+            open: false,
+        };
+        let end = rx_tape::read(&mut reels, &rx_tape::Options { older }, &mut sink);
+        if sink.open {
+            let _ = rx_tape::Sink::finish(&mut sink, None, Some("not read to its end"));
+        }
+        drop(sink);
+        let mut r = result.into_inner();
+        r.stopped = flag.load(Ordering::Relaxed);
+        r.error = end.err().filter(|_| !r.stopped).map(|e| format!("{e:#}"));
+        if out.is_some() {
+            let what = format!(
+                "{} of {} file(s) from {from}, {} with problems{}",
+                r.saved,
+                r.files,
+                r.problems,
+                if r.stopped { "; stopped" } else { "" }
+            );
+            case_log(&case, "copying files from tape finished", &what)?;
+        }
+        Ok(r)
     })
     .await
 }
@@ -1085,6 +1491,8 @@ async fn fs_scan(
 struct FsRecoverSummary {
     out_dir: String,
     saved: usize,
+    /// Of those saved, how many may not hold their old contents.
+    unsure: usize,
     failed: Vec<String>,
     cancelled: bool,
 }
@@ -1146,6 +1554,7 @@ async fn fs_recover(
             .len()
             > 1;
         let mut report = Report::new();
+        let mut unsure = 0;
         let mut failed = Vec::new();
         let total = ids.len() as u64;
         let mut th = Throttle::new();
@@ -1172,6 +1581,11 @@ async fn fs_recover(
             if multi {
                 rel.push(format!("volume-{}", e.volume_offset));
             }
+            // From a deleted shadow copy, and the space was used since.
+            let sure = e.trust == rx_media::overlay::Trust::Good;
+            if !sure {
+                rel.push("not-certain");
+            }
             rel.push(safe_rel(&e.path));
             let mut dest = out.join(&rel);
             let mut k = 1;
@@ -1190,6 +1604,7 @@ async fn fs_recover(
             })();
             match res {
                 Ok(()) => {
+                    unsure += !sure as usize;
                     let (hashes, length) = hash_file(&dest).map_err(err)?;
                     report.items.push(RecoveredItem {
                         output_path: dest.display().to_string(),
@@ -1224,6 +1639,7 @@ async fn fs_recover(
         Ok(FsRecoverSummary {
             out_dir,
             saved: report.items.len(),
+            unsure,
             failed,
             cancelled: flag.load(Ordering::Relaxed),
         })
@@ -1381,6 +1797,32 @@ async fn snapshots_in(path: String) -> CmdResult<Vec<rx_fs::vss::Snapshot>> {
     blocking(move || rx_fs::vss::list(Path::new(&path)).map_err(err)).await
 }
 
+/// Look for deleted shadow copies as well. Reads the whole drive once.
+#[tauri::command]
+async fn snapshots_search(app: AppHandle, path: String) -> CmdResult<Vec<rx_fs::vss::Snapshot>> {
+    blocking(move || {
+        let path = Path::new(&path);
+        let mut th = Throttle::new();
+        rx_fs::vss::search(path, &mut |pos, total| {
+            if th.ready() {
+                emit(
+                    &app,
+                    Progress {
+                        task: "snapshots",
+                        pos,
+                        total,
+                        found: 0,
+                        message: String::new(),
+                    },
+                );
+            }
+        })
+        .map_err(err)?;
+        rx_fs::vss::list(path).map_err(err)
+    })
+    .await
+}
+
 /// Show the drive as it was in a shadow copy; no number: as it is now.
 #[tauri::command]
 async fn snapshot_show(path: String, number: Option<usize>) -> CmdResult<()> {
@@ -1523,6 +1965,8 @@ async fn partitions_restore(
 
 #[derive(Serialize)]
 struct JournalInfo {
+    /// A change to partitions, which can also be finished if it was interrupted.
+    change: bool,
     title: String,
     target: String,
     state: String,
@@ -1533,8 +1977,21 @@ struct JournalInfo {
 #[tauri::command]
 async fn repair_journal(path: String) -> CmdResult<JournalInfo> {
     blocking(move || {
-        let j = rx_repair::load_journal(Path::new(&path)).map_err(err)?;
+        let file = Path::new(&path);
+        if rx_repair::change::is_journal(file) {
+            let j = rx_repair::change::Log::open(file).map_err(|e| format!("{e:#}"))?;
+            return Ok(JournalInfo {
+                change: true,
+                title: j.head.change.title.clone(),
+                target: j.head.target.clone(),
+                state: j.state().into(),
+                created_unix: j.head.created_unix,
+                ranges: 0,
+            });
+        }
+        let j = rx_repair::load_journal(file).map_err(err)?;
         Ok(JournalInfo {
+            change: false,
             title: j.title,
             target: j.target,
             state: j.state,
@@ -1548,6 +2005,171 @@ async fn repair_journal(path: String) -> CmdResult<JournalInfo> {
 #[tauri::command]
 async fn repair_undo(path: String) -> CmdResult<rx_repair::UndoReport> {
     blocking(move || rx_repair::undo(Path::new(&path), None).map_err(err)).await
+}
+
+// ------------------------------------------------------------ change partitions
+
+/// The change last shown to the user. Only that one can be carried out.
+#[derive(Default)]
+struct ShownChange(Arc<std::sync::Mutex<Option<PlannedChange>>>);
+
+struct PlannedChange {
+    source: String,
+    op: rx_repair::partition::Op,
+    change: rx_repair::change::Change,
+}
+
+#[derive(Serialize)]
+struct ChangeView {
+    title: String,
+    steps: Vec<String>,
+    warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ChangeDone {
+    journal: String,
+    /// The system still uses the old partition table.
+    restart: bool,
+}
+
+impl From<rx_repair::change::Outcome> for ChangeDone {
+    fn from(o: rx_repair::change::Outcome) -> Self {
+        ChangeDone {
+            journal: o.journal.display().to_string(),
+            restart: o.restart,
+        }
+    }
+}
+
+fn change_progress(app: &AppHandle) -> impl FnMut(u64, u64) + '_ {
+    let mut th = Throttle::new();
+    move |pos, total| {
+        if th.ready() || pos == total {
+            emit(
+                app,
+                Progress {
+                    task: "change",
+                    pos,
+                    total,
+                    found: 0,
+                    message: "Copying the partition and checking each piece".into(),
+                },
+            );
+        }
+    }
+}
+
+/// Work out a change to a drive's partitions. Nothing is written.
+#[tauri::command]
+async fn change_preview(
+    shown: State<'_, ShownChange>,
+    source: String,
+    kind: String,
+    partition: usize,
+    value: String,
+) -> CmdResult<ChangeView> {
+    use rx_repair::partition::{parse_size, preview, Op, Size};
+    let shown = shown.0.clone();
+    blocking(move || {
+        *shown.lock().unwrap() = None;
+        let op = match kind.as_str() {
+            "gpt" => Op::ToGpt,
+            "mbr" => Op::ToMbr,
+            "resize" => Op::Resize {
+                index: partition,
+                size: match value.trim() {
+                    "max" => Size::Max,
+                    "min" => Size::Min,
+                    v => Size::Bytes(parse_size(v).map_err(err)?),
+                },
+            },
+            "move" => Op::Move {
+                index: partition,
+                to: parse_size(&value).map_err(err)?,
+            },
+            _ => return Err("unknown change".into()),
+        };
+        let change = preview(&source, &op).map_err(|e| format!("{e:#}"))?;
+        let view = ChangeView {
+            title: change.title.clone(),
+            steps: change.steps.clone(),
+            warnings: change.warnings.clone(),
+        };
+        *shown.lock().unwrap() = Some(PlannedChange { source, op, change });
+        Ok(view)
+    })
+    .await
+}
+
+/// Carry out the change that was shown.
+#[tauri::command]
+async fn change_apply(
+    app: AppHandle,
+    shown: State<'_, ShownChange>,
+    case: State<'_, CaseState>,
+    source: String,
+    journal_dir: String,
+) -> CmdResult<ChangeDone> {
+    let plan = shown.0.lock().unwrap().take();
+    let case = case.0.clone();
+    blocking(move || {
+        let p = plan
+            .filter(|p| p.source == source)
+            .ok_or("Look at the change again before it is made.")?;
+        let dir = PathBuf::from(&journal_dir);
+        guard_output(&source, &dir)?;
+        let what = format!("{} on {source}", p.change.title);
+        logged(
+            &case,
+            "partition change",
+            &what,
+            || {
+                let mut say = change_progress(&app);
+                rx_repair::partition::apply(&source, &p.op, &p.change, &dir, &mut say)
+                    .map(ChangeDone::from)
+                    .map_err(|e| format!("{e:#}"))
+            },
+            |d| format!("done; undo journal {}", d.journal),
+        )
+    })
+    .await
+}
+
+/// Finish an interrupted change, or take one back.
+#[tauri::command]
+async fn change_continue(
+    app: AppHandle,
+    case: State<'_, CaseState>,
+    path: String,
+    undo: bool,
+) -> CmdResult<ChangeDone> {
+    use rx_repair::change::{resume, undo as take_back};
+    let case = case.0.clone();
+    blocking(move || {
+        let action = if undo {
+            "undo of a partition change"
+        } else {
+            "finishing a partition change"
+        };
+        logged(
+            &case,
+            action,
+            &path,
+            || {
+                let mut say = change_progress(&app);
+                let journal = Path::new(&path);
+                let r = if undo {
+                    take_back(journal, None, &mut say)
+                } else {
+                    resume(journal, None, &mut say)
+                };
+                r.map(ChangeDone::from).map_err(|e| format!("{e:#}"))
+            },
+            |_| "done".into(),
+        )
+    })
+    .await
 }
 
 // ------------------------------------------------------------ evidence tools
@@ -1956,6 +2578,161 @@ async fn evidence_hashes(
     .await
 }
 
+// ------------------------------------------------------------------ upkeep
+
+fn tidy_progress(app: AppHandle, task: &'static str) -> impl FnMut(rx_tidy::dupes::Progress) {
+    let mut th = Throttle::new();
+    move |p| {
+        if th.ready() {
+            emit(
+                &app,
+                Progress {
+                    task,
+                    pos: p.done,
+                    total: p.total,
+                    found: 0,
+                    message: format!("{}|{}", p.stage, p.path.display()),
+                },
+            );
+        }
+    }
+}
+
+#[tauri::command]
+async fn dupes_find(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    folders: Vec<PathBuf>,
+    min_size: u64,
+) -> CmdResult<rx_tidy::dupes::Found> {
+    let flag = c.fresh();
+    blocking(move || {
+        rx_tidy::dupes::find(&folders, min_size, &flag, tidy_progress(app, "dupes")).map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn dupes_remove(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    jobs: Vec<rx_tidy::dupes::Removal>,
+) -> CmdResult<rx_tidy::dupes::Removed> {
+    let flag = c.fresh();
+    blocking(move || rx_tidy::dupes::remove(&jobs, &flag, tidy_progress(app, "dupes")).map_err(err))
+        .await
+}
+
+#[tauri::command]
+async fn startup_list() -> CmdResult<rx_tidy::startup::Listing> {
+    blocking(|| rx_tidy::startup::list().map_err(err)).await
+}
+
+#[tauri::command]
+async fn startup_set(id: String, mode: String) -> CmdResult<rx_tidy::startup::Item> {
+    blocking(move || rx_tidy::startup::set(&id, &mode).map_err(err)).await
+}
+
+/// macOS keeps login items for itself; this opens the page that changes them.
+#[tauri::command]
+fn open_login_items() -> CmdResult<()> {
+    std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+        .spawn()
+        .map(|_| ())
+        .map_err(err)
+}
+
+#[derive(Serialize)]
+struct BootView {
+    #[serde(flatten)]
+    install: rx_tidy::boot::Install,
+    steps: Vec<rx_tidy::boot::Step>,
+}
+
+#[derive(Serialize)]
+struct BootCheck {
+    installs: Vec<BootView>,
+    locked: Vec<String>,
+}
+
+#[tauri::command]
+async fn boot_check() -> CmdResult<BootCheck> {
+    blocking(|| {
+        let c = rx_tidy::boot::check().map_err(err)?;
+        Ok(BootCheck {
+            installs: c
+                .installs
+                .into_iter()
+                .map(|install| BootView {
+                    steps: rx_tidy::boot::steps(&install),
+                    install,
+                })
+                .collect(),
+            locked: c.locked,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn boot_run(
+    app: AppHandle,
+    letter: String,
+    fix: rx_tidy::boot::Fix,
+) -> CmdResult<rx_tidy::boot::Outcome> {
+    blocking(move || {
+        rx_tidy::boot::run(&letter, fix, |l| {
+            emit(
+                &app,
+                Progress {
+                    task: "boot",
+                    pos: 0,
+                    total: 0,
+                    found: 0,
+                    message: l.into(),
+                },
+            )
+        })
+        .map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+fn boot_sheet(out: Option<PathBuf>) -> CmdResult<&'static str> {
+    let text = rx_tidy::boot::recovery_sheet();
+    if let Some(p) = out {
+        std::fs::write(p, text.replace('\n', "\r\n")).map_err(err)?;
+    }
+    Ok(text)
+}
+
+#[tauri::command]
+async fn boot_ask(
+    app: AppHandle,
+    c: State<'_, Cancel>,
+    ai: State<'_, AiState>,
+    letter: String,
+    question: String,
+) -> CmdResult<rx_ai::BootAdvice> {
+    with_ai(app, c, ai, move |h, stop, rep| {
+        rep("Thinking", 0, 0);
+        let c = rx_tidy::boot::check()?;
+        let i = c
+            .installs
+            .iter()
+            .find(|i| i.letter == letter)
+            .ok_or_else(|| anyhow::anyhow!("that Windows is no longer there"))?;
+        let commands: Vec<_> = rx_tidy::boot::steps(i)
+            .iter()
+            .map(|s| (s.fix.id().to_string(), s.about.to_string()))
+            .collect();
+        h.boot_help(&rx_tidy::boot::facts(i), &question, &commands, stop)
+    })
+    .await
+}
+
 // ------------------------------------------------------------------ AI helper
 
 /// The engine, started at the first question and kept until the app closes.
@@ -2130,6 +2907,7 @@ fn main() {
         .manage(Cancel::default())
         .manage(FsState::default())
         .manage(CaseState::default())
+        .manage(ShownChange::default())
         .manage(AiState::default())
         .invoke_handler(tauri::generate_handler![
             system_info,
@@ -2144,6 +2922,12 @@ fn main() {
             list_carvers,
             start_carve,
             start_image,
+            tape_drives,
+            tape_read,
+            vm_apps,
+            vm_check,
+            vm_convert,
+            vm_attach,
             surface_scan,
             recycle_scan,
             recycle_restore,
@@ -2161,6 +2945,7 @@ fn main() {
             bitlocker_unlock,
             bitlocker_lock,
             snapshots_in,
+            snapshots_search,
             snapshot_show,
             repair_check,
             repair_apply,
@@ -2169,6 +2954,9 @@ fn main() {
             partitions_restore,
             repair_journal,
             repair_undo,
+            change_preview,
+            change_apply,
+            change_continue,
             case_new,
             case_open,
             case_close,
@@ -2180,6 +2968,15 @@ fn main() {
             evidence_timeline,
             evidence_hashes,
             evidence_activity,
+            dupes_find,
+            dupes_remove,
+            startup_list,
+            startup_set,
+            open_login_items,
+            boot_check,
+            boot_run,
+            boot_sheet,
+            boot_ask,
             ai_status,
             ai_setup,
             ai_ask,

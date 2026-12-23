@@ -8,7 +8,7 @@
 use crate::undelete::{percent, utf16, utf16_bytes, Chance, Entry, Extent, Options, Progress};
 use crate::{filetime_to_unix, le16, le32, le64};
 use anyhow::{bail, Context, Result};
-use rx_media::BlockSource;
+use rx_media::{overlay::Trust, BlockSource};
 use std::collections::HashMap;
 
 const ROOT: u64 = 5;
@@ -20,6 +20,10 @@ pub struct Run {
     pub lcn: Option<u64>,
     pub len: u64,
 }
+
+/// No drive has more clusters than this. Larger numbers come from damage, and
+/// refusing them keeps positions in bytes within 64 bits.
+const MOST_CLUSTERS: u64 = 1 << 40;
 
 /// Decode an NTFS mapping-pairs (runlist) array.
 pub fn decode_runs(b: &[u8]) -> Vec<Run> {
@@ -41,6 +45,9 @@ pub fn decode_runs(b: &[u8]) -> Vec<Run> {
             len |= (x as u64) << (8 * k);
         }
         i += ll;
+        if len > MOST_CLUSTERS {
+            break;
+        }
         if ol == 0 {
             runs.push(Run { lcn: None, len });
             continue;
@@ -53,8 +60,8 @@ pub fn decode_runs(b: &[u8]) -> Vec<Run> {
         let shift = 64 - 8 * ol as u32;
         off = (off << shift) >> shift;
         i += ol;
-        lcn += off;
-        if lcn < 0 {
+        lcn = lcn.wrapping_add(off);
+        if !(0..=MOST_CLUSTERS as i64).contains(&lcn) {
             break;
         }
         runs.push(Run {
@@ -125,6 +132,8 @@ struct Record {
     si_modified: Option<u64>,
     data: Option<DataAttr>,
     has_attr_list: bool,
+    /// The record of a shadow copy is lost, and this is a later one.
+    later: bool,
 }
 
 impl Record {
@@ -231,14 +240,20 @@ struct Volume<'a> {
 
 impl Volume<'_> {
     fn read_runs(&self, runs: &[Run], size: u64) -> Result<Vec<u8>> {
-        let mut out = Vec::with_capacity(size as usize);
+        let mut out = Vec::new();
         for r in runs {
             if out.len() as u64 >= size {
                 break;
             }
             let bytes = (r.len * self.cluster).min(size - out.len() as u64) as usize;
             match r.lcn {
-                Some(l) => out.extend(self.src.read_vec(l * self.cluster, bytes)?),
+                Some(l) => {
+                    let b = self.src.read_vec(l * self.cluster, bytes)?;
+                    out.extend(&b);
+                    if b.len() < bytes {
+                        break; // the volume ends here
+                    }
+                }
                 None => out.resize(out.len() + bytes, 0),
             }
         }
@@ -268,7 +283,7 @@ pub(crate) fn mft_sample(src: &dyn BlockSource, samples: u64) -> Option<(u64, u6
     }
     let data = parse_record(&r0)?.data?;
     let runs = runs_of(&data);
-    let total = data.size / rec_size;
+    let total = data.size.min(src.size()) / rec_size;
     let (mut good, mut bad) = (0, 0);
     for i in 0..samples.min(total) {
         let n = total * i / samples.min(total);
@@ -311,16 +326,18 @@ pub fn scan(
     }
     let bps = le16(&boot, 11) as u64;
     let spc = match boot[13] {
-        0 => bail!("invalid sectors per cluster"),
-        v if v > 0x80 => 1u64 << (256 - v as u32),
+        v if v > 0x80 => 1u64.checked_shl(256 - v as u32).unwrap_or(0),
         v => v as u64,
     };
-    let cluster = bps * spc;
+    let cluster = bps.saturating_mul(spc);
+    if !(256..=2 << 20).contains(&cluster) {
+        bail!("implausible cluster size");
+    }
     let rs = boot[0x40] as i8;
     let rec_size = if rs > 0 {
         rs as u64 * cluster
     } else {
-        1u64 << (-(rs as i32)) as u32
+        1u64.checked_shl(-(rs as i32) as u32).unwrap_or(0)
     };
     if !(512..=65536).contains(&rec_size) {
         bail!("implausible MFT record size {rec_size}");
@@ -330,7 +347,7 @@ pub fn scan(
 
     // $MFT's own record tells us where the rest of the MFT lives.
     let mut r0 = src
-        .read_full(mft_lcn * cluster, rec_size as usize)
+        .read_full(mft_lcn.saturating_mul(cluster), rec_size as usize)
         .context("reading $MFT record")?;
     if !fixup(&mut r0) {
         bail!("$MFT record 0 is damaged (try the $MFTMirr or a carving scan)");
@@ -341,7 +358,8 @@ pub fn scan(
     let mft_size = mft_data.size;
     // Heavily fragmented MFTs keep extra runs in extension records; pick them
     // up from the first extent once it is readable.
-    let total = mft_size / rec_size;
+    // The table cannot be larger than the volume, whatever its record says.
+    let total = mft_size.min(src.size()) / rec_size;
     let read_rec = |runs: &[Run], n: u64| -> Option<Vec<u8>> {
         let mut byte = n * rec_size;
         for r in runs {
@@ -381,6 +399,7 @@ pub fn scan(
     // Pass 1: read every record.
     let mut records: HashMap<u64, Record> = HashMap::new();
     let mut extensions: HashMap<u64, Vec<DataAttr>> = HashMap::new();
+    let mut any_later = false;
     let per_chunk = ((1u64 << 20) / rec_size).max(1);
     let mut n = 0u64;
     let mut run_iter = mft_runs.iter();
@@ -401,6 +420,12 @@ pub fn scan(
             }
         }
         let (off, left) = cur.unwrap();
+        if off >= src.size() {
+            // The rest of this run lies past the end: nothing to read.
+            n += left / rec_size;
+            cur = None;
+            continue;
+        }
         let count = per_chunk.min(left / rec_size).min(total - n);
         let chunk = match src.read_vec(off, (count * rec_size) as usize) {
             Ok(c) => c,
@@ -411,13 +436,16 @@ pub fn scan(
                 continue;
             }
         };
-        for k in 0..count {
-            let mut b = chunk[(k * rec_size) as usize..((k + 1) * rec_size) as usize].to_vec();
-            let num = n + k;
+        // Shorter than asked for where the volume ends.
+        for (k, b) in chunk.chunks_exact(rec_size as usize).enumerate() {
+            let mut b = b.to_vec();
+            let num = n + k as u64;
             if !fixup(&mut b) {
                 continue;
             }
-            if let Some(r) = parse_record(&b) {
+            if let Some(mut r) = parse_record(&b) {
+                r.later = src.trust(off + k as u64 * rec_size, rec_size) == Trust::Lost;
+                any_later |= r.later;
                 if r.is_ext {
                     if let Some(d) = r.data {
                         extensions.entry(r.base).or_default().push(d);
@@ -445,14 +473,17 @@ pub fn scan(
         }
     }
 
-    // $Bitmap (record 6) marks allocated clusters.
+    // $Bitmap (record 6) marks allocated clusters. It never needs more than a
+    // bit for each cluster there is; its own size may be damaged.
+    let clusters = src.size() / cluster + 1;
+    let bitmap_len = clusters.div_ceil(8);
     let bitmap: Option<Vec<u8>> =
         records
             .get(&6)
             .and_then(|r| r.data.as_ref())
             .and_then(|d| match &d.resident {
                 Some(v) => Some(v.clone()),
-                None => vol.read_runs(&runs_of(d), d.size).ok(),
+                None => vol.read_runs(&runs_of(d), d.size.min(bitmap_len)).ok(),
             });
     let allocated = |lcn: u64| -> Option<bool> {
         let b = bitmap.as_ref()?;
@@ -504,6 +535,10 @@ pub fn scan(
             continue;
         }
         let mut notes: Vec<&str> = Vec::new();
+        if any_later && later(&records, r) {
+            e.trust = Trust::Unsure;
+            notes.push("not certain: its old file record or folder was overwritten, so a later one was used");
+        }
         match &r.data {
             Some(d) if d.resident.is_some() => {
                 e.size = d.size;
@@ -515,7 +550,7 @@ pub fn scan(
                 e.size = d.size;
                 let runs = runs_of(d);
                 let (mut used, mut free) = (0u64, 0u64);
-                let need = d.size.div_ceil(cluster);
+                let need = d.size.div_ceil(cluster).min(clusters);
                 for run in &runs {
                     match run.lcn {
                         Some(l) => {
@@ -524,15 +559,12 @@ pub fn scan(
                                 len: run.len * cluster,
                                 sparse: false,
                             });
-                            for c in l..l + run.len {
-                                if used >= need {
-                                    break;
-                                }
-                                used += 1;
-                                match allocated(c) {
-                                    Some(false) => free += 1,
-                                    Some(true) => {}
-                                    None => free += 1,
+                            let n = run.len.min(need - used);
+                            used += n;
+                            // Clusters past the end of the volume are not there.
+                            for c in l..(l + n).min(clusters) {
+                                if allocated(c) != Some(true) {
+                                    free += 1;
                                 }
                             }
                         }
@@ -543,7 +575,9 @@ pub fn scan(
                         }),
                     }
                 }
-                let mapped: u64 = runs.iter().map(|x| x.len * cluster).sum();
+                let mapped = runs
+                    .iter()
+                    .fold(0u64, |n, x| n.saturating_add(x.len * cluster));
                 if mapped < d.size {
                     notes.push("part of the cluster map is missing; the tail will be cut short");
                 }
@@ -555,6 +589,7 @@ pub fn scan(
                 };
                 if d.flags & 0x0001 != 0 {
                     notes.push("NTFS-compressed: raw clusters are recovered but not decompressed");
+                    e.at_most_partial();
                 }
                 if d.flags & 0x4000 != 0 {
                     notes.push("EFS-encrypted: needs the owner's certificate to open");
@@ -571,6 +606,22 @@ pub fn scan(
         out.push(e);
     }
     Ok((label, out))
+}
+
+/// Whether the record of a file or of a folder it is in is a later one.
+fn later(recs: &HashMap<u64, Record>, r: &Record) -> bool {
+    let mut r = r;
+    for _ in 0..64 {
+        if r.later {
+            return true;
+        }
+        let up = r.best_name().map_or(ROOT, |n| n.parent);
+        match recs.get(&up).filter(|_| up != ROOT) {
+            Some(next) => r = next,
+            None => break,
+        }
+    }
+    false
 }
 
 fn folder_path(

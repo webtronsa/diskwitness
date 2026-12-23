@@ -1,0 +1,17 @@
+[package]
+name = "rx-tape"
+description = "DiskWitness tapes: read tape drives and tape images holding tar, LTFS and Microsoft Tape Format backups"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true

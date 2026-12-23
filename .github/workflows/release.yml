@@ -13,7 +13,8 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    # Builds for both kinds of Mac; GitHub has more Intel ones free.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

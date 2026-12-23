@@ -6,15 +6,20 @@
 //! since. A block that did not change until a later copy was made is in that
 //! later copy, and one that never changed is still in the volume itself.
 //! Follows the format description published by the libvshadow project.
+//!
+//! Copies that were deleted are looked for by [`search`], see [`deleted`].
+
+mod deleted;
 
 use crate::{filetime_to_unix, le16, le32, le64};
 use anyhow::{bail, Context, Result};
-use rx_media::overlay::{attach, detach, for_path, Decrypt, Overlay, ReadBelow};
-use rx_media::{BlockSource, FileSource, SliceSource};
+use rx_media::overlay::{attach, detach, for_path, Decrypt, Overlay, ReadBelow, Trust};
+use rx_media::{BlockSource, FileSource, MediaError, SliceSource};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::sync::Arc;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const ID: [u8; 16] = [
     0x6B, 0x87, 0x08, 0x38, 0x76, 0xC1, 0x48, 0x4E, 0xB7, 0xAE, 0x04, 0x04, 0x6E, 0x6C, 0xC7, 0x52,
@@ -26,16 +31,23 @@ const MOST: usize = 1 << 22;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
-    /// Counted from 1, oldest first, over the whole drive.
+    /// Counted from 1, oldest first, over the whole drive. Deleted copies
+    /// come after all others.
     pub number: usize,
     /// Where the volume starts on the drive.
     pub volume: u64,
     pub id: String,
-    /// Unix seconds.
+    /// Unix seconds; 0 if not known.
     pub created: i64,
     pub size: u64,
     /// This is what the drive shows now.
     pub shown: bool,
+    /// It was deleted, and rebuilt from what is left of it.
+    pub deleted: bool,
+    /// How much of it is left, in percent.
+    pub complete: u8,
+    /// What is missing or could not be checked.
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,11 +65,18 @@ struct Block {
     own: Vec<(u64, u32)>,
 }
 
+#[derive(Default)]
 struct Store {
     id: String,
-    created: i64,
+    /// As Windows writes it: 100 ns since 1601.
+    time: u64,
     size: u64,
+    /// Where its list and its header are.
+    list: u64,
+    head: u64,
     blocks: HashMap<u64, Block>,
+    /// What a deleted copy has lost.
+    loss: deleted::Loss,
 }
 
 fn guid(b: &[u8]) -> String {
@@ -90,15 +109,41 @@ fn chain(vol: &dyn BlockSource, mut at: u64, kind: u32) -> Result<Vec<Vec<u8>>> 
     Ok(out)
 }
 
-fn blocks(vol: &dyn BlockSource, list: u64) -> Result<HashMap<u64, Block>> {
-    let mut map: HashMap<u64, Block> = HashMap::new();
-    // From where a block was moved to, back to where it belongs.
-    let mut back: HashMap<u64, u64> = HashMap::new();
-    for b in chain(vol, list, 3)? {
+/// The list of what a copy holds, put together block by block.
+#[derive(Default)]
+struct List {
+    map: HashMap<u64, Block>,
+    /// From where a block was moved to, back to where it belongs.
+    back: HashMap<u64, u64>,
+}
+
+impl List {
+    /// With the size of the volume, entries that cannot be right are left
+    /// out. Returns whether all were right.
+    fn add(&mut self, b: &[u8], size: Option<u64>) -> bool {
+        let (map, back) = (&mut self.map, &mut self.back);
+        let (mut right, mut empty) = (true, 0);
         for d in b[128..].as_chunks::<32>().0 {
-            let (mut home, relative, at) = (le64(d, 0), le64(d, 8), le64(d, 16));
+            // The limit keeps later sums from overflowing.
+            let place = |i| le64(d, i).min(1 << 62);
+            let (mut home, relative, at) = (place(0), place(8), place(16));
             let (flags, parts) = (le32(d, 24), le32(d, 28));
-            if flags & 4 != 0 || d.iter().all(|&x| x == 0) {
+            if d.iter().all(|&x| x == 0) {
+                empty += 1;
+                continue;
+            }
+            // Lists have no holes; a whole empty cluster was wiped.
+            right &= size.is_none() || empty < 128;
+            empty = 0;
+            if flags & 4 != 0 {
+                continue;
+            }
+            let to = if flags & 3 == 1 { relative } else { at };
+            if size.is_some_and(|s| {
+                let fits = |p: u64| p.is_multiple_of(BLOCK) && p < s;
+                flags > 0xFF || !fits(home) || !fits(to)
+            }) {
+                right = false;
                 continue;
             }
             if flags & 2 != 0 {
@@ -123,8 +168,46 @@ fn blocks(vol: &dyn BlockSource, list: u64) -> Result<HashMap<u64, Block>> {
                 Base::Kept(at)
             });
         }
+        right
     }
-    Ok(map)
+}
+
+fn blocks(vol: &dyn BlockSource, list: u64) -> Result<HashMap<u64, Block>> {
+    let mut l = List::default();
+    for b in chain(vol, list, 3)? {
+        l.add(&b, None);
+    }
+    Ok(l.map)
+}
+
+/// The entries of catalog blocks.
+#[derive(Default)]
+struct Catalog {
+    /// Identifier, volume size, time and order.
+    about: Vec<(Vec<u8>, u64, u64, u64)>,
+    /// Where the list and the header are.
+    places: HashMap<Vec<u8>, (u64, u64)>,
+}
+
+impl Catalog {
+    fn add(&mut self, b: &[u8]) {
+        for e in b[128..].as_chunks::<128>().0 {
+            let key = e[16..32].to_vec();
+            match le64(e, 0) {
+                2 => (self.about).push((key, le64(e, 8), le64(e, 48), le64(e, 32))),
+                3 => {
+                    self.places.insert(key, (le64(e, 8), le64(e, 32)));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Windows shows the copy's own identifier, not that of its file.
+fn own_id(vol: &dyn BlockSource, head: u64) -> Option<String> {
+    let b = vol.read_vec(head, 176).ok()?;
+    (b.len() == 176 && b[..16] == ID && le32(&b, 20) == 4).then(|| guid(&b[144..160]))
 }
 
 /// The shadow copies of one volume, oldest first. `lists` also reads what
@@ -134,51 +217,51 @@ fn stores(vol: &dyn BlockSource, lists: bool) -> Result<Vec<Store>> {
     if h.len() < 512 || h[..16] != ID || le32(&h, 20) != 1 || le64(&h, 48) == 0 {
         return Ok(vec![]);
     }
-    let mut about = Vec::new();
-    let mut places = HashMap::new();
+    let mut c = Catalog::default();
     for b in chain(vol, le64(&h, 48), 2)? {
-        for e in b[128..].as_chunks::<128>().0 {
-            match le64(e, 0) {
-                2 => about.push((e[16..32].to_vec(), le64(e, 8), le64(e, 48), le64(e, 32))),
-                3 => {
-                    places.insert(e[16..32].to_vec(), (le64(e, 8), le64(e, 32)));
-                }
-                _ => {}
-            }
-        }
+        c.add(&b);
     }
+    let Catalog { mut about, places } = c;
     about.sort_by_key(|a| (a.2, a.3));
     let mut out = Vec::new();
-    for (key, size, created, _) in about {
+    for (key, size, time, _) in about {
         let Some(&(list, head)) = places.get(&key) else {
             continue;
         };
-        // Windows shows the copy's own identifier, not that of its file.
-        let id = vol
-            .read_vec(head, 176)
-            .ok()
-            .filter(|b| b.len() == 176 && b[..16] == ID && le32(b, 20) == 4)
-            .map_or_else(|| guid(&key), |b| guid(&b[144..160]));
         out.push(Store {
-            id,
-            created: filetime_to_unix(created),
+            id: own_id(vol, head).unwrap_or_else(|| guid(&key)),
+            time,
             size,
+            list,
+            head,
             blocks: if lists {
                 blocks(vol, list)?
             } else {
                 HashMap::new()
             },
+            ..Default::default()
         });
     }
     Ok(out)
 }
 
 /// A volume as it was: the chosen copy first, then every newer one.
+#[derive(Default)]
 struct View {
-    stores: Vec<Store>,
+    stores: Vec<Arc<Store>>,
     number: usize,
     /// The unlocked volume this is a copy of, if it is encrypted.
     under: Option<Arc<dyn Decrypt>>,
+    tables: Arc<deleted::Tables>,
+}
+
+/// Where a part of a block is now.
+struct Place {
+    at: u64,
+    /// File records in it that are newer than the copy.
+    newer: Vec<u64>,
+    /// It may have been used for something else in between.
+    unsure: bool,
 }
 
 impl View {
@@ -188,21 +271,115 @@ impl View {
             None => disk(at, buf),
         }
     }
-    /// Read inside one block.
-    fn block(&self, home: u64, skip: u64, buf: &mut [u8], disk: ReadBelow) -> rx_media::Result<()> {
-        let mut place = home;
-        for s in &self.stores {
-            match s.blocks.get(&place).and_then(|b| b.base) {
-                Some(Base::Kept(at)) => {
-                    place = at;
+    /// Where a part of the file table is lost, a later copy or the volume may
+    /// still have a record that did not change in between.
+    /// `trust` calls that part lost all the same.
+    fn later_records(&self, home: u64, skip: u64, buf: &mut [u8], disk: ReadBelow) {
+        let (size, end) = (self.tables.record, skip + buf.len() as u64);
+        let Some(first) = self.stores.first().filter(|_| size > 0) else {
+            return;
+        };
+        let own = first.blocks.get(&home).is_some_and(|b| !b.own.is_empty());
+        for at in (skip / size * size..end).step_by(size as usize) {
+            if !self.tables.has(home + at, size) {
+                continue;
+            }
+            for n in own as usize..=self.stores.len() {
+                let Some(p) = Self::place_in(&self.stores[n..], home, at, size) else {
+                    continue;
+                };
+                let mut b = vec![0; size as usize];
+                if self.below(p.at.saturating_add(at), &mut b, disk).is_err() {
+                    continue;
+                }
+                let fits = if n == 0 {
+                    Some(!p.newer.contains(&at))
+                } else {
+                    deleted::was_so(&b, first.time)
+                };
+                if fits == Some(true) {
+                    let (from, to) = (at.max(skip), (at + size).min(end));
+                    buf[(from - skip) as usize..(to - skip) as usize]
+                        .copy_from_slice(&b[(from - at) as usize..(to - at) as usize]);
+                }
+                // Even later ones are no older.
+                if fits.is_some() {
                     break;
                 }
-                Some(Base::Moved(to)) => place = to,
-                None => {}
             }
         }
-        self.below(place + skip, buf, disk)?;
-        let Some(b) = self.stores.first().and_then(|s| s.blocks.get(&home)) else {
+    }
+    /// `None`: the old contents are lost.
+    fn place(&self, home: u64, skip: u64, len: u64) -> Option<Place> {
+        Self::place_in(&self.stores, home, skip, len)
+    }
+    fn place_in(stores: &[Arc<Store>], home: u64, skip: u64, len: u64) -> Option<Place> {
+        let mut p = Place {
+            at: home,
+            newer: vec![],
+            unsure: false,
+        };
+        for s in stores {
+            match s.blocks.get(&p.at).and_then(|b| b.base) {
+                Some(Base::Kept(at)) => {
+                    if s.loss.reused(at, skip, len) {
+                        return None;
+                    }
+                    p.at = at;
+                    p.unsure |= s.loss.unsure_kept;
+                    break;
+                }
+                Some(Base::Moved(to)) => p.at = to,
+                None => {}
+            }
+            if s.loss.changed(p.at.saturating_add(skip), len) {
+                return None;
+            }
+            p.unsure |= s.loss.unsure(p.at.saturating_add(skip), len);
+            p.newer.extend(s.loss.newer(p.at));
+        }
+        Some(p)
+    }
+    /// Read inside one block.
+    fn block(&self, home: u64, skip: u64, buf: &mut [u8], disk: ReadBelow) -> rx_media::Result<()> {
+        let len = buf.len() as u64;
+        let lost = |buf: &mut [u8]| {
+            let from = home + skip;
+            if self.tables.fixed(from, len) {
+                // The first records and the boot sector hardly ever change.
+                return self.below(from, buf, disk);
+            }
+            if self.tables.holds(from, len) {
+                // Zeros count as empty records, so the files around them can
+                // still be found.
+                buf.fill(0);
+                self.later_records(home, skip, buf, disk);
+                return self
+                    .tables
+                    .fixed_part(from, buf, &|at, b| self.below(at, b, disk));
+            }
+            Err(MediaError::Io {
+                offset: home + skip,
+                source: std::io::Error::other(
+                    "the old contents of this place were overwritten after the shadow copy was deleted",
+                ),
+            })
+        };
+        let Some(Place { at, newer, .. }) = self.place(home, skip, len) else {
+            return lost(buf);
+        };
+        self.below(at.saturating_add(skip), buf, disk)?;
+        for r in newer {
+            // Without its signature a record counts as empty.
+            for i in (r..r + 4).filter(|i| (skip..skip + len).contains(i)) {
+                buf[(i - skip) as usize] = 0;
+            }
+        }
+        let Some((s, b)) = self
+            .stores
+            .first()
+            .and_then(|s| Some((s, s.blocks.get(&home)?)))
+        else {
             return Ok(());
         };
         for &(at, parts) in &b.own {
@@ -210,8 +387,11 @@ impl View {
                 let (start, end) = (i * 512, (i + 1) * 512);
                 let (from, to) = (start.max(skip), end.min(skip + buf.len() as u64));
                 if from < to {
+                    if s.loss.reused(at, from, to - from) {
+                        return lost(buf);
+                    }
                     let part = &mut buf[(from - skip) as usize..(to - skip) as usize];
-                    self.below(at + from, part, disk)?;
+                    self.below(at.saturating_add(from), part, disk)?;
                 }
             }
         }
@@ -231,6 +411,31 @@ impl Decrypt for View {
         }
         Ok(())
     }
+    fn trust(&self, mut at: u64, mut len: u64) -> Trust {
+        let mut worst = Trust::Good;
+        while len > 0 && worst < Trust::Lost {
+            let skip = at % BLOCK;
+            let n = (BLOCK - skip).min(len);
+            let own = self.stores.first().is_some_and(|s| {
+                let b = s.blocks.get(&(at - skip));
+                // Parts of the file table are read a block at a time.
+                let (skip, n) = match self.tables.holds(at, n) {
+                    true => (0, BLOCK),
+                    false => (skip, n),
+                };
+                b.is_some_and(|b| b.own.iter().any(|o| s.loss.reused(o.0, skip, n)))
+            });
+            worst = worst.max(match self.place(at - skip, skip, n) {
+                Some(_) if own => Trust::Lost,
+                Some(p) if p.unsure => Trust::Unsure,
+                Some(_) => Trust::Good,
+                None => Trust::Lost,
+            });
+            at = at.saturating_add(n);
+            len -= n;
+        }
+        worst
+    }
     fn snapshot_of(&self) -> Option<(usize, Option<Arc<dyn Decrypt>>)> {
         Some((self.number, self.under.clone()))
     }
@@ -248,10 +453,14 @@ fn present(path: &Path) -> Result<FileSource> {
     Ok(FileSource::open_with(path, now)?)
 }
 
-fn volumes(src: &FileSource) -> Vec<(u64, u64)> {
+/// Volumes that have shadow copies, or with `all` may have had them.
+fn volumes(src: &FileSource, all: bool) -> Vec<(u64, u64)> {
     let is = |o: u64| {
-        src.read_vec(o + HEADER, 24)
-            .is_ok_and(|b| b.len() == 24 && b[..16] == ID)
+        let has = |at, what: &[u8]| {
+            src.read_vec(o + at, what.len())
+                .is_ok_and(|b| b.as_slice() == what)
+        };
+        has(HEADER, &ID) || (all && has(3, b"NTFS    "))
     };
     if is(0) {
         return vec![(0, src.size())];
@@ -265,31 +474,137 @@ fn volumes(src: &FileSource) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// Every shadow copy on a drive or image, oldest first in each volume.
+/// Deleted copies found by [`search`], for the rest of the process.
+struct Found {
+    path: PathBuf,
+    /// Tells whether this is still the same drive in the same state.
+    state: u64,
+    /// With the volume each is in.
+    copies: Vec<(u64, Arc<deleted::Rebuilt>)>,
+}
+
+static FOUND: Mutex<Vec<Found>> = Mutex::new(Vec::new());
+
+fn key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn state(src: &FileSource) -> u64 {
+    let mut h = DefaultHasher::new();
+    for (start, len) in volumes(src, true) {
+        let vol = SliceSource {
+            inner: src,
+            start,
+            len,
+        };
+        let head = vol.read_vec(0, HEADER as usize + 512).unwrap_or_default();
+        (start, len, &head).hash(&mut h);
+        if head.len() == HEADER as usize + 512 {
+            let list = le64(&head, HEADER as usize + 48);
+            chain(&vol, list, 2).unwrap_or_default().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn found(path: &Path, src: &FileSource) -> Vec<(u64, Arc<deleted::Rebuilt>)> {
+    let k = key(path);
+    let all = FOUND.lock().unwrap();
+    let Some(f) = all.iter().find(|f| f.path == k) else {
+        return vec![];
+    };
+    if f.state != state(src) {
+        return vec![];
+    }
+    f.copies.clone()
+}
+
+/// Look for deleted shadow copies. This reads the whole drive once; from then
+/// on [`list`] and [`show`] know what was found. Returns how many there are.
+pub fn search(path: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<usize> {
+    let src = present(path)?;
+    let all = volumes(&src, true);
+    let total: u64 = all.iter().map(|v| v.1).sum();
+    let (mut copies, mut done) = (Vec::new(), 0);
+    for (start, len) in all {
+        let vol = SliceSource {
+            inner: &src,
+            start,
+            len,
+        };
+        // Without a readable catalog, all copies count as deleted.
+        let live = stores(&vol, true).unwrap_or_default();
+        let live = live.into_iter().map(Arc::new).collect();
+        let new = deleted::find(&vol, live, &mut |n| progress(done + n, total));
+        copies.extend(new.into_iter().map(|c| (start, Arc::new(c))));
+        done += len;
+    }
+    let n = copies.len();
+    let f = Found {
+        path: key(path),
+        state: state(&src),
+        copies,
+    };
+    let mut all = FOUND.lock().unwrap();
+    all.retain(|x| x.path != f.path);
+    all.push(f);
+    Ok(n)
+}
+
+/// Every shadow copy on a drive or image, oldest first in each volume, then
+/// the deleted ones if [`search`] found any.
 pub fn list(path: &Path) -> Result<Vec<Snapshot>> {
     let shown: HashSet<usize> = for_path(path)
         .iter()
         .filter_map(|o| Some(o.volume.snapshot_of()?.0))
         .collect();
     let src = present(path)?;
+    let found = found(path, &src);
     let mut out = Vec::new();
-    for (start, len) in volumes(&src) {
+    for (start, len) in volumes(&src, false) {
         let vol = SliceSource {
             inner: &src,
             start,
             len,
         };
-        for s in stores(&vol, false)? {
-            let number = out.len() + 1;
+        let live = match stores(&vol, false) {
+            Err(_) if !found.is_empty() => continue,
+            s => s?,
+        };
+        for s in live {
             out.push(Snapshot {
-                number,
+                number: out.len() + 1,
                 volume: start,
                 id: s.id,
-                created: s.created,
+                created: filetime_to_unix(s.time),
                 size: s.size,
-                shown: shown.contains(&number),
+                shown: false,
+                deleted: false,
+                complete: 100,
+                note: None,
             });
         }
+    }
+    for (volume, c) in found {
+        let s = &c.chain[0];
+        out.push(Snapshot {
+            number: out.len() + 1,
+            volume,
+            id: s.id.clone(),
+            created: if s.time == 0 {
+                0
+            } else {
+                filetime_to_unix(s.time)
+            },
+            size: s.size,
+            shown: false,
+            deleted: true,
+            complete: c.complete,
+            note: c.note.clone(),
+        });
+    }
+    for s in &mut out {
+        s.shown = shown.contains(&s.number);
     }
     Ok(out)
 }
@@ -303,12 +618,8 @@ pub fn show(path: &Path, number: usize) -> Result<Snapshot> {
             0 => "there are no shadow copies on this drive".to_string(),
             n => format!("there is no shadow copy {number}; this drive has {n}"),
         })?;
-    let first = all
-        .iter()
-        .position(|s| s.volume == all[i].volume)
-        .unwrap_or(0);
     let src = present(path)?;
-    let (start, len) = volumes(&src)
+    let (start, len) = volumes(&src, true)
         .into_iter()
         .find(|v| v.0 == all[i].volume)
         .context("the drive changed")?;
@@ -317,11 +628,33 @@ pub fn show(path: &Path, number: usize) -> Result<Snapshot> {
         start,
         len,
     };
-    let mut stores = stores(&vol, true)?;
-    if i - first >= stores.len() {
-        bail!("the drive changed");
+    let (mut chain, mut tables) = (Vec::new(), Arc::default());
+    // The live copy to start from, or to go on with after deleted ones.
+    let from = if all[i].deleted {
+        let nth = i - all.iter().filter(|s| !s.deleted).count();
+        let found = found(path, &src);
+        let (_, c) = found.get(nth).context("the drive changed")?;
+        chain.clone_from(&c.chain);
+        tables = c.tables.clone();
+        c.next
+    } else {
+        let first = all.iter().position(|s| s.volume == all[i].volume);
+        let live = stores(&vol, false)?;
+        Some(
+            live.get(i - first.unwrap_or(0))
+                .context("the drive changed")?
+                .list,
+        )
+    };
+    if let Some(from) = from {
+        let live = stores(&vol, true)?;
+        let n = live.iter().position(|s| s.list == from);
+        chain.extend(
+            live.into_iter()
+                .skip(n.context("the drive changed")?)
+                .map(Arc::new),
+        );
     }
-    let stores = stores.split_off(i - first);
     hide(path);
     let under = for_path(path)
         .into_iter()
@@ -333,9 +666,10 @@ pub fn show(path: &Path, number: usize) -> Result<Snapshot> {
             start,
             len,
             volume: Arc::new(View {
-                stores,
+                stores: chain,
                 number,
                 under,
+                tables,
             }),
         },
     );

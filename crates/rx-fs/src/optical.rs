@@ -744,6 +744,10 @@ impl<'a> Udf<'a> {
                     continue 'lists;
                 }
                 total += len;
+                if n.runs.len() >= 1 << 20 {
+                    n.complete = false;
+                    break 'lists;
+                }
                 if kind != 0 {
                     n.runs.push(Extent {
                         offset: 0,
@@ -909,6 +913,8 @@ impl<'a> Udf<'a> {
                 Map::Metadata(runs) => runs.iter().map(|r| r.1).sum(),
                 _ => p.len,
             };
+            // A damaged length may be far more than the disc holds.
+            let len = len.min(self.src.size() / self.block + 1);
             let mut pos = 0u64;
             while pos < len && !opts.cancelled() {
                 progress("udf old records", pos, len);

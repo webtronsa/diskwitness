@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "diskwitness"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -771,6 +771,9 @@ dependencies = [
  "rx-partition",
  "rx-ransom",
  "rx-repair",
+ "rx-tape",
+ "rx-tidy",
+ "rx-vm",
  "serde",
  "serde_json",
  "walkdir",
@@ -778,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "diskwitness-gui"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "rx-ai",
@@ -791,6 +794,9 @@ dependencies = [
  "rx-partition",
  "rx-ransom",
  "rx-repair",
+ "rx-tape",
+ "rx-tidy",
+ "rx-vm",
  "serde",
  "serde_json",
  "tauri",
@@ -1733,6 +1739,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "jni"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2463,6 +2505,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2697,7 +2754,7 @@ dependencies = [
 
 [[package]]
 name = "rx-ai"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -2711,24 +2768,26 @@ dependencies = [
 
 [[package]]
 name = "rx-carve"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "crc32fast",
  "memchr",
+ "miniz_oxide 0.9.1",
  "rx-media",
  "serde",
 ]
 
 [[package]]
 name = "rx-crypt"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes",
  "anyhow",
  "argon2",
  "base64 0.21.7",
  "pbkdf2",
+ "rx-fs",
  "rx-media",
  "rx-partition",
  "serde",
@@ -2740,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "rx-evidence"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2752,7 +2811,7 @@ dependencies = [
 
 [[package]]
 name = "rx-forensic"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2771,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "rx-fs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -2785,7 +2844,7 @@ dependencies = [
 
 [[package]]
 name = "rx-media"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -2796,11 +2855,12 @@ dependencies = [
  "sha1",
  "tempfile",
  "thiserror 1.0.69",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rx-partition"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -2810,7 +2870,7 @@ dependencies = [
 
 [[package]]
 name = "rx-ransom"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "rx-carve",
@@ -2823,7 +2883,7 @@ dependencies = [
 
 [[package]]
 name = "rx-repair"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -2832,6 +2892,52 @@ dependencies = [
  "rx-fs",
  "rx-media",
  "rx-partition",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rx-tape"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "rx-tidy"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "plist",
+ "same-file",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "trash",
+ "walkdir",
+]
+
+[[package]]
+name = "rx-vm"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "crc32fast",
+ "hex",
+ "libc",
+ "rx-crypt",
+ "rx-fs",
+ "rx-media",
+ "rx-partition",
+ "rx-repair",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3838,6 +3944,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
+name = "trash"
+version = "5.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e1720ba5e47e99caccf9c4ffa27fff6721ef3739be724bca9f1cff22e6a4e79"
+dependencies = [
+ "jiff",
+ "libc",
+ "log",
+ "objc2",
+ "objc2-foundation",
+ "urlencoding",
+ "windows",
+]
+
+[[package]]
 name = "tray-icon"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3906,6 +4027,12 @@ dependencies = [
  "serde",
  "serde_derive",
 ]
+
+[[package]]
+name = "urlencoding"
+version = "2.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "urlpattern"

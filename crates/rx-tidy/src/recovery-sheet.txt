@@ -1,0 +1,61 @@
+WINDOWS DOES NOT START: WHAT TO TYPE
+DiskWitness, https://diskwitness.openresilience.co.za
+
+Lost files matter more than a working Windows? Take the drive out, connect it to
+another PC and recover them first. Some steps below write to the drive.
+If the drive clicks or is very slow, stop: copy it first.
+
+1. OPEN THE RECOVERY TOOLS
+   Switch the PC on and hold the power button as soon as the Windows logo shows.
+   Do this three times. Windows then opens its recovery tools by itself.
+   If it does not, start from a Windows installation USB stick and choose
+   "Repair your computer" (make one on another PC with Microsoft's Media
+   Creation Tool).
+   Try first: Troubleshoot > Advanced options > Startup Repair.
+   If that fails: Troubleshoot > Advanced options > Command Prompt.
+   If BitLocker is on, you need the recovery key: https://aka.ms/myrecoverykey
+   Keep it at hand: after a repair, the next start may ask for it again.
+
+2. FIND THE DRIVE LETTERS (they often differ from normal)
+   diskpart
+   list volume
+   exit
+   Note the letter of the big volume with Windows; "dir C:\" shows a Windows
+   folder. Below it is C. Use your own letter.
+   Note the number of the small FAT32 volume (about 100 MB), if there is one.
+
+3. CHECK THE DRIVE
+   chkdsk C:            only looks
+   chkdsk C: /f         repairs what it found
+
+4A. NEWER PCs (UEFI: there is a small FAT32 volume)
+   diskpart
+   select volume 2      the number of the FAT32 volume
+   assign letter=S
+   exit
+   bcdboot C:\Windows /s S: /f UEFI
+
+4B. OLDER PCs (BIOS: no FAT32 volume)
+   bootrec /fixmbr
+   bootrec /fixboot
+   bootrec /scanos
+   bootrec /rebuildbcd
+   If /fixboot says "Access is denied": in diskpart, "list volume" shows a small
+   volume called System Reserved, or else use the Windows volume. If it has no
+   letter: select volume 1 (its number), assign letter=S. Then type:
+   bootsect /nt60 S: /mbr      (S is the letter of that volume)
+
+5. REPAIR WINDOWS FILES (blue screens, crashes while starting)
+   sfc /scannow /offbootdir=C:\ /offwindir=C:\Windows
+
+6. A WINDOWS UPDATE KEEPS FAILING OR UNDOING
+   dism /Image:C:\ /Cleanup-Image /RevertPendingActions
+
+7. RESTART
+   Type: exit
+   Then choose Continue.
+
+STILL NOT STARTING?
+   Troubleshoot > Advanced options > System Restore, then Uninstall Updates.
+   Also look in the PC's setup screen: the drive must be listed and be first in
+   the boot order.

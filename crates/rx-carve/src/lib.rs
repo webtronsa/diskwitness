@@ -3,8 +3,13 @@
 //! length. A hit is only reported when that structural walk succeeds, so
 //! carved files are not padded with trailing garbage.
 
+pub mod classify;
 pub mod formats;
+pub mod join;
+mod jpeg;
 mod more;
+pub mod quality;
+mod unpack;
 
 use rx_media::BlockSource;
 use serde::Serialize;
@@ -100,8 +105,35 @@ pub fn scan(
     carvers: &[Box<dyn Carver>],
     opts: &ScanOptions,
     mut on_hit: impl FnMut(&Hit),
-    mut progress: impl FnMut(u64),
+    progress: impl FnMut(u64),
 ) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    scan_all(
+        src,
+        carvers,
+        opts,
+        |h| {
+            on_hit(h);
+            hits.push(h.clone());
+            opts.skip_hits
+        },
+        |_, _| {},
+        progress,
+    );
+    hits
+}
+
+/// Like [`scan`], but `on_hit` says whether to go on after the file's end
+/// (true) or look inside it too, and `on_miss` is told of places that start
+/// like a file, with the name of the format, whose structure then breaks.
+pub fn scan_all(
+    src: &dyn BlockSource,
+    carvers: &[Box<dyn Carver>],
+    opts: &ScanOptions,
+    mut on_hit: impl FnMut(&Hit) -> bool,
+    mut on_miss: impl FnMut(u64, &'static str),
+    mut progress: impl FnMut(u64),
+) {
     const CHUNK: u64 = 4 << 20;
     let max_hdr = carvers
         .iter()
@@ -111,7 +143,6 @@ pub fn scan(
         .unwrap_or(1) as u64;
     let end = opts.end.unwrap_or(src.size()).min(src.size());
     let align = opts.align.max(1);
-    let mut hits = Vec::new();
     let mut pos = opts.start.div_ceil(align) * align;
 
     while pos < end {
@@ -132,6 +163,7 @@ pub fn scan(
         while pos + i < chunk_end {
             let at = &buf[i as usize..];
             let mut advanced = None;
+            let mut miss = None;
             for c in carvers {
                 if !c.headers().iter().any(|h| at.starts_with(h)) {
                     continue;
@@ -143,13 +175,16 @@ pub fn scan(
                         format: c.name(),
                         ext: c.ext_of(src, pos + i, len),
                     };
-                    on_hit(&h);
-                    hits.push(h);
-                    if opts.skip_hits {
+                    miss = None;
+                    if on_hit(&h) {
                         advanced = Some((pos + i + len).div_ceil(align) * align);
                     }
                     break;
                 }
+                miss = miss.or(Some(c.name()));
+            }
+            if let Some(name) = miss {
+                on_miss(pos + i, name);
             }
             if let Some(a) = advanced {
                 if a >= chunk_end {
@@ -164,7 +199,6 @@ pub fn scan(
         progress(next.min(end));
         pos = next;
     }
-    hits
 }
 
 /// Convenience: carve an in-memory buffer.

@@ -9,7 +9,7 @@ trap '[ -n "$DEV" ] && hdiutil detach "$DEV" -force >/dev/null 2>&1 || true; rm 
 fail=0
 
 attach() { DEV=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$1" | awk 'NR==1 {print $1}'); }
-detach() { for _ in 1 2 3 4 5; do hdiutil detach "$DEV" >/dev/null 2>&1 && { DEV=; return; }; sleep 1; done; hdiutil detach "$DEV" -force; DEV=; }
+detach() { for _ in 1 2 3 4 5; do hdiutil detach "$DEV" >/dev/null 2>&1 && { DEV=; return; }; sleep 1; done; for _ in $(seq 10); do hdiutil detach "$DEV" -force && { DEV=; return; }; sleep 6; done; echo "FAIL: macOS does not let go of $DEV"; return 1; }
 
 for fs in JHFS+ APFS; do
   img="$W/disk.img"; rm -f "$img"

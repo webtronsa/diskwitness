@@ -8,8 +8,10 @@
 
 use crate::bootsector::{identify, FsKind};
 use crate::packed::Packed;
+use rx_media::overlay::Trust;
 use rx_media::{BlockSource, SliceSource};
 use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -68,6 +70,8 @@ pub struct Entry {
     pub chance: Chance,
     /// Anything the user should know (compressed, start cluster lost…).
     pub note: Option<String>,
+    /// In a deleted shadow copy: whether the contents can be relied on.
+    pub trust: Trust,
     #[serde(skip)]
     pub extents: Vec<Extent>,
     #[serde(skip)]
@@ -75,9 +79,23 @@ pub struct Entry {
     /// Compressed data for some of the extents, which are marked sparse.
     #[serde(skip)]
     pub packed: Vec<Packed>,
+    /// Set when macOS stored the file compressed. The extents are then those
+    /// of the compressed data.
+    #[serde(skip)]
+    pub macos: Option<Box<crate::decmpfs::Stored>>,
 }
 
 impl Entry {
+    /// Rate it by what is left, but never as good: something is known to be wrong.
+    pub(crate) fn at_most_partial(&mut self) {
+        if self.chance != Chance::Unknown {
+            self.chance = match Chance::from_percent(self.intact_percent) {
+                Chance::Excellent | Chance::Good => Chance::Partial,
+                c => c,
+            };
+        }
+    }
+
     pub(crate) fn new(fs: &'static str, path: String, name: String) -> Self {
         Entry {
             id: 0,
@@ -93,10 +111,27 @@ impl Entry {
             intact_percent: 0,
             chance: Chance::Unknown,
             note: None,
+            trust: Trust::Good,
             extents: vec![],
             resident: None,
             packed: vec![],
+            macos: None,
         }
+    }
+
+    /// A compressed file whose data is kept in its record.
+    pub(crate) fn stored_in_record(&mut self, s: crate::decmpfs::Stored) {
+        self.size = s.size;
+        if !s.supported() {
+            self.note = Some("stored with an unknown kind of macOS compression".into());
+        } else if s.sound() {
+            self.intact_percent = 100;
+            self.chance = Chance::Excellent;
+        } else {
+            self.chance = Chance::Poor;
+            self.note = Some("its compressed data is damaged".into());
+        }
+        self.macos = Some(Box::new(s));
     }
 }
 
@@ -209,6 +244,91 @@ fn scan_volume(
 
 /// Scan a volume, an image of one, or a whole disk (every partition with a
 /// supported filesystem).
+/// Add a range to a set of ranges; returns how much of it was there already.
+fn claim(set: &mut BTreeMap<u64, u64>, start: u64, end: u64) -> u64 {
+    let (mut from, mut to, mut shared) = (start, end, 0);
+    while let Some((&s, &e)) = set.range(..=end).next_back() {
+        if e < start {
+            break;
+        }
+        shared += e.min(end).saturating_sub(s.max(start));
+        (from, to) = (from.min(s), to.max(e));
+        set.remove(&s);
+    }
+    set.insert(from, to);
+    shared
+}
+
+/// Two deleted files can claim the same space. The one written last has it;
+/// the other was overwritten, or was in pieces that are not known any more.
+/// Where that cannot be told, neither is called good.
+fn doubt_shared(entries: &mut [Entry]) {
+    // Elsewhere, files and versions of files may really share their data.
+    let plain = |fs: &str| {
+        ["FAT", "EXFAT", "NTFS", "EXT"]
+            .iter()
+            .any(|p| fs.starts_with(p))
+    };
+    let written = |e: &Entry| e.modified.max(e.created);
+    let mut order: Vec<usize> = (0..entries.len())
+        .filter(|&i| {
+            let e = &entries[i];
+            plain(e.fs) && e.deleted && !e.is_dir && e.extents.iter().any(|x| !x.sparse)
+        })
+        .collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(written(&entries[i])));
+    let ranges = |e: &Entry| -> Vec<(u64, u64)> {
+        let mut v: Vec<_> = e
+            .extents
+            .iter()
+            .filter(|x| !x.sparse && x.len > 0)
+            .map(|x| (x.offset, x.offset.saturating_add(x.len)))
+            .collect();
+        // Damaged lists may name the same place twice.
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let mut taken = BTreeMap::new();
+    let mut shared: HashMap<usize, u64> = HashMap::new();
+    for group in order.chunk_by(|&a, &b| written(&entries[a]) == written(&entries[b])) {
+        // The same file under two names is no conflict.
+        let mut same: HashMap<Vec<(u64, u64)>, Vec<usize>> = HashMap::new();
+        for &i in group {
+            same.entry(ranges(&entries[i])).or_default().push(i);
+        }
+        let mut files: Vec<_> = same.into_iter().collect();
+        files.sort_by_key(|f| f.1[0]);
+        let mut count = |set: &mut BTreeMap<u64, u64>, f: &(Vec<(u64, u64)>, Vec<usize>)| {
+            let n =
+                f.0.iter()
+                    .fold(0u64, |n, &(s, e)| n.saturating_add(claim(set, s, e)));
+            for &i in &f.1 {
+                let had = shared.entry(i).or_default();
+                *had = had.saturating_add(n);
+            }
+        };
+        // Against everything newer and the ones before it, then the ones after.
+        files.iter().for_each(|f| count(&mut taken, f));
+        let mut later = BTreeMap::new();
+        files.iter().rev().for_each(|f| count(&mut later, f));
+    }
+    for (i, n) in shared.into_iter().filter(|s| s.1 > 0) {
+        let e = &mut entries[i];
+        let all = ranges(e)
+            .iter()
+            .fold(0u64, |n, (s, e)| n.saturating_add(e - s));
+        let left = percent(all.saturating_sub(n), all);
+        e.intact_percent = e.intact_percent.min(left);
+        e.at_most_partial();
+        let why = "another deleted file used the same space, so the contents may be wrong";
+        e.note = Some(match e.note.take() {
+            Some(n) => format!("{n}; {why}"),
+            None => why.into(),
+        });
+    }
+}
+
 pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) -> ScanResult {
     let mut out = ScanResult::default();
     let mut targets: Vec<(u64, u64)> = Vec::new();
@@ -249,6 +369,7 @@ pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) ->
         let fs = kind.name();
         match scan_volume(&vol, &kind, opts, progress) {
             Ok((label, mut entries)) => {
+                doubt_shared(&mut entries);
                 out.volumes.push(VolumeScan {
                     offset,
                     length,
@@ -260,6 +381,7 @@ pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) ->
                 });
                 for e in &mut entries {
                     e.volume_offset = offset;
+                    judge(src, e);
                     e.id = out.entries.len();
                     out.entries.push(e.clone());
                 }
@@ -278,12 +400,50 @@ pub fn scan_source(src: &dyn BlockSource, opts: &Options, progress: Progress) ->
     out
 }
 
+/// Mark files whose contents may not be the old ones.
+fn judge(src: &dyn BlockSource, e: &mut Entry) {
+    let mut left = e.size;
+    let mut parts: Vec<(u64, u64)> = Vec::new();
+    for x in &e.extents {
+        let n = x.len.min(left);
+        left -= n;
+        if !x.sparse && n > 0 {
+            parts.push((x.offset, n));
+        }
+    }
+    parts.extend(e.packed.iter().map(|p| (p.offset, p.len)));
+    let of = |p: (u64, u64)| src.trust(e.volume_offset.saturating_add(p.0), p.1);
+    let contents = parts.into_iter().map(of).max().unwrap_or_default();
+    e.trust = e.trust.max(contents);
+    if e.trust == Trust::Unsure {
+        e.chance = Chance::Unknown;
+    }
+    let note = match contents {
+        Trust::Good => return,
+        Trust::Unsure => {
+            "not certain: this space may have been used again after the shadow copy was deleted"
+        }
+        Trust::Lost => {
+            e.chance = Chance::Poor;
+            e.intact_percent = 0;
+            "damaged: overwritten after the shadow copy was deleted"
+        }
+    };
+    e.note = Some(match e.note.take() {
+        Some(n) => format!("{note}; {n}"),
+        None => note.into(),
+    });
+}
+
 /// Copy a found file's bytes to `out`. Returns the number of bytes written.
 pub fn recover(src: &dyn BlockSource, e: &Entry, out: &mut dyn Write) -> anyhow::Result<u64> {
     if let Some(r) = &e.resident {
         let n = (e.size as usize).min(r.len());
         out.write_all(&r[..n])?;
         return Ok(n as u64);
+    }
+    if let Some(m) = &e.macos {
+        return m.write(src, e.volume_offset, out);
     }
     let mut left = e.size;
     let mut buf = vec![0u8; 1 << 20];
@@ -303,7 +463,11 @@ pub fn recover(src: &dyn BlockSource, e: &Entry, out: &mut dyn Write) -> anyhow:
             } else if x.sparse {
                 buf[..n].fill(0);
             } else {
-                src.read_at(e.volume_offset + x.offset + pos, &mut buf[..n])?;
+                let at = [x.offset, pos, n as u64]
+                    .iter()
+                    .try_fold(e.volume_offset, |a, b| a.checked_add(*b))
+                    .ok_or_else(|| anyhow::anyhow!("its block list is damaged"))?;
+                src.read_at(at - n as u64, &mut buf[..n])?;
             }
             out.write_all(&buf[..n])?;
             pos += n as u64;
@@ -396,6 +560,58 @@ pub(crate) fn utf16_bytes(b: &[u8]) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_claimed_twice() {
+        let file = |name: &str, time: i64, start: u64, len: u64| {
+            let mut e = Entry::new("FAT16", format!("/{name}"), name.into());
+            (e.size, e.modified) = (len, Some(time));
+            (e.intact_percent, e.chance) = (100, Chance::Excellent);
+            e.extents = vec![Extent {
+                offset: start,
+                len,
+                sparse: false,
+            }];
+            e
+        };
+        let mut v = vec![
+            file("older", 10, 0, 4096),
+            file("newer", 20, 2048, 4096),
+            file("alone", 5, 8192, 4096),
+            file("same time 1", 30, 20480, 4096),
+            file("same time 2", 30, 22528, 4096),
+            file("two names 1", 40, 40960, 4096),
+            file("two names 2", 40, 40960, 4096),
+            file("next to newer", 1, 6144, 2048),
+        ];
+        doubt_shared(&mut v);
+        let got: Vec<_> = v.iter().map(|e| (e.intact_percent, e.chance)).collect();
+        let (bad, fine) = ((50, Chance::Partial), (100, Chance::Excellent));
+        assert_eq!(got, [bad, fine, fine, bad, bad, fine, fine, fine]);
+        assert!(v[0].note.is_some() && v[1].note.is_none());
+
+        // Where files may share their data, that is no reason for doubt.
+        let mut v = vec![file("a", 1, 0, 4096), file("b", 2, 0, 4096)];
+        v.iter_mut().for_each(|e| e.fs = "Btrfs");
+        doubt_shared(&mut v);
+        assert_eq!(v[0].chance, Chance::Excellent);
+    }
+
+    #[test]
+    fn impossible_place_is_refused() {
+        let src = rx_media::MemSource {
+            name: "m".into(),
+            data: vec![0; 512],
+        };
+        let mut e = Entry::new("NTFS", "/a".into(), "a".into());
+        (e.size, e.volume_offset) = (100, 512);
+        e.extents = vec![Extent {
+            offset: u64::MAX - 100,
+            len: 100,
+            sparse: false,
+        }];
+        assert!(recover(&src, &e, &mut Vec::new()).is_err());
+    }
 
     #[test]
     fn civil_dates() {
