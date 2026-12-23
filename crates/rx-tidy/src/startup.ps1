@@ -64,6 +64,8 @@ function New-Item2($id, $kind, $name, $command, $enabled, $machine) {
   $path = Get-Program $command
   $facts = Get-FileFacts ([string]$path)
   $system = Test-Windows ([string]$path) $facts
+  # Windows puts nothing of its own in the Startup folders.
+  if ($kind -eq 'folder') { $system = $false }
   # A Windows program with arguments may well be starting something else.
   if ($kind -ne 'service' -and $id -notlike 'task:\Microsoft\Windows\*' -and $command -match '\.exe\S?\s+\S') { $system = $false }
   # Store apps are kept where even administrators may not look.

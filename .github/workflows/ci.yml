@@ -40,17 +40,18 @@ jobs:
           cargo build -p diskwitness
           tests/activity-windows.ps1
       - name: Startup items of a real Windows
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: tests/startup-windows.ps1
       - name: Repair startup files on real drives
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: tests/boot-windows.ps1
       - name: Startup items of a real Mac
-        if: runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
           cargo build -p diskwitness
           tests/startup-mac.sh
       - name: Duplicate files and the real Recycle Bin or Trash
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           cargo build -p diskwitness
