@@ -777,9 +777,10 @@ pub(crate) fn splits(
                 return None;
             }
             left -= 1;
-            if plan.every > 0 {
-                // The count of whole rows must fit before anything else.
-                let need = (plan.count - 1) / plan.every - (i0 as u32 - 1) / plan.every;
+            let rows = |n: u32| n.checked_div(plan.every);
+            if let (Some(all), Some(done)) = (rows(plan.count - 1), rows(i0 as u32 - 1)) {
+                // The count of restart marks must fit before anything else.
+                let need = all - done;
                 match after(s) {
                     Some(n) if n == need || n == need + 1 => near += 1,
                     _ => continue,
@@ -853,9 +854,7 @@ pub(crate) fn seamless(d: &[u8], group: u32) -> Option<f64> {
     let Ok(Next::Scan(start)) = head.segments(d, 2) else {
         return None;
     };
-    let Some(plan) = head.plan() else {
-        return None;
-    };
+    let plan = head.plan()?;
     let mut c: Vec<Colour> = Vec::new();
     if plan.decode(d, start, |x| c.push(x)).is_err() {
         return None;
