@@ -67,8 +67,9 @@ Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet
 
 ## Phase 4 — AI and network
 
-- [ ] Files in pieces: put back together when their parts are scattered
-- [ ] Quality scoring: how complete a recovered file is likely to be
+- [x] Files in two pieces, up to 1 GiB apart: JPEG, PNG, ZIP and Office files are joined only where their own checks prove it right. In our test every PNG and ZIP-based file within reach was joined and 14 of 35 JPEG photos (40%), none of them wrongly *(in the next version)*
+- [ ] Files in three or more pieces, progressive JPEG photos and videos in pieces
+- [x] Condition of every file from a deep scan: complete, damaged or cannot tell, with the reason *(in the next version)*
 - [ ] Work over a network (planned, not started)
 
 ### AI helper (brought forward)

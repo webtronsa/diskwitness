@@ -550,9 +550,24 @@ enum RansomCmd {
 }
 
 fn main() {
-    if let Err(e) = run(Cli::parse()) {
-        eprintln!("error: {e:#}");
-        std::process::exit(1);
+    // Windows gives the main thread 1 MiB of stack, which is too little for
+    // all the commands together in a build without optimisation.
+    let work = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(16 << 20)
+        .spawn(|| run(Cli::parse()));
+    match work.map(|t| t.join()) {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+        // The panic has been reported already.
+        Ok(Err(_)) => std::process::exit(101),
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
     }
 }
 
