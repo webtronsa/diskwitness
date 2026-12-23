@@ -681,6 +681,49 @@ mod imp {
         Ok(dir)
     }
 
+    fn boot_root(p: &Part) -> PathBuf {
+        match p.path.as_str() {
+            "" => PathBuf::from(format!("{}:\\", p.letter)),
+            g => PathBuf::from(g),
+        }
+    }
+
+    /// A damaged list of what to start, moved out of the way. It goes back when
+    /// this is dropped, unless a new list took its place.
+    struct Aside {
+        list: PathBuf,
+        moved: PathBuf,
+    }
+
+    impl Aside {
+        fn new(boot: &Path, uefi: bool) -> Result<Self> {
+            let list = under(
+                boot,
+                if uefi {
+                    "EFI/Microsoft/Boot/BCD"
+                } else {
+                    "Boot/BCD"
+                },
+            );
+            let moved = list.with_file_name("BCD.damaged");
+            std::fs::rename(&list, &moved)
+                .context("The damaged list of what to start could not be moved aside, so nothing was changed")?;
+            Ok(Aside { list, moved })
+        }
+        /// The new list works; the backup still has the damaged one.
+        fn done(self) {
+            let _ = std::fs::remove_file(&self.moved);
+        }
+    }
+
+    impl Drop for Aside {
+        fn drop(&mut self) {
+            if self.moved.exists() {
+                let _ = std::fs::rename(&self.moved, &self.list);
+            }
+        }
+    }
+
     pub fn run(letter: &str, fix: Fix, mut line: impl FnMut(&str)) -> Result<Outcome> {
         // Look again: drives and letters may have changed since the list was shown.
         let c = check()?;
@@ -703,10 +746,7 @@ mod imp {
             }
         }
         let backup = if fix.touches_boot() {
-            let boot = i.starts_from.as_ref().map(|p| match p.path.as_str() {
-                "" => PathBuf::from(format!("{}:\\", p.letter)),
-                g => PathBuf::from(g),
-            });
+            let boot = i.starts_from.as_ref().map(boot_root);
             Some(
                 back_up(i, fix, boot.as_deref())
                     .context("The startup records could not be copied, so nothing was changed")?,
@@ -715,6 +755,13 @@ mod imp {
             None
         };
 
+        // bcdboot stops at a damaged list instead of replacing it.
+        let aside = match (&backup, &i.starts_from) {
+            (Some(_), Some(p)) if fix == Fix::RebuildBoot && i.has(Problem::BootRecordsDamaged) => {
+                Some(Aside::new(&boot_root(p), i.uefi)?)
+            }
+            _ => None,
+        };
         let mut child = tool(&argv[0])
             .args(&argv[1..])
             .stdout(Stdio::piped())
@@ -768,6 +815,9 @@ mod imp {
         output.dedup();
         let skip = output.len().saturating_sub(40);
         let (ok, text) = verdict(&argv[0], code);
+        if let (true, Some(a)) = (ok, aside) {
+            a.done();
+        }
         Ok(Outcome {
             ok,
             text,
