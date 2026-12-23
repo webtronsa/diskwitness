@@ -21,6 +21,19 @@ document.querySelectorAll('[data-year]').forEach(node => {
   node.textContent = String(new Date().getFullYear());
 });
 
+// Phase percentages: features that passed their tests, out of all listed for that phase.
+document.querySelectorAll('[data-phase-bar]').forEach(bar => {
+  const phase = bar.dataset.phaseBar;
+  const all = document.querySelectorAll(`li[data-phase="${phase}"]`);
+  const passed = [...all].filter(item => item.matches('.done, .next')).length;
+  const percent = all.length ? Math.floor(passed / all.length * 100) : 0;
+  const fill = document.createElement('span');
+  fill.style.width = `${percent}%`;
+  bar.replaceChildren(fill);
+  const label = document.querySelector(`[data-phase-percent="${phase}"]`);
+  if (label) label.textContent = `${passed} OF ${all.length} · ${percent}%`;
+});
+
 const slides = [...document.querySelectorAll('.hero-slide')];
 const dots = [...document.querySelectorAll('[data-carousel-to]')];
 const slideCount = document.querySelector('[data-slide-count]');
