@@ -480,7 +480,7 @@ fn files(src: &dyn BlockSource) -> i64 {
     let mut score = 0;
     let mut seen = 0;
     for e in &r.entries {
-        if e.deleted || e.is_dir || e.size < 64 || e.extents.is_empty() {
+        if e.deleted || e.is_dir || e.size < 64 || e.extents.is_empty() || e.macos.is_some() {
             continue;
         }
         let ext = e.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();

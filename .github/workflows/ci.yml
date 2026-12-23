@@ -399,3 +399,33 @@ jobs:
           sleep 15; lsscsi -g; sudo journalctl -u 'mhvtl*' -u 'vtl*' --no-pager | tail -40
       - run: cargo build -p diskwitness
       - run: tests/tape-roundtrip.sh drive
+
+  mac-packed:
+    # Phases 2 and 3: what macOS itself compresses and encrypts.
+    name: Mac compression and FileVault round-trip (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    env:
+      # The encrypted test disk is large; unoptimised reading takes minutes.
+      CARGO_PROFILE_DEV_OPT_LEVEL: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install afsctool
+      - run: cargo build -p diskwitness
+      - run: cargo test -p rx-fs -p rx-crypt
+      - run: tests/mac-roundtrip.sh
+      - run: tests/mac-packed-roundtrip.sh
+        env:
+          KEEP: ${{ runner.temp }}/disks
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mac-packed-disks-${{ matrix.os }}
+          path: ${{ runner.temp }}/disks
+          retention-days: 3

@@ -1,6 +1,6 @@
 [package]
 name = "rx-crypt"
-description = "DiskWitness encrypted volumes: read BitLocker drives with the owner's password, recovery key or key file"
+description = "DiskWitness encrypted volumes: read BitLocker, LUKS and FileVault drives with the owner's password, recovery key or key file"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,7 @@ base64.workspace = true
 pbkdf2.workspace = true
 argon2.workspace = true
 rx-media.workspace = true
+rx-fs.workspace = true
 rx-partition.workspace = true
 
 [dev-dependencies]

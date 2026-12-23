@@ -60,5 +60,8 @@ frame = x(struct.pack('<2sHQIIBBH', b'FH', 0, 4, 4, 3, 1, 0, 0), 22) + bytes([0x
 m = [block(b'TAPE'), block(b'SSET'), block(b'VOLB', 56, b'C:'), block(b'DIRB', 80, b'x\0y\0'), block(b'FILE', 84, b'one', stream(b'STAN', b'data', 32), stream(b'CSUM', b'data'), stream(b'ADAT', b'\2\0\0\0n\0alt')), block(b'FILE', 84, b'two', stream(b'STAN', frame, 16)), block(b'FILE', 84, b'three', stream(b'STAN', b''), stream(b'SPAR', b'\0\1' + b'\0' * 6 + b'far')), block(b'ESET')]
 open(f'{o}/mtf', 'wb').write(b''.join(m)); tap('mtf.tap', m)
 P
+# Files compressed by macOS: LZVN and LZFSE, in the attribute.
+printf 'fpmc\x07\0\0\0\x0a\0\0\0\0\0\0\0\xc0\x03abc\xe1x\xf3\x06\0' > "$O/files/lzvn"
+printf 'fpmc\x0b\0\0\0\x05\0\0\0\0\0\0\0bvx-\x05\0\0\0hellobvx$' > "$O/files/lzfse"
 rm -rf src mnt small.raw ev.E01 luks log; ls -la "$O"/*
 [ "$(ls "$O/volumes" | wc -l)" -ge 8 ] || { echo "too few volumes to start from"; exit 1; }

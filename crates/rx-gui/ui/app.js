@@ -258,7 +258,7 @@ const WAYS = {
   repair: { page: "repair", icon: "check", c: "green", t: "Drive asks to be formatted", d: "It shows as RAW or cannot be opened. Repairs the partition table or boot sector, with a preview and undo." },
   snaps: { page: "ransom", tab: "shadows", icon: "history", c: "violet", t: "Earlier versions", d: "I need files as they were on an earlier day. Opens the shadow copies Windows kept.", disk: true },
   ransom: { page: "ransom", tab: "scan", icon: "shield", c: "red", t: "Ransomware", d: "Files were encrypted or have strange endings. Finds out which kind it is and what can still be saved." },
-  bitlocker: { page: "bitlocker", icon: "lock", c: "amber", t: "Locked drive", d: "Opens a BitLocker or LUKS drive with your own password or recovery key.", disk: true },
+  bitlocker: { page: "bitlocker", icon: "lock", c: "amber", t: "Locked drive", d: "Opens a BitLocker, LUKS or FileVault drive with your own password or recovery key.", disk: true },
   image: { page: "image", icon: "copy", c: "violet", t: "Copy a failing drive first", d: "It clicks, is very slow or drops out. Copies it once around the bad parts, to recover from the copy." },
   raid: { page: "raid", icon: "layers", c: "blue", t: "RAID or NAS", d: "This drive is one of several from an array. Puts the array together, even with a disk missing.", disk: true },
   boot: { page: "boot", icon: "play", c: "red", t: "Windows does not start", d: "The files are fine but Windows will not start. Finds out why and repairs it.", os: "windows" },
@@ -386,7 +386,7 @@ PAGES.tools = {
       ["vm", "layers", "violet", "Run an old drive as a virtual machine", "Copy it to a virtual disk and start it in VMware, VirtualBox or Hyper-V."],
       ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
       ["raid", "layers", "blue", "Broken RAID or NAS", "Rebuild an array from its disks or their images, even with a disk missing, then recover from it."],
-      ["bitlocker", "lock", "amber", "Locked by BitLocker or LUKS", "Open a damaged locked drive with your own password, recovery key or key file."],
+      ["bitlocker", "lock", "amber", "Locked by BitLocker, LUKS or FileVault", "Open a damaged locked drive with your own password, recovery key or key file."],
       ["boot", "play", "red", "Windows does not start", "Find out why, on this PC or a drive from another one, and repair it with the right Windows command."],
       ["ai", "spark", "violet", "Not sure what to do?", "Ask the AI helper. It runs on this computer, explains results and finds recovered documents by what they say."],
       ["evidence", "key", "slate", "Investigate a drive", "Search every sector, build a timeline, compare hash lists, check E01 images and keep a case log."],
@@ -1218,7 +1218,7 @@ PAGES.raid = {
 // ============================================================ BITLOCKER
 PAGES.bitlocker = {
   title: "Open a locked drive",
-  sub: "Unlocks a BitLocker (Windows) or LUKS (Linux) drive with your own password, recovery key or key file, so the other tools can read it. Nothing is written to the drive.",
+  sub: "Unlocks a BitLocker (Windows), LUKS (Linux) or FileVault (Mac) drive with your own password, recovery key or key file, so the other tools can read it. Nothing is written to the drive. The built-in drive of a Mac with a T2 or Apple chip can only be opened on that Mac.",
   render(root) {
     root.innerHTML = `<div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Choose the locked drive or image</div><p class="card-sub">Pick the whole disk, not a drive letter.</p><div data-src></div></div><div data-run class="mt"></div>`;
     const run = $("[data-run]", root);
@@ -1227,8 +1227,8 @@ PAGES.bitlocker = {
       run.innerHTML = "";
       let v;
       try { v = await call("bitlocker_find", { path: src.path }); } catch { return; }
-      if (!v.length) { run.innerHTML = `<div class="card"><div class="empty">${ico("lock")}<h3>No BitLocker or LUKS volume here</h3><div>If you expected one, its header may be damaged.</div></div></div>`; return; }
-      const names = { suspended: "Protection is suspended, no key needed", tpm: "TPM chip (needs the original computer)", tpm_pin: "TPM chip and PIN (needs the original computer)", key_file: "Key file (.BEK)", recovery_key: "48-digit recovery key", password: "Password", passphrase: "Passphrase or key file", other: "Another method" };
+      if (!v.length) { run.innerHTML = `<div class="card"><div class="empty">${ico("lock")}<h3>No BitLocker, LUKS or FileVault volume here</h3><div>If you expected one, its header may be damaged.</div></div></div>`; return; }
+      const names = { suspended: "Protection is suspended, no key needed", tpm: "TPM chip (needs the original computer)", tpm_pin: "TPM chip and PIN (needs the original computer)", key_file: "Key file (.BEK)", recovery_key: v.some((x) => x.kind === "FileVault") ? "Recovery key" : "48-digit recovery key", password: "Password", passphrase: "Passphrase or key file", other: "Another method" };
       run.innerHTML = `${v.map((x) => `<div class="card card-pad mt"><div class="card-title">${esc(x.label || x.kind + " volume")}</div><p class="card-sub">${[bytes(x.length), x.method].filter(Boolean).map(esc).join(" · ")}</p>
           ${x.error ? `<div class="callout bad">${ico("alert")}<div>${esc(x.error)}</div></div>` : x.protectors.map((p) => `<span class="pill">${esc(names[p] || p)}</span> `).join("")}
           ${x.recovery_ids.map((id) => `<div class="small" style="margin-top:8px">Recovery key ID: <span class="mono" style="overflow-wrap:anywhere">${esc(id)}</span></div>`).join("")}</div>`).join("")}

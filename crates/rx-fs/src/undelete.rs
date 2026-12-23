@@ -75,6 +75,10 @@ pub struct Entry {
     /// Compressed data for some of the extents, which are marked sparse.
     #[serde(skip)]
     pub packed: Vec<Packed>,
+    /// Set when macOS stored the file compressed. The extents are then those
+    /// of the compressed data.
+    #[serde(skip)]
+    pub macos: Option<Box<crate::decmpfs::Stored>>,
 }
 
 impl Entry {
@@ -96,7 +100,23 @@ impl Entry {
             extents: vec![],
             resident: None,
             packed: vec![],
+            macos: None,
         }
+    }
+
+    /// A compressed file whose data is kept in its record.
+    pub(crate) fn stored_in_record(&mut self, s: crate::decmpfs::Stored) {
+        self.size = s.size;
+        if !s.supported() {
+            self.note = Some("stored with an unknown kind of macOS compression".into());
+        } else if s.sound() {
+            self.intact_percent = 100;
+            self.chance = Chance::Excellent;
+        } else {
+            self.chance = Chance::Poor;
+            self.note = Some("its compressed data is damaged".into());
+        }
+        self.macos = Some(Box::new(s));
     }
 }
 
@@ -284,6 +304,9 @@ pub fn recover(src: &dyn BlockSource, e: &Entry, out: &mut dyn Write) -> anyhow:
         let n = (e.size as usize).min(r.len());
         out.write_all(&r[..n])?;
         return Ok(n as u64);
+    }
+    if let Some(m) = &e.macos {
+        return m.write(src, e.volume_offset, out);
     }
     let mut left = e.size;
     let mut buf = vec![0u8; 1 << 20];

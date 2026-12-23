@@ -16,4 +16,5 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     let _ = rx_ai::text::parts(data);
+    rx_fs::decmpfs::unpack_any(data);
 });
