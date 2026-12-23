@@ -2029,7 +2029,7 @@ fn change_partitions(
         bail!("nothing written. Add --yes to make this change.");
     }
     guard_output(disk, journal)?;
-    let o = rx_repair::partition::apply(&target, &op, &change, journal, &mut progress_line())?;
+    let o = rx_repair::partition::apply(&target, &op, &change, journal, &mut move_progress())?;
     print_outcome("done", &o);
     Ok(())
 }
@@ -2053,7 +2053,7 @@ fn print_journal(path: &Path) -> Result<()> {
 }
 
 /// Reports every fifth percent.
-fn progress_line() -> impl FnMut(u64, u64) {
+fn move_progress() -> impl FnMut(u64, u64) {
     let mut last = 0;
     move |done, total| {
         let p = (done as f64 / total.max(1) as f64 * 20.0) as u64 * 5;
@@ -2148,7 +2148,7 @@ fn repair(rc: RepairCmd) -> Result<()> {
                 bail!("nothing written. Add --yes to take this change back.");
             }
             let t = target.map(|t| t.to_string_lossy().to_string());
-            let o = rx_repair::change::undo(&journal, t.as_deref(), &mut progress_line())?;
+            let o = rx_repair::change::undo(&journal, t.as_deref(), &mut move_progress())?;
             print_outcome("undone", &o);
         }
         RepairCmd::Undo {
@@ -2223,7 +2223,7 @@ fn repair(rc: RepairCmd) -> Result<()> {
                 bail!("nothing written. Add --yes to finish this change.");
             }
             let t = target.map(|t| t.to_string_lossy().to_string());
-            let o = rx_repair::change::resume(&journal, t.as_deref(), &mut progress_line())?;
+            let o = rx_repair::change::resume(&journal, t.as_deref(), &mut move_progress())?;
             print_outcome("finished", &o);
         }
     }
