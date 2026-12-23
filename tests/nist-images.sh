@@ -11,7 +11,8 @@ export BIN=$(realpath "${BIN:-./target/release/diskwitness}")
 SELF=$(realpath "$0"); SITE=https://cfreds-archive.nist.gov
 NIST=$(realpath -m "${NIST:-nist}"); export NIST; mkdir -p "$NIST"
 export W; W=$(mktemp -d -p "${RUNNER_TEMP:-/tmp}")
-trap 'sudo umount "$W"/mnt/* 2>/dev/null || true; rm -rf "$W"' EXIT
+OUT=$(realpath -m "${OUT:-nist-results}"); mkdir -p "$OUT"
+trap 'sudo umount "$W"/mnt/* 2>/dev/null || true; cp "$W"/{results,detail,setup}.txt "$OUT/" 2>/dev/null || true; rm -rf "$W"' EXIT
 part() { sed -n "/^#=$1\$/,/^#=end\$/p" "$SELF" | sed '1d;$d'; }
 
 get() { # fetch one file of the list below, unless it is there, and check it
@@ -26,7 +27,6 @@ for f in $(part hashes | awk -v s="$1" '$3 == s { print $2 }'); do get "$f"; don
 cd "$W"; mkdir mnt
 part common > common.py; part "$1" > run.py
 python3 run.py | tee results.txt
-mkdir -p "$NIST/../nist-results"; cp results.txt "$NIST/../nist-results/$1.txt"; cp detail.txt "$NIST/../nist-results/$1-detail.txt" 2>/dev/null || true
 
 # Compare with the results recorded here: name, good, bad.
 part known > known.txt
@@ -71,8 +71,9 @@ def label(b):
     return m[3].decode('utf8', 'replace'), 'tail' if m[1] == b'Tail' else int(m[2] or 0)
 subprocess.run(['pdftotext', '-layout', f'{NIST}/setup-july-10-2012.pdf', 'setup.txt'], check=True)
 text = open('setup.txt', encoding='utf8', errors='replace').read()
-parts = re.split(r'\n\f?\d+ Test Image ([\w-]+)[^\n]*\n', text)
+parts = re.split(r'\n[ \f]*\d+[ .]+Test Image +([\w-]+)[^\n]*\n', text)
 setup = dict(zip(parts[1::2], parts[2::2]))
+if len(setup) != 91: sys.exit(f'FAIL only {len(setup)} of 91 images described in the layout document: {sorted(setup)}')
 # Case 04 uses names in many scripts; the labels inside use these instead.
 SPELL = dict(Naan='नान', Pakora='پکوڑا', Seoul='서울', Walnut='گردو', Hummus='חומוס', Tagine='طاجين', Tea='чай',
              Vessel='Gefäß', BeiJing='北京', Tokyo='東京') | {'Mitsubishi-k': 'ミツビシ', 'Mitsubishi-h': 'みつびし'}
@@ -104,14 +105,14 @@ print('# image | deleted | still whole | recovered exactly | with the right name
 total = collections.Counter()
 for path in sorted(glob.glob(f'{NIST}/dfr-*.dd.bz2')):
     img = os.path.basename(path)[4:-7]; case, kind = img.rsplit('-', 1); key = f'{kind}-{case}'
-    s = setup[key.replace('01-recycle', '01-recycle')]
+    s = setup[key]
     unpack(os.path.basename(path))
     listing = 'l.json'; shutil.rmtree('out', ignore_errors=True)
     tool('undelete', 'i.dd', '--all', '--json', listing, '--out', 'out')
     j = json.load(open(listing)); rep = json.load(open('out/diskwitness-report.json'))['items']
     vols = [(v['offset'], v['length']) for v in j['volumes']]
     files = [e for e in j['entries'] if not e['is_dir']]
-    if len(rep) != len(files): print(f'note: {img}: {len(files) - len(rep)} listed file(s) not written'); 
+    if len(rep) != len(files): sys.exit(f'FAIL {img}: {len(files) - len(rep)} listed file(s) not written')
     if case in ('15', '16', '17'):
         # Nothing was deleted: the listing must match what the system sees.
         want = {}
@@ -136,7 +137,7 @@ for path in sorted(glob.glob(f'{NIST}/dfr-*.dd.bz2')):
         if at % 512: continue
         l = label(m[at:at + 512])
         if l: there[max((o for o, _ in vols if o <= at), default=0), l[0]][l[1]] = at
-    sizes = {os.path.basename(a): (int(z), int(n), int(t)) for a, z, n, t in re.findall(r'^\s*(\S+)\s+(\d+) \((\d+)\+(\d+)\)', s, re.M)}
+    sizes = {os.path.basename(a): (int(z), int(n), int(t)) for a, z, n, t in re.findall(r'^\s*(\S+)\s+(\d+)\s*\((\d+)\+(\d+)\)', s, re.M)}
     count = int(re.search(r'(\d+) files? deleted', s)[1]); summ = re.search(r'Summary: (\d+) (\d+) (\d+) (\d+)', s)
     if len(sizes) in (count, count // 4): gone = {k for k in there if k[1] in sizes}
     else:

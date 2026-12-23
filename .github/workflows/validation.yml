@@ -41,7 +41,7 @@ jobs:
           name: nist-results-${{ matrix.set }}
           path: nist-results
       - name: diag
-        if: always() && matrix.set != 'search'
+        if: always() && matrix.set == 'carving'
         run: |
           set +e; cd nist
           if [ ${{ matrix.set }} = carving ]; then
@@ -56,9 +56,16 @@ jobs:
               p+=n
           d=open('audio4.wma','rb').read(); i=d.find(bytes.fromhex('A1DCAB8C47A9CF118EE400C00C205365')); print(len(d), struct.unpack('<Q',d[i+40:i+48]))
           P
-          else
-            for c in 01 09; do lbzip2 -dc dfr-$c-ext.dd.bz2 > /tmp/i.dd
-              for o in 61 651236 1302472; do echo "== $c @$o"; fls -r -d -p -o $o /tmp/i.dd | head -5; fls -r -d -p -l -o $o /tmp/i.dd | head -3
-                dd if=/tmp/i.dd of=/tmp/v.dd bs=512 skip=$o count=651236 status=none
-                debugfs -R 'lsdel' /tmp/v.dd 2>&1 | head -8; debugfs -R 'stat <12>' /tmp/v.dd 2>&1 | head -14;  debugfs -R 'stat <13>' /tmp/v.dd 2>&1 | head -14; debugfs -R 'logdump -a' /tmp/v.dd 2>&1 | head -40; done; done
           fi
+  prove:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p rx-fs
+      - run: |
+          sed -i 's/start.saturating_add(n).min(self.clusters as u64 + 2)/start.saturating_add(n)/' crates/rx-fs/src/exfat.rs
+          sed -i 's/if ipg as u64 > bs \* 8/if false/' crates/rx-fs/src/ext4.rs
+          git diff
+          ! cargo test -p rx-fs hang
