@@ -457,6 +457,10 @@ struct CarvedFile {
     offset: u64,
     len: u64,
     sha256: String,
+    verdict: rx_carve::quality::Verdict,
+    reason: String,
+    /// 2 if it was put together from two places.
+    pieces: usize,
 }
 
 #[derive(Serialize)]
@@ -503,6 +507,7 @@ async fn start_carve(
     out_dir: String,
     types: Vec<String>,
     align: u64,
+    pieces: bool,
 ) -> CmdResult<CarveSummary> {
     let flag = c.fresh();
     blocking(move || {
@@ -523,49 +528,95 @@ async fn start_carve(
             cancel: Some(flag.clone()),
             ..Default::default()
         };
+        use rx_carve::join::{rejoin, Broken, JoinOptions, Piece, Range};
+        use rx_carve::quality::Verdict;
         let files = std::cell::RefCell::new(Vec::<CarvedFile>::new());
         let report = std::cell::RefCell::new(Report::new());
+        let checked = std::cell::RefCell::new(Vec::new());
         let last_pos = std::cell::Cell::new(0u64);
-        let th = std::cell::RefCell::new(Throttle::new());
-        rx_carve::scan(
+        let mut th = Throttle::new();
+        let save = |p: &Piece| {
+            let first = p.ranges[0].offset;
+            let name = format!("f{first:012x}.{}", p.ext);
+            if std::fs::write(out.join(&name), &p.data).is_err() {
+                return;
+            }
+            let hashes = hash_bytes(&p.data);
+            let f = CarvedFile {
+                name: name.clone(),
+                format: p.format,
+                ext: p.ext,
+                offset: first,
+                len: p.data.len() as u64,
+                sha256: hashes.sha256.clone(),
+                verdict: p.quality.verdict,
+                reason: p.quality.reason.clone(),
+                pieces: p.ranges.len(),
+            };
+            let _ = app.emit("rx://carved", f.clone());
+            files.borrow_mut().push(f);
+            checked
+                .borrow_mut()
+                .push((p.quality.clone(), p.ranges.clone()));
+            report.borrow_mut().items.push(RecoveredItem {
+                output_path: name,
+                source: src.describe(),
+                source_offset: Some(first),
+                length: p.data.len() as u64,
+                hashes,
+                method: Method::Carved {
+                    signature: p.format.into(),
+                    validated: p.quality.verdict != Verdict::Damaged,
+                },
+                ai_assisted: false,
+            });
+        };
+        let broken = std::cell::RefCell::new(Vec::new());
+        let mut whole = Vec::new();
+        rx_carve::scan_all(
             &src,
             &carvers,
             &opts,
             |h| {
-                let Ok(data) = src.read_vec(h.offset, h.len as usize) else {
-                    return;
-                };
-                let name = format!("f{:012x}.{}", h.offset, h.ext);
-                if std::fs::write(out.join(&name), &data).is_err() {
-                    return;
+                let quality = rx_carve::quality::check(&src, h);
+                if pieces && quality.verdict == Verdict::Damaged && Broken::joinable(h.format) {
+                    broken.borrow_mut().push(Broken {
+                        offset: h.offset,
+                        format: h.format,
+                        hit: Some((h.clone(), quality)),
+                    });
+                    return false;
                 }
-                let hashes = hash_bytes(&data);
-                let f = CarvedFile {
-                    name: name.clone(),
-                    format: h.format,
-                    ext: h.ext,
+                let range = Range {
                     offset: h.offset,
-                    len: h.len,
-                    sha256: hashes.sha256.clone(),
-                };
-                let _ = app.emit("rx://carved", f.clone());
-                files.borrow_mut().push(f);
-                report.borrow_mut().items.push(RecoveredItem {
-                    output_path: name,
-                    source: src.describe(),
-                    source_offset: Some(h.offset),
                     length: h.len,
-                    hashes,
-                    method: Method::Carved {
-                        signature: h.format.into(),
-                        validated: true,
-                    },
-                    ai_assisted: false,
-                });
+                };
+                if quality.verdict == Verdict::Complete {
+                    whole.push(range);
+                }
+                if let Ok(data) = src.read_vec(h.offset, h.len as usize) {
+                    save(&Piece {
+                        format: h.format,
+                        ext: h.ext,
+                        ranges: vec![range],
+                        data,
+                        quality,
+                    });
+                }
+                true
+            },
+            |offset, format| {
+                if pieces && Broken::joinable(format) {
+                    broken.borrow_mut().push(Broken {
+                        offset,
+                        format,
+                        hit: None,
+                    });
+                }
             },
             |pos| {
                 last_pos.set(pos);
-                if th.borrow_mut().ready() {
+                if th.ready() {
                     emit(
                         &app,
                         Progress {
@@ -579,9 +630,45 @@ async fn start_carve(
                 }
             },
         );
-        let _ = report
-            .borrow()
-            .write_json(&out.join("diskwitness-report.json"));
+        if pieces {
+            let mut th = Throttle::new();
+            let opts = JoinOptions {
+                cancel: Some(flag.clone()),
+                ..Default::default()
+            };
+            rejoin(
+                &src,
+                broken.into_inner(),
+                &whole,
+                &opts,
+                |p| save(&p),
+                |i, all| {
+                    if th.ready() {
+                        emit(
+                            &app,
+                            Progress {
+                                task: "join",
+                                pos: i as u64,
+                                total: all as u64,
+                                found: files.borrow().len() as u64,
+                                message: String::new(),
+                            },
+                        );
+                    }
+                },
+            );
+        }
+        let mut json = serde_json::to_value(&*report.borrow()).map_err(err)?;
+        let items = json["items"].as_array_mut().into_iter().flatten();
+        for (item, (quality, ranges)) in items.zip(checked.borrow().iter()) {
+            item["quality"] = serde_json::to_value(quality).map_err(err)?;
+            item["ranges"] = serde_json::to_value(ranges).map_err(err)?;
+        }
+        std::fs::write(
+            out.join("diskwitness-report.json"),
+            serde_json::to_vec_pretty(&json).map_err(err)?,
+        )
+        .map_err(err)?;
         Ok(CarveSummary {
             out_dir,
             files: files.into_inner(),

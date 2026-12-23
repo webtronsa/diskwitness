@@ -2773,6 +2773,7 @@ dependencies = [
  "anyhow",
  "crc32fast",
  "memchr",
+ "miniz_oxide 0.9.1",
  "rx-media",
  "serde",
 ]

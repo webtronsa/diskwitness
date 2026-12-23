@@ -31,6 +31,7 @@ qemu-img convert -O vdi small.raw "$O/containers/e"; qemu-img convert -O vpc sma
 ewfacquire -u -q -t ev small.raw >/dev/null; cp ev.E01 "$O/containers/g"
 truncate -s 2200K luks; printf pass | cryptsetup luksFormat -q --type luks1 --pbkdf-force-iterations 1000 luks -; head -c 900K luks > "$O/containers/h"
 (cd src && zip -qr "$O/files/z.zip" .); cp "$O"/containers/[a-f] "$O/files/"
+{ head -c 8192 "$O/files/z.zip"; head -c 4096 /dev/zero; tail -c +8193 "$O/files/z.zip"; } > "$O/files/split.zip"
 printf '%%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\nxref\n0 1\ntrailer<<>>\nstartxref\n9\n%%%%EOF\n' > "$O/files/p.pdf"
 printf 'BEGIN:VCARD\r\nFN:A\r\nEND:VCARD\r\n' > "$O/files/c.vcf"
 # Small tapes: tar in every format, and tiny LTFS and MTF ones.

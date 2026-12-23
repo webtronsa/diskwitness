@@ -720,6 +720,7 @@ PAGES.carve = {
         <div class="grid-4">${groups.map(([g, exts]) => `<div><div class="label" style="margin-bottom:8px">${g}</div><div class="chips">${exts.map((e) => `<button class="chip on" data-ext="${e}"><span class="check"></span>${label[e]}</button>`).join("")}</div></div>`).join("")}</div>
         <div class="grid-2 mt">${out.html}
           <div class="field"><label class="label">Scan depth</label><div class="segmented" data-align><button class="on" data-v="512">Fast · sector aligned</button><button data-v="1">Thorough · every byte</button></div></div></div>
+        <label class="row small mt" style="gap:8px"><input type="checkbox" data-pieces> Also put JPEG, PNG, ZIP and Office files back together when they lie in two pieces. Slower, and many photos cannot be joined.</label>
       </div>
       <div class="row mt"><div class="muted small grow" data-hint>Select a source to begin.</div><button class="btn primary lg" data-start disabled>${ico("play")} Start scan</button></div>
       <div data-run class="mt"></div>`;
@@ -744,13 +745,14 @@ PAGES.carve = {
       const res = resultsTable(run, getOut());
       const t0 = performance.now();
       progressSink = (p) => {
+        if (p.task === "join") { pc.set(p.total ? p.pos / p.total * 100 : 0, `Looking for second pieces: file ${num(p.pos)} of ${num(p.total)}`, [null, num(p.found), "", ""].map((x, i) => x ?? $(`[data-s${i}]`, pc.el).textContent)); return; }
         if (p.task !== "carve") return;
         const el = (performance.now() - t0) / 1000, rate = p.pos / Math.max(el, 0.001);
         pc.set(p.total ? (p.pos / p.total) * 100 : 0, `${bytes(p.pos)} of ${bytes(p.total)}`, [bytes(p.pos), num(p.found), `${bytes(rate)}/s`, dur((p.total - p.pos) / rate)]);
       };
       carvedSink = (f) => res.add(f);
       try {
-        const r = await call("start_carve", { source: src.path, outDir: getOut(), types: [...on], align });
+        const r = await call("start_carve", { source: src.path, outDir: getOut(), types: [...on], align, pieces: $("[data-pieces]", root).checked });
         pc.set(r.cancelled ? null : 100, r.cancelled ? `Stopped after ${bytes(r.bytes_scanned)}. Files found so far are saved.` : `Finished. ${num(r.files.length)} file(s) saved to ${r.out_dir}`, [bytes(r.bytes_scanned), num(r.files.length)]);
         res.finish(r.files.length);
       } catch { pc.set(null, "The scan could not run."); }
@@ -765,7 +767,7 @@ function resultsTable(container, outDir) {
   el.className = "mt";
   el.innerHTML = `<div class="section-title" style="margin-top:22px"><h2>Recovered files <span class="pill blue" data-count>0</span></h2>
       <div class="row"><div class="segmented" data-filter></div><button class="btn sm" data-open>${ico("folder")} Open folder</button></div></div>
-    <div class="table-wrap"><table><thead><tr><th>Type</th><th>File</th><th class="num">Size</th><th class="num">Offset</th><th>SHA-256</th></tr></thead><tbody data-body></tbody></table>
+    <div class="table-wrap"><table><thead><tr><th>Type</th><th>File</th><th>Condition</th><th class="num">Size</th><th class="num">Offset</th><th>SHA-256</th></tr></thead><tbody data-body></tbody></table>
     <div class="empty" data-empty>${ico("files")}<h3>No files yet</h3><div>Recovered files appear here as they are found.</div></div></div>`;
   container.appendChild(el);
   $("[data-open]", el).onclick = () => call("open_path", { path: outDir });
@@ -777,7 +779,7 @@ function resultsTable(container, outDir) {
     ["green", "mp4 mov m4a 3gp mkv webm wmv wma avi wav mp3 ogg opus ogv xlsx xls ods"],
     ["red", "pdf"], ["amber", "sqlite pst ost msg pptx ppt odp vcf ics"], ["violet", "zip rar 7z jar apk epub"],
   ]) for (const e of exts.split(" ")) color[e] = c;
-  const rowHtml = (f) => `<tr><td><span class="pill ${color[f.ext] || ""}">${esc(f.ext.toUpperCase())}</span></td><td><span class="primary-cell">${esc(f.name)}</span><div class="muted small">${esc(f.format)}</div></td><td class="num">${bytes(f.len)}</td><td class="num mono">${hex(f.offset)}</td><td class="mono muted ellipsis" style="max-width:220px" title="${f.sha256}">${f.sha256.slice(0, 16)}…</td></tr>`;
+  const rowHtml = (f) => `<tr><td><span class="pill ${color[f.ext] || ""}">${esc(f.ext.toUpperCase())}</span></td><td><span class="primary-cell">${esc(f.name)}</span><div class="muted small">${esc(f.format)}</div></td><td>${{ complete: '<span class="pill green">Complete</span>', damaged: '<span class="pill red">Damaged</span>' }[f.verdict] || '<span class="pill">Cannot tell</span>'}${f.pieces > 1 ? ' <span class="pill blue">Joined</span>' : ""}<div class="muted small">${esc(f.reason || "")}</div></td><td class="num">${bytes(f.len)}</td><td class="num mono">${hex(f.offset)}</td><td class="mono muted ellipsis" style="max-width:220px" title="${f.sha256}">${f.sha256.slice(0, 16)}…</td></tr>`;
   const body = $("[data-body]", el);
   const renderFilter = () => {
     const keys = Object.keys(counts);
@@ -2268,6 +2270,7 @@ async function mockInvoke(cmd) {
     boot_run: { ok: true, text: "Done.", output: ["Boot files successfully created."], backup: "C:\\Users\\Ann\\AppData\\Local\\DiskWitness\\startup-backups\\E-1798000000" },
     boot_ask: { answer: "The files that start Windows are missing, which fits the error you see. Rebuilding them is the usual repair.", commands: [ { id: "rebuild_boot", why: "It puts the missing startup files back." } ] },
     list_carvers: new Array(25).fill(0),
+    start_carve: { out_dir: "E:\\Recovered", files: [{}, {}, {}], cancelled: false, bytes_scanned: 1.2e9 },
     change_preview: { title: "Resize partition 2 (NTFS “Data”, 999.90 GB)", steps: ["Move the end of the partition from 1000022683648 to 1000203091968 bytes on the drive"], warnings: ["Have a backup of files you cannot lose. Keep the drive connected and the computer powered until this is finished."] },
     change_apply: { journal: "E:\\Journals\\diskwitness-resize.journal", restart: true },
     change_continue: { journal: "E:\\Journals\\diskwitness-resize.journal", restart: false },

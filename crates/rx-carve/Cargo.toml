@@ -10,4 +10,5 @@ anyhow.workspace = true
 serde.workspace = true
 memchr.workspace = true
 crc32fast.workspace = true
+miniz_oxide = "0.9"
 rx-media.workspace = true

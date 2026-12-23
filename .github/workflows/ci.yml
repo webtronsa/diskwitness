@@ -448,3 +448,22 @@ jobs:
       - run: cargo build -p diskwitness
       - shell: bash
         run: tests/partition-changes.sh
+
+  fragments:
+    # Phase 4: verdicts on carved files, and files in two pieces.
+    name: files in pieces (FAT32, NTFS, joins, verdicts)
+    runs-on: ubuntu-latest
+    env:
+      # Trying many joins is slow without this.
+      CARGO_PROFILE_DEV_OPT_LEVEL: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ntfs-3g dosfstools imagemagick libjpeg-turbo-progs p7zip-full zip ffmpeg openssl ghostscript libreoffice-writer-nogui libreoffice-calc-nogui ubuntu-wallpapers-trusty ubuntu-wallpapers-xenial
+      - run: cargo build -p diskwitness
+      - run: cargo test -p rx-carve
+      - if: always()
+        run: tests/fragments-roundtrip.sh

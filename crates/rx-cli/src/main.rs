@@ -92,6 +92,24 @@ enum Cmd {
         /// Only list hits; don't write files
         #[arg(long)]
         dry_run: bool,
+        /// Then look for JPEG, PNG and ZIP-based files (DOCX, XLSX, ODT...) that lie in two
+        /// pieces, and join them where their own checks prove it right. Slower
+        #[arg(long, conflicts_with = "dry_run")]
+        pieces: bool,
+        /// With --pieces: how many MiB before and after a file's start to look for its rest
+        #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u64).range(1..=1024))]
+        reach: u64,
+    },
+    /// Show what kind of data lies where on a disk or in a file: text, JPEG data,
+    /// compressed, video, encrypted, empty. Read-only
+    Kinds {
+        source: PathBuf,
+        /// Size of the blocks to judge
+        #[arg(long, default_value_t = 4096, value_parser = clap::value_parser!(u64).range(512..=1048576))]
+        block: u64,
+        /// Also give the reason for the first block of each stretch
+        #[arg(long)]
+        why: bool,
     },
     /// Recover deleted files with names and folders: NTFS, ReFS, FAT, exFAT, ext2/3/4, XFS, Btrfs, HFS+, APFS
     Undelete {
@@ -1825,6 +1843,8 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             align,
             types,
             dry_run,
+            pieces,
+            reach,
         } => {
             guard_output(&source, &out_dir)?;
             let src = open(&source)?;
@@ -1845,40 +1865,84 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             if !dry_run {
                 std::fs::create_dir_all(&out_dir)?;
             }
-            let mut report = Report::new();
             let size = src.size();
             let opts = rx_carve::ScanOptions {
                 align,
                 ..Default::default()
             };
+            use rx_carve::join::{Broken, Piece, Range};
+            use rx_carve::quality::Verdict;
+            let mut report = Report::new();
+            // What was found out about each item of the report, in order.
+            let mut notes = Vec::new();
+            let mut counts = [0usize; 3];
+            let mut save = |p: &Piece| {
+                let name = format!("f{:012x}.{}", p.ranges[0].offset, p.ext);
+                if std::fs::write(out_dir.join(&name), &p.data).is_err() {
+                    return;
+                }
+                counts[p.quality.verdict as usize] += 1;
+                notes.push((p.quality.clone(), p.ranges.clone()));
+                report.items.push(RecoveredItem {
+                    output_path: name,
+                    source: src.describe(),
+                    source_offset: Some(p.ranges[0].offset),
+                    length: p.data.len() as u64,
+                    hashes: hash_bytes(&p.data),
+                    method: Method::Carved {
+                        signature: p.format.into(),
+                        validated: p.quality.verdict != Verdict::Damaged,
+                    },
+                    ai_assisted: false,
+                });
+            };
             let n = std::cell::Cell::new(0usize);
-            rx_carve::scan(
+            let broken = std::cell::RefCell::new(Vec::new());
+            let mut whole = Vec::new();
+            rx_carve::scan_all(
                 &src,
                 &carvers,
                 &opts,
                 |h| {
-                    n.set(n.get() + 1);
                     if dry_run {
+                        n.set(n.get() + 1);
                         println!("{:>14}  {:>10}  {}", h.offset, human(h.len), h.format);
-                        return;
+                        return true;
                     }
-                    let Ok(data) = src.read_vec(h.offset, h.len as usize) else {
-                        return;
+                    let quality = rx_carve::quality::check(&src, h);
+                    if pieces && quality.verdict == Verdict::Damaged && Broken::joinable(h.format) {
+                        broken.borrow_mut().push(Broken {
+                            offset: h.offset,
+                            format: h.format,
+                            hit: Some((h.clone(), quality)),
+                        });
+                        return false;
+                    }
+                    n.set(n.get() + 1);
+                    let range = Range {
+                        offset: h.offset,
+                        length: h.len,
                     };
-                    let name = format!("f{:012x}.{}", h.offset, h.ext);
-                    let out = out_dir.join(&name);
-                    if std::fs::write(&out, &data).is_ok() {
-                        report.items.push(RecoveredItem {
-                            output_path: name,
-                            source: src.describe(),
-                            source_offset: Some(h.offset),
-                            length: h.len,
-                            hashes: hash_bytes(&data),
-                            method: Method::Carved {
-                                signature: h.format.into(),
-                                validated: true,
-                            },
-                            ai_assisted: false,
+                    if quality.verdict == Verdict::Complete {
+                        whole.push(range);
+                    }
+                    if let Ok(data) = src.read_vec(h.offset, h.len as usize) {
+                        save(&Piece {
+                            format: h.format,
+                            ext: h.ext,
+                            ranges: vec![range],
+                            data,
+                            quality,
+                        });
+                    }
+                    true
+                },
+                |offset, format| {
+                    if pieces && Broken::joinable(format) {
+                        broken.borrow_mut().push(Broken {
+                            offset,
+                            format,
+                            hit: None,
                         });
                     }
                 },
@@ -1891,13 +1955,82 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
                 },
             );
             eprintln!();
+            let mut joined = 0;
+            if pieces {
+                let opts = rx_carve::join::JoinOptions {
+                    reach: reach << 20,
+                    ..Default::default()
+                };
+                rx_carve::join::rejoin(
+                    &src,
+                    broken.into_inner(),
+                    &whole,
+                    &opts,
+                    |p| {
+                        n.set(n.get() + 1);
+                        joined += (p.ranges.len() == 2) as usize;
+                        save(&p);
+                    },
+                    |i, all| eprint!("\rlooking for second pieces: {i} of {all}   "),
+                );
+                eprintln!();
+            }
             if !dry_run {
-                report.write_json(&out_dir.join("diskwitness-report.json"))?;
+                let mut json = serde_json::to_value(&report)?;
+                let items = json["items"].as_array_mut().into_iter().flatten();
+                for (item, (quality, ranges)) in items.zip(&notes) {
+                    item["quality"] = serde_json::to_value(quality)?;
+                    item["ranges"] = serde_json::to_value(ranges)?;
+                }
+                std::fs::write(
+                    out_dir.join("diskwitness-report.json"),
+                    serde_json::to_vec_pretty(&json)?,
+                )?;
                 println!(
                     "{} file(s) carved to {} (report: diskwitness-report.json)",
                     n.get(),
                     out_dir.display()
                 );
+                println!(
+                    "{} complete, {} damaged, {} cannot tell; the report says why for each",
+                    counts[0], counts[1], counts[2]
+                );
+                if pieces {
+                    println!("{joined} of them joined from two pieces");
+                }
+            }
+        }
+        Cmd::Kinds { source, block, why } => {
+            let src = open(&source)?;
+            let mut from = 0;
+            let mut last: Option<(rx_carve::classify::Kind, String)> = None;
+            let mut follower = rx_carve::classify::Follower::default();
+            let show = |from: u64, to: u64, k: &(rx_carve::classify::Kind, String)| {
+                print!("{from:>14}  {:>10}  {}", human(to - from), k.0);
+                println!(
+                    "{}",
+                    if why {
+                        format!(": {}", k.1)
+                    } else {
+                        String::new()
+                    }
+                );
+            };
+            for at in (0..src.size()).step_by(block as usize) {
+                let Ok(b) = src.read_vec(at, block as usize) else {
+                    continue;
+                };
+                let k = follower.judge(&b);
+                if last.as_ref().is_none_or(|l| l.0 != k.0) {
+                    if let Some(l) = &last {
+                        show(from, at, l);
+                    }
+                    from = at;
+                    last = Some(k);
+                }
+            }
+            if let Some(l) = &last {
+                show(from, src.size(), l);
             }
         }
         Cmd::RecycleBin { dir, restore } => {
