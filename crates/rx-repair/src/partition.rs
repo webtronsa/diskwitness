@@ -366,6 +366,40 @@ fn size(n: u64) -> String {
     }
 }
 
+/// Read a size like `170MB`, `1.5 GB`, `64MiB` or `1048576`. KB, MB, GB and TB
+/// count in thousands, as sizes are shown everywhere in the app; KiB, MiB, GiB
+/// and TiB count in 1024s. Sizes with a unit are rounded up to a whole MiB,
+/// where partitions usually start and end; plain bytes are taken exactly.
+pub fn parse_size(text: &str) -> Result<u64> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let unit = unit.trim().to_ascii_uppercase();
+    let wrong =
+        || format!("'{text}' is not a size; write bytes, or a number with MB, GB, MiB or GiB");
+    if matches!(unit.as_str(), "" | "B") {
+        return number.parse().with_context(wrong);
+    }
+    let power = unit
+        .chars()
+        .next()
+        .and_then(|c| "KMGT".find(c))
+        .with_context(wrong)? as i32
+        + 1;
+    // The first letter is one byte long here.
+    let base: f64 = match &unit[1..] {
+        "B" => 1000.0,
+        "IB" => 1024.0,
+        _ => bail!(wrong()),
+    };
+    let n: f64 = number.parse().with_context(wrong)?;
+    let mib = (n * base.powi(power) / MIB as f64).ceil();
+    ensure!(mib < (1u64 << 40) as f64, wrong());
+    Ok(mib as u64 * MIB)
+}
+
 fn describe(p: &Part, v: &Volume) -> String {
     let label = match (v.label.as_str(), p.name.as_str()) {
         ("", "") => String::new(),
@@ -594,6 +628,30 @@ fn resize(src: &dyn BlockSource, l: &Layout, index: usize, to: Size) -> Result<C
     ensure!(len != p.len(), "the partition already has that size");
     let grow = len > p.len();
     let new = l.with(slot, p.start, p.start + len / SECTOR, false);
+    let mut steps = vec![format!(
+        "Move the end of the partition from {} to {} bytes on the drive",
+        p.offset() + p.len(),
+        p.offset() + len
+    )];
+    let mut writes = Vec::new();
+    if v.fs == "NTFS" {
+        // Windows and repair tools look for the spare boot sector in the last
+        // sector of the partition. That lies outside the volume. It is written
+        // first, so the table never points to an end without one.
+        let at = p.offset() + len - SECTOR;
+        let (old, new) = (src.read_full(at, 512)?, src.read_full(p.offset(), 512)?);
+        if old != new {
+            writes.push(Patch {
+                offset: at,
+                what: "NTFS spare boot sector".into(),
+                old,
+                new,
+            });
+            steps.push("Put NTFS's spare boot sector at the new end".into());
+        }
+    }
+    writes.extend(l.patches(l.table(), &new));
+    steps.push("The volume and its files are not touched".into());
     let mut warnings = vec![BACKUP.to_string()];
     if grow {
         warnings.insert(0, "The volume inside keeps its size for now. To use the new space, let its own system extend it (Windows: `extend filesystem` in diskpart; Linux ext4: resize2fs).".into());
@@ -607,17 +665,10 @@ fn resize(src: &dyn BlockSource, l: &Layout, index: usize, to: Size) -> Result<C
             describe(p, &v),
             size(len)
         ),
-        steps: vec![
-            format!(
-                "Move the end of the partition from {} to {} bytes on the drive",
-                p.offset() + p.len(),
-                p.offset() + len
-            ),
-            "Only the partition table is written; the volume and its files are not touched".into(),
-        ],
+        steps,
         warnings,
         disk_size: l.size,
-        stages: vec![Stage::Write(l.patches(l.table(), &new))],
+        stages: vec![Stage::Write(writes)],
         fit: Some(Fit {
             at: p.offset(),
             old_len: p.len(),
@@ -672,7 +723,7 @@ fn shift(src: &dyn BlockSource, l: &Layout, index: usize, to: u64) -> Result<Cha
         to,
         size(m.piece)
     ));
-    let mut last = own_place(src, &v, p.offset(), to)?;
+    let mut last = own_place(src, &v, p.offset(), to, p.len())?;
     if !last.is_empty() {
         steps.push("Record the new place in the volume's boot sectors".into());
     }
@@ -706,7 +757,13 @@ fn shift(src: &dyn BlockSource, l: &Layout, index: usize, to: u64) -> Result<Cha
 
 /// Boot sectors that record where the volume starts, for the new place. Only
 /// those that were right before are changed.
-fn own_place(src: &dyn BlockSource, v: &Volume, from: u64, to: u64) -> Result<Vec<Patch>> {
+fn own_place(
+    src: &dyn BlockSource,
+    v: &Volume,
+    from: u64,
+    to: u64,
+    len: u64,
+) -> Result<Vec<Patch>> {
     let (old, new) = (from / SECTOR, to / SECTOR);
     let mut out = Vec::new();
     let mut patch = |at: u64, what: &str, old: Vec<u8>, new: Vec<u8>| {
@@ -735,22 +792,40 @@ fn own_place(src: &dyn BlockSource, v: &Volume, from: u64, to: u64) -> Result<Ve
         }
         return Ok(out);
     }
-    if !matches!(v.fs, "NTFS" | "FAT12" | "FAT16" | "FAT32") || new > u32::MAX as u64 {
+    if !matches!(v.fs, "NTFS" | "FAT12" | "FAT16" | "FAT32") {
         return Ok(out);
     }
     let main = src.read_full(from, 512)?;
-    let copy = match v.fs {
-        "NTFS" => Some(v.len - SECTOR),
-        "FAT32" => Some(le16(&main, 50) as u64 * SECTOR).filter(|&o| o > 0 && o < v.len),
-        _ => None,
-    };
-    for (at, what) in [(Some(0), "boot sector"), (copy, "backup boot sector")] {
-        let Some(at) = at else { continue };
-        let b = src.read_full(from + at, 512)?;
-        let same_kind = b[3..14] == main[3..14] && b[510..512] == [0x55, 0xAA];
-        if same_kind && le32(&b, 28) as u64 == old {
-            let mut n = b.clone();
+    let moved = |b: &[u8]| {
+        let mut n = b.to_vec();
+        if le32(b, 28) as u64 == old && new <= u32::MAX as u64 {
             n[28..32].copy_from_slice(&(new as u32).to_le_bytes());
+        }
+        n
+    };
+    let mut copies = vec![(0, "boot sector")];
+    if v.fs == "NTFS" {
+        // Its spare belongs in the last sector of the partition. An older one
+        // may lie right behind the volume.
+        let b = src.read_full(from + len - SECTOR, 512)?;
+        let n = moved(&main);
+        if b != n {
+            patch(len - SECTOR, "NTFS spare boot sector", b, n);
+        }
+        if v.len < len {
+            copies.push((v.len - SECTOR, "older spare boot sector"));
+        }
+    } else if v.fs == "FAT32" {
+        let at = le16(&main, 50) as u64 * SECTOR;
+        if at > 0 && at < v.len {
+            copies.push((at, "spare boot sector"));
+        }
+    }
+    for (at, what) in copies {
+        let b = src.read_full(from + at, 512)?;
+        let n = moved(&b);
+        let same_kind = b[3..14] == main[3..14] && b[510..512] == [0x55, 0xAA];
+        if same_kind && b != n {
             patch(at, &format!("{} {what}", v.fs), b, n);
         }
     }
@@ -916,6 +991,33 @@ mod tests {
         let e = change::undo(&grown.journal, None, &mut |_, _| {}).unwrap_err();
         assert!(e.to_string().contains("no longer fit"), "{e}");
         assert!(b.read() == now);
+    }
+
+    #[test]
+    fn reads_sizes() {
+        for (text, want) in [
+            ("1048577", 1048577),
+            ("170MB", 163 * MIB), // 162.1 MiB
+            ("64MiB", 64 * MIB),
+            ("1.5 gib", 1536 * MIB),
+            ("1GB", 954 * MIB),
+        ] {
+            assert_eq!(parse_size(text).unwrap(), want, "{text}");
+        }
+        for text in [
+            "",
+            "MB",
+            "1.5",
+            "1..5GB",
+            "-1",
+            "5 apples",
+            "5M",
+            "5é",
+            "é",
+            "9999999999TB",
+        ] {
+            assert!(parse_size(text).is_err(), "{text}");
+        }
     }
 
     #[test]

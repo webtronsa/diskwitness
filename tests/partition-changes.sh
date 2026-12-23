@@ -47,7 +47,9 @@ format() { # image, start sector, sectors, filesystem, sums file
   unloop
 }
 
-volume_ok() { # image, start sector, sectors, filesystem, sums file
+volume_ok() { # image, start sector, sectors of the partition, filesystem, sums file
+  # NTFS keeps a spare of its first sector in the partition's last one.
+  [ "$4" != ntfs ] || cmp -i $(($2 * 512)):$((($2 + $3 - 1) * 512)) -n 512 "$1" "$1" || die "NTFS spare boot sector"
   loop "$1" $(($2 * 512)) $(($3 * 512)) -r
   case $4 in
     ntfs) sudo ntfsfix -n "$LOOP" ;;
@@ -130,12 +132,27 @@ for label in gpt dos; do
     rm -rf j
     repair resize disk.img --partition 2 --size max --journal j --yes
     [ "$(place disk.img 2)" = "131072 360448" ] || die "grown to $(place disk.img 2)"
-    table_ok disk.img $label; volume_ok disk.img 131072 102400 $fs disk.img.sums
-    repair resize disk.img --partition 2 --size $((60 * M)) --journal j2 --yes
+    table_ok disk.img $label; volume_ok disk.img 131072 360448 $fs disk.img.sums
+    repair resize disk.img --partition 2 --size 60MiB --journal j2 --yes
     [ "$(place disk.img 2)" = "131072 122880" ] || die "cut to $(place disk.img 2)"
     table_ok disk.img $label; volume_ok disk.img 131072 122880 $fs disk.img.sums
     refused "is not supported" resize disk.img --partition 2 --size $((40 * M))
     refused "only room" resize disk.img --partition 2 --size $((177 * M))
+    # A partition bigger than its volume moves as a whole.
+    cp --sparse=always disk.img half.img
+    for to in 69 170; do
+      rm -rf j3
+      repair move disk.img --partition 2 --to ${to}MiB --journal j3 --yes
+      table_ok disk.img $label; volume_ok disk.img $((to * 2048)) 122880 $fs disk.img.sums; neighbours_ok disk.img orig.img
+      repair undo j3/*.journal --yes
+      cmp -i $((64 * M)) -n $((60 * M)) disk.img half.img || die "undo of moving a grown partition"
+      table_ok disk.img $label; volume_ok disk.img 131072 122880 $fs disk.img.sums
+    done
+    # The moves used free space, so only the partition itself is compared.
+    repair resize disk.img --partition 2 --size min --journal j4 --yes
+    table_ok disk.img $label; volume_ok disk.img 131072 "$(place disk.img 2 | cut -d' ' -f2)" $fs disk.img.sums
+    repair undo j4/*.journal --yes; rm -rf j3 j4
+    cp --sparse=always half.img disk.img
     repair undo j2/*.journal --yes; repair undo j/*.journal --yes
     rm -rf j2; cmp disk.img orig.img || die "undo of resize is not exact"
     other=dos; to=mbr; [ $label = dos ] && { other=gpt; to=gpt; }
@@ -300,7 +317,7 @@ for fs in ntfs fat32 exfat ext4; do
   interrupt "$label $fs up 5 MiB" $fs 69 102400 move disk.img --partition 2 --to $((69 * M))
   interrupt "$label $fs down 7 MiB" $fs 57 102400 move disk.img --partition 2 --to $((57 * M))
   interrupt "$label $fs far" $fs 180 102400 move disk.img --partition 2 --to $((180 * M))
-  interrupt "$label $fs resize" $fs same 102400 resize disk.img --partition 2 --size max
+  interrupt "$label $fs resize" $fs same 360448 resize disk.img --partition 2 --size max
   to=mbr; [ $label = dos ] && to=gpt
   interrupt "$label $fs convert" $fs same 102400 convert disk.img --to $to
 done

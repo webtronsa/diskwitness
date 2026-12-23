@@ -332,7 +332,9 @@ enum RepairCmd {
         /// Partition number from `info`
         #[arg(long)]
         partition: usize,
-        /// New size in bytes, `max` for all free space after it, or `min` for the size of its volume
+        /// New size: bytes, or with a unit such as 170MB or 40GB (1 MB is 1,000,000 bytes, as the
+        /// app shows sizes) or 160MiB or 40GiB (1 MiB is 1,048,576 bytes), rounded up to a whole
+        /// MiB. `max` takes all free space after it, `min` just what its volume needs
         #[arg(long)]
         size: String,
         /// Folder for the undo journal, on a different drive
@@ -348,9 +350,10 @@ enum RepairCmd {
         /// Partition number from `info`
         #[arg(long)]
         partition: usize,
-        /// New start in bytes, a multiple of 1048576
+        /// New start: bytes (a multiple of 1048576), or with a unit such as 40GB (1 GB is
+        /// 1,000,000,000 bytes) or 64MiB (1 MiB is 1,048,576 bytes), rounded up to a whole MiB
         #[arg(long)]
-        to: u64,
+        to: String,
         /// Folder for the undo journal, on a different drive
         #[arg(long)]
         journal: PathBuf,
@@ -2189,10 +2192,7 @@ fn repair(rc: RepairCmd) -> Result<()> {
             let size = match size.as_str() {
                 "max" => Size::Max,
                 "min" => Size::Min,
-                n => Size::Bytes(
-                    n.parse()
-                        .with_context(|| format!("'{n}' is not a size in bytes, max or min"))?,
-                ),
+                n => Size::Bytes(rx_repair::partition::parse_size(n)?),
             };
             let op = Op::Resize {
                 index: partition,
@@ -2209,7 +2209,7 @@ fn repair(rc: RepairCmd) -> Result<()> {
         } => {
             let op = rx_repair::partition::Op::Move {
                 index: partition,
-                to,
+                to: rx_repair::partition::parse_size(&to)?,
             };
             change_partitions(&disk, op, &journal, yes)?;
         }
