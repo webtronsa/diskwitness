@@ -1,25 +1,64 @@
 name: Validation
+
+# Compares DiskWitness with the published contents of NIST's test images.
+# What the numbers mean: docs/VALIDATION.md
 on:
   push:
     branches: [feature/validation]
+  pull_request:
+    paths: ["crates/rx-media/**", "crates/rx-partition/**", "crates/rx-fs/**", "crates/rx-carve/**", "crates/rx-forensic/**", "tests/nist-images.sh", ".github/workflows/validation.yml"]
+  schedule:
+    - cron: "41 4 * * 3"
+  workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
-  look:
+  nist:
+    name: NIST test images (${{ matrix.set }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        set: [fat, ntfs, ext, xfat, carve, strings]
-    runs-on: ubuntu-latest
+        set: [recovery, carving, search]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y lbzip2
+      # The images are fetched from NIST once and kept; every run checks their hashes.
+      - uses: actions/cache@v4
+        with:
+          path: nist
+          key: nist-${{ matrix.set }}-1
+      - run: sudo apt-get update && sudo apt-get install -y lbzip2 poppler-utils ntfs-3g sleuthkit
       - run: cargo build --release -p diskwitness
       - run: tests/nist-images.sh ${{ matrix.set }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: look-${{ matrix.set }}
-          path: look
+          name: nist-results-${{ matrix.set }}
+          path: nist-results
+      - name: diag
+        if: always() && matrix.set != 'search'
+        run: |
+          set +e; cd nist
+          if [ ${{ matrix.set }} = carving ]; then
+            for f in D1.pdf D2.pdf; do echo "$f"; grep -c -a '%%EOF' $f; grep -a -o -m2 '/Linearized' $f; grep -a -b -o '%%EOF' $f; done
+            for f in audio1.mp3 audio4.wma vid5.mpg vid1.mp4; do echo $f; tail -c 128 $f | xxd | tail -8; done
+            python3 - <<'P'
+          import struct
+          d=open('vid1.mp4','rb').read(); p=0
+          while p+8<=len(d):
+              n=struct.unpack('>I',d[p:p+4])[0]; print(p,n,d[p+4:p+8]); 
+              if n<8: break
+              p+=n
+          d=open('audio4.wma','rb').read(); i=d.find(bytes.fromhex('A1DCAB8C47A9CF118EE400C00C205365')); print(len(d), struct.unpack('<Q',d[i+40:i+48]))
+          P
+          else
+            for c in 01 09; do lbzip2 -dc dfr-$c-ext.dd.bz2 > /tmp/i.dd
+              for o in 61 651236 1302472; do echo "== $c @$o"; fls -r -d -p -o $o /tmp/i.dd | head -5; fls -r -d -p -l -o $o /tmp/i.dd | head -3
+                dd if=/tmp/i.dd of=/tmp/v.dd bs=512 skip=$o count=651236 status=none
+                debugfs -R 'lsdel' /tmp/v.dd 2>&1 | head -8; debugfs -R 'stat <12>' /tmp/v.dd 2>&1 | head -14;  debugfs -R 'stat <13>' /tmp/v.dd 2>&1 | head -14; debugfs -R 'logdump -a' /tmp/v.dd 2>&1 | head -40; done; done
+          fi

@@ -127,8 +127,8 @@ jobs:
             echo "- Crashes, hangs and memory blow-ups: $bugs; slow inputs (over 10 s): $(find found -name 'slow-unit-*' | wc -l)"
             grep -hE 'panicked at|^SUMMARY' run.log | sort | uniq -c | sort -rn | head -20 | sed 's/^/    /' || true
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$bugs" != 0 ]; then echo "::error::$bugs input(s) that crash, hang or use too much memory; see the found-$TARGET-$ROUND artifact"; exit 1; fi
           if [ "$code" != 0 ] || [ "$ran" -lt "$SECONDS_EACH" ]; then tail -60 run.log; echo "::error::the fuzzer stopped early"; exit 1; fi
-          [ "$bugs" = 0 ] || { echo "::error::$bugs input(s) that crash, hang or use too much memory; see the found-$TARGET-$ROUND artifact"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
