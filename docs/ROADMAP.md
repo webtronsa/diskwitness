@@ -1,6 +1,8 @@
 # Roadmap
 
-Phases are not tied to dates; each ships only when its gate passes (golden images on all three OSes, no new fuzzer crash in 24 h).
+Phases are not tied to dates. A box is ticked only when the feature is built and its automated tests pass. Everything ticked is in version 0.6.0, unless it says *(in the next version)*.
+
+The website shows the same state, in the feature lists of `site/index.html`: change both together. It groups small items, so its counts differ from the ones here.
 
 ## Phase 1 — working recovery tool
 
@@ -19,10 +21,10 @@ Phases are not tied to dates; each ships only when its gate passes (golden image
 - [x] SMART / NVMe health
 - [x] Surface scan
 - [x] Tauri GUI: scan pages, hex view, reports
-- [x] Fuzzing of every reader, on each change and weekly
-- [ ] A 24-hour fuzz run; golden-image suite
+- [x] Fuzzing of the disk, image and file readers, on each pull request that changes them and weekly
+- [ ] A 24-hour run of damaged data through the readers
 
-## Phase 2 — repair and more filesystems (current)
+## Phase 2 — repair and more filesystems
 
 - [x] Journaled repair engine with preview, verification and undo
 - [x] GPT and protective MBR repair; NTFS, FAT32 and exFAT boot-sector repair
@@ -35,7 +37,7 @@ Phases are not tied to dates; each ships only when its gate passes (golden image
 - [x] VMDK, VHD/VHDX, QCOW2, VDI
 - [x] Shadow copies (VSS) from drives and images, without Windows
 - [ ] Shadow copies that were deleted
-- [ ] macOS-compressed files
+- [ ] macOS-compressed files (APFS and HFS+)
 
 ### Forensic tools
 Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet AXIOM, Autopsy).
@@ -50,20 +52,23 @@ Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet
 - [x] Windows activity: registry, event logs, USB history, recent files
 - [x] Browser history and downloads
 - [x] Search inside documents and archives
-- [ ] Independent validation against public NIST test images
+- [ ] Results checked against public NIST test images (a test, not a certificate)
 
-## Phase 3 — partition manager, RAID, encryption, tape
+## Phase 3 — partition manager, RAID, encryption, tape (current)
 
 - [x] RAID 0, 1, 5, 6 and 10, with the settings worked out from the disks
 - [x] BitLocker with the owner's password, recovery key or key file
 - [x] LUKS 1 and 2 with the owner's passphrase or key file
 - [x] Linux LVM volumes that lie in one piece on one disk
-- [ ] FileVault
+- [ ] FileVault, with the owner's password or recovery key
 - [ ] Resize, move and convert partitions
 - [ ] Tape: LTO/DLT drives, LTFS, tar, MTF, NetBackup
 
 ## Phase 4 — AI and network
-Fragment classifier and reassembly, quality scoring, content search, remote agent.
+
+- [ ] Files in pieces: put back together when their parts are scattered
+- [ ] Quality scoring: how complete a recovered file is likely to be
+- [ ] Work over a network (planned, not started)
 
 ### AI helper (brought forward)
 Runs on the user's own computer; nothing about the drive leaves it. It only advises: it never writes to a drive, starts a repair or changes a result.
@@ -71,9 +76,16 @@ Runs on the user's own computer; nothing about the drive leaves it. It only advi
 - [x] Explain scan results in plain language and suggest the next step
 - [x] Sort and search recovered files by what they contain
 
+## Extras — looking after your computer
+Small tools beside data recovery. They are not part of the phases.
+
+- [ ] Duplicate file remover (Windows, Mac): compares full contents, moves extra copies to the Recycle Bin or Trash, always keeps one. Not for a drive you still want to recover files from
+- [ ] Startup items and services (Windows: programs, Startup folder, Store apps, tasks, services; Mac: login items, agents, daemons): switches off, never deletes
+- [ ] Fix Windows boot: checks why Windows does not start, on this PC or a drive from another PC, and runs the right Windows command after confirmation, chosen with the AI helper if wanted
+- [ ] Printable sheet of Windows recovery commands
+
 ## Open decisions
 - [ ] Licence: GPL-3.0 (current) or Apache-2.0/MIT
 - [ ] Final name after trademark check
-- [ ] GUI stack: Tauri (recommended) or Slint
 - [ ] Is "DKT" DLT, or another tape family?
 - [ ] First tape backup products after LTFS, tar, MTF, NetBackup
