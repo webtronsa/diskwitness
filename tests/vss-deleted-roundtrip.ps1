@@ -249,6 +249,8 @@ function Test-Damaged($what, $k, $list) {
   Test-That "$what copy $($k + 1): all $($fate.Hurt.Count) damaged files are named" ($bad.Count -eq 0); $bad | Select-Object -First 6
   $bad = @($fate.Missed | Where-Object { $r.right -notcontains $_ })
   Test-That "$what copy $($k + 1): no file record elsewhere was missed" ($bad.Count -eq 0); $bad | Select-Object -First 6
+  $bad = @($fate.Gone | Where-Object { $r.right -contains $_ -and $r.unsure -notcontains $_ })
+  Test-That "$what copy $($k + 1): files with a record from a later copy are marked as not certain" ($bad.Count -eq 0); $bad | Select-Object -First 6
   Test-That "$what copy $($k + 1): files that are missing are spoken of" ($r.absent -eq 0 -or $r.told)
   if ($what -eq 'mild') { Test-That "mild copy $($k + 1): most files survive and some are damaged" ($fate.Whole.Count -gt 100 -and $fate.Hurt -contains 'Photos\img1.jpg' -and $fate.Hurt -contains 'Photos\img2.jpg' -and $fate.Hurt.Count -gt 2) }
 }

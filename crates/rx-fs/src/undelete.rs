@@ -296,11 +296,14 @@ fn judge(src: &dyn BlockSource, e: &mut Entry) {
     }
     parts.extend(e.packed.iter().map(|p| (p.offset, p.len)));
     let of = |p: (u64, u64)| src.trust(e.volume_offset.saturating_add(p.0), p.1);
-    e.trust = parts.into_iter().map(of).max().unwrap_or_default();
-    let note = match e.trust {
+    let contents = parts.into_iter().map(of).max().unwrap_or_default();
+    e.trust = e.trust.max(contents);
+    if e.trust == Trust::Unsure {
+        e.chance = Chance::Unknown;
+    }
+    let note = match contents {
         Trust::Good => return,
         Trust::Unsure => {
-            e.chance = Chance::Unknown;
             "not certain: this space may have been used again after the shadow copy was deleted"
         }
         Trust::Lost => {

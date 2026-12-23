@@ -271,14 +271,55 @@ impl View {
             None => disk(at, buf),
         }
     }
+    /// Where a part of the file table is lost, a later copy or the volume may
+    /// still have a record that did not change in between.
+    /// `trust` calls that part lost all the same.
+    fn later_records(&self, home: u64, skip: u64, buf: &mut [u8], disk: ReadBelow) {
+        let (size, end) = (self.tables.record, skip + buf.len() as u64);
+        let Some(first) = self.stores.first().filter(|_| size > 0) else {
+            return;
+        };
+        let own = first.blocks.get(&home).is_some_and(|b| !b.own.is_empty());
+        for at in (skip / size * size..end).step_by(size as usize) {
+            if !self.tables.has(home + at, size) {
+                continue;
+            }
+            for n in own as usize..=self.stores.len() {
+                let Some(p) = Self::place_in(&self.stores[n..], home, at, size) else {
+                    continue;
+                };
+                let mut b = vec![0; size as usize];
+                if self.below(p.at + at, &mut b, disk).is_err() {
+                    continue;
+                }
+                let fits = if n == 0 {
+                    Some(!p.newer.contains(&at))
+                } else {
+                    deleted::was_so(&b, first.time)
+                };
+                if fits == Some(true) {
+                    let (from, to) = (at.max(skip), (at + size).min(end));
+                    buf[(from - skip) as usize..(to - skip) as usize]
+                        .copy_from_slice(&b[(from - at) as usize..(to - at) as usize]);
+                }
+                // Even later ones are no older.
+                if fits.is_some() {
+                    break;
+                }
+            }
+        }
+    }
     /// `None`: the old contents are lost.
     fn place(&self, home: u64, skip: u64, len: u64) -> Option<Place> {
+        Self::place_in(&self.stores, home, skip, len)
+    }
+    fn place_in(stores: &[Arc<Store>], home: u64, skip: u64, len: u64) -> Option<Place> {
         let mut p = Place {
             at: home,
             newer: vec![],
             unsure: false,
         };
-        for s in &self.stores {
+        for s in stores {
             match s.blocks.get(&p.at).and_then(|b| b.base) {
                 Some(Base::Kept(at)) => {
                     if s.loss.reused(at, skip, len) {
@@ -312,6 +353,7 @@ impl View {
                 // Zeros count as empty records, so the files around them can
                 // still be found.
                 buf.fill(0);
+                self.later_records(home, skip, buf, disk);
                 return self
                     .tables
                     .fixed_part(from, buf, &|at, b| self.below(at, b, disk));
@@ -376,6 +418,11 @@ impl Decrypt for View {
             let n = (BLOCK - skip).min(len);
             let own = self.stores.first().is_some_and(|s| {
                 let b = s.blocks.get(&(at - skip));
+                // Parts of the file table are read a block at a time.
+                let (skip, n) = match self.tables.holds(at, n) {
+                    true => (0, BLOCK),
+                    false => (skip, n),
+                };
                 b.is_some_and(|b| b.own.iter().any(|o| s.loss.reused(o.0, skip, n)))
             });
             worst = worst.max(match self.place(at - skip, skip, n) {

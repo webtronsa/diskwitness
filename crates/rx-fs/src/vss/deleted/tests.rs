@@ -404,12 +404,21 @@ fn a_lost_part_of_the_file_table_does_not_hide_the_rest() {
         for c in 0..4 {
             in_use(&mut d, 33 * 4 + c);
         }
+        let changed = Info {
+            changed: 1500,
+            ..info("later.bin", (0, 0))
+        };
+        record(&mut d, 30, changed);
         let (src, f) = look(&d);
         assert!(says(&f[0], "part of its file table was overwritten"));
         // The records of the filesystem itself are taken from what is there
-        // now, those of files are left out.
-        let (no, first) = if home == 1 { (0, b'F') } else { (24, 0) };
-        assert_eq!(at(&src, &f[0], B + no * 1024), Some(first));
+        // now, and so are those of files that did not change since.
+        let no = if home == 1 { 0 } else { 24 };
+        assert_eq!(at(&src, &f[0], B + no * 1024), Some(b'F'));
+        assert_eq!(trust(&f[0], home as usize), Trust::Lost);
+        if home == 2 {
+            assert_eq!(at(&src, &f[0], B + 30 * 1024), Some(0));
+        }
         assert_eq!(at(&src, &f[0], 11 * B), Some(43));
     }
 }

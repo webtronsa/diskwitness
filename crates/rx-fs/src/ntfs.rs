@@ -8,7 +8,7 @@
 use crate::undelete::{percent, utf16, utf16_bytes, Chance, Entry, Extent, Options, Progress};
 use crate::{filetime_to_unix, le16, le32, le64};
 use anyhow::{bail, Context, Result};
-use rx_media::BlockSource;
+use rx_media::{overlay::Trust, BlockSource};
 use std::collections::HashMap;
 
 const ROOT: u64 = 5;
@@ -125,6 +125,8 @@ struct Record {
     si_modified: Option<u64>,
     data: Option<DataAttr>,
     has_attr_list: bool,
+    /// The record of a shadow copy is lost, and this is a later one.
+    later: bool,
 }
 
 impl Record {
@@ -381,6 +383,7 @@ pub fn scan(
     // Pass 1: read every record.
     let mut records: HashMap<u64, Record> = HashMap::new();
     let mut extensions: HashMap<u64, Vec<DataAttr>> = HashMap::new();
+    let mut any_later = false;
     let per_chunk = ((1u64 << 20) / rec_size).max(1);
     let mut n = 0u64;
     let mut run_iter = mft_runs.iter();
@@ -417,7 +420,9 @@ pub fn scan(
             if !fixup(&mut b) {
                 continue;
             }
-            if let Some(r) = parse_record(&b) {
+            if let Some(mut r) = parse_record(&b) {
+                r.later = src.trust(off + k * rec_size, rec_size) == Trust::Lost;
+                any_later |= r.later;
                 if r.is_ext {
                     if let Some(d) = r.data {
                         extensions.entry(r.base).or_default().push(d);
@@ -504,6 +509,10 @@ pub fn scan(
             continue;
         }
         let mut notes: Vec<&str> = Vec::new();
+        if any_later && later(&records, r) {
+            e.trust = Trust::Unsure;
+            notes.push("not certain: its old file record or folder was overwritten, so a later one was used");
+        }
         match &r.data {
             Some(d) if d.resident.is_some() => {
                 e.size = d.size;
@@ -571,6 +580,22 @@ pub fn scan(
         out.push(e);
     }
     Ok((label, out))
+}
+
+/// Whether the record of a file or of a folder it is in is a later one.
+fn later(recs: &HashMap<u64, Record>, r: &Record) -> bool {
+    let mut r = r;
+    for _ in 0..64 {
+        if r.later {
+            return true;
+        }
+        let up = r.best_name().map_or(ROOT, |n| n.parent);
+        match recs.get(&up).filter(|_| up != ROOT) {
+            Some(next) => r = next,
+            None => break,
+        }
+    }
+    false
 }
 
 fn folder_path(

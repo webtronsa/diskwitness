@@ -70,9 +70,14 @@ pub(super) struct Tables {
     all: Spans,
     /// The boot sector and the records of the filesystem itself.
     fixed: Spans,
+    /// Size of a record, or 0 if records may cross blocks.
+    pub(super) record: u64,
 }
 
 impl Tables {
+    pub(super) fn has(&self, at: u64, len: u64) -> bool {
+        within(&self.all, at, at + len)
+    }
     pub(super) fn holds(&self, at: u64, len: u64) -> bool {
         hit(&self.all, at, at + len)
     }
@@ -212,6 +217,28 @@ impl Record {
         let rest = self.name.get(38..).unwrap_or_default();
         rest.to_ascii_lowercase().starts_with("{3808876b-")
     }
+}
+
+/// Whether a file record from later on also describes the file as it was at
+/// this time. Every change to a file changes its time. A folder only has to
+/// exist: its time changes with the files in it. `None`: this is no record of
+/// a file, or it cannot be told.
+pub(super) fn was_so(record: &[u8], time: u64) -> Option<bool> {
+    let mut b = record.to_vec();
+    if b.len() < 512 || b[..4] != *b"FILE" || !fixup(&mut b) || le64(&b, 32) != 0 {
+        return None;
+    }
+    let a = b.get(le16(&b, 20) as usize..).filter(|a| a.len() >= 24)?;
+    if le32(a, 0) != 0x10 || a[8] != 0 {
+        return None;
+    }
+    let v = a.get(le16(a, 20) as usize..).filter(|v| v.len() >= 32)?;
+    let last = if le16(&b, 22) & 2 != 0 {
+        le64(v, 0)
+    } else {
+        le64(v, 8).max(le64(v, 16))
+    };
+    Some(last <= time)
 }
 
 /// The file table of an NTFS volume.
@@ -596,6 +623,7 @@ pub(super) fn find(
     let tables = Arc::new(table.as_ref().map_or_else(Tables::default, |t| {
         Tables {
             all: merge(t.data.iter().map(|d| (d.0, d.0 + d.1)).collect()),
+            record: if t.record <= t.cluster { t.record } else { 0 },
             fixed: merge(
                 (t.data.first().map(|d| (d.0, d.0 + d.1.min(16 * t.record))))
                     .into_iter()
@@ -1135,7 +1163,7 @@ fn judge(vol: &dyn BlockSource, view: &View, deleted: usize) -> (u8, Option<Stri
         note.push("part of its list is missing, so files that changed after it was made may be missing or refused".into());
     }
     if table {
-        note.push("part of its file table was overwritten, so some files are not listed".into());
+        note.push("part of its file table was overwritten, so some files are not listed, and some are listed as a later copy has them and marked as not certain".into());
     }
     if files.is_none() && !view.tables.all.is_empty() {
         note.push(
@@ -1166,7 +1194,7 @@ fn judge(vol: &dyn BlockSource, view: &View, deleted: usize) -> (u8, Option<Stri
     } else {
         percent(all - lost, all)
     };
-    if unsure || replaced > 0 || chain.iter().any(|s| s.loss.unchecked) {
+    if unsure || table || replaced > 0 || chain.iter().any(|s| s.loss.unchecked) {
         left = left.min(99);
     }
     (left, (!note.is_empty()).then(|| note.join("; ")))
