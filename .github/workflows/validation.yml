@@ -40,55 +40,36 @@ jobs:
         with:
           name: nist-results-${{ matrix.set }}
           path: nist-results
-  crashes:
+  proof:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: |
-          cat >> crates/rx-fs/src/lib.rs <<'R'
-          #[cfg(test)]
-          mod found {
-              use crate::undelete::Options;
-              use rx_media::MemSource;
-              fn src(d: Vec<u8>) -> MemSource { MemSource { name: "x".into(), data: d } }
-              #[test]
-              fn found_ext_desc_size() {
-                  let mut d = vec![0u8; 65536];
-                  let sb = &mut d[1024..2048];
-                  sb[4..8].copy_from_slice(&64u32.to_le_bytes());
-                  sb[20..24].copy_from_slice(&1u32.to_le_bytes());
-                  sb[32..36].copy_from_slice(&8192u32.to_le_bytes());
-                  sb[40..44].copy_from_slice(&64u32.to_le_bytes());
-                  sb[56..58].copy_from_slice(&0xEF53u16.to_le_bytes());
-                  sb[96..100].copy_from_slice(&0x80u32.to_le_bytes());
-                  sb[254..256].copy_from_slice(&0x5340u16.to_le_bytes());
-                  let _ = crate::ext4::scan(&src(d), &Options::default(), &mut |_, _, _| {});
-              }
-              #[test]
-              fn found_ntfs_record_size() {
-                  let mut d = vec![0u8; 65536];
-                  d[3..11].copy_from_slice(b"NTFS    ");
-                  d[11..13].copy_from_slice(&512u16.to_le_bytes());
-                  d[13] = 8; d[0x40] = 0x80;
-                  let _ = crate::ntfs::scan(&src(d), &Options::default(), &mut |_, _, _| {});
-              }
-          }
-          R
-          for o in "" --release; do echo "== build $o"; cargo test $o -p rx-fs --lib found:: 2>&1 | tail -40 || true; done
-  journal:
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          sudo apt-get update && sudo apt-get install -y lbzip2 >/dev/null
-          for n in 01 09; do
-            curl -sfL --retry 5 https://cfreds-archive.nist.gov/dfr-images/dfr-$n-ext.dd.bz2 | lbzip2 -dc > i.dd
-            for s in 651236 1302472; do
-              dd if=i.dd of=v.dd bs=512 skip=$s count=651236 status=none
-              echo "== $n at $s"; dumpe2fs -h v.dd 2>/dev/null | grep -iE "features|state|journal|mount|inode size|write time"
-              debugfs -R 'logdump -a' v.dd 2>/dev/null > log; wc -l log; head -40 log; grep -oE "\((inode [^)]*|inode table)[^)]*\)" log | sort | uniq -c | sort -rn | head -20
-              debugfs -R 'ls -d /' v.dd 2>/dev/null | head -8
-              for i in 11 12 13 14 15 16; do debugfs -R "stat <$i>" v.dd 2>/dev/null | head -14; debugfs -R "logdump -a -i <$i>" v.dd 2>/dev/null | head -60; done
-            done
-          done
+          cat > names <<'N'
+          rx-fs undelete::tests::impossible_place_is_refused
+          rx-fs apfs::tests::impossible_places_are_skipped
+          rx-fs btrfs::tests::data_outside_its_area
+          rx-fs refs::tests::page_that_leads_to_itself
+          rx-partition tests::impossible_gpt_places_do_not_panic
+          N
+          grep -A1 '^#\[test\]' crates/rx-fs/tests/damaged.rs | sed -nE 's/^fn ([a-z0-9_]+).*/rx-fs \1/p' >> names
+          try() { while read -r p n; do if (ulimit -v 12000000; timeout 90 cargo test -q -p $p "$n" -- --exact) > log 2>&1; then echo "$1 PASS $n"; else echo "$1 FAIL $n: $(grep -aE 'panicked|hangs|crashed|overflow|allocation|divide|^error' log | sort -u | head -4 | tr '\n' '|')"; fi; done < names; }
+          cargo test -p rx-fs -p rx-partition --no-run 2>&1 | grep -E "^(warning|error)" -A6 | head -60
+          try new
+          python3 - <<'P'
+          import subprocess
+          m = "#[cfg(test)]\nmod tests {"
+          for f in subprocess.check_output("git diff --name-only 43f2d21 -- crates/rx-fs/src crates/rx-partition/src", shell=True, text=True).split():
+              old = subprocess.check_output(["git", "show", "43f2d21:" + f], text=True)
+              new = open(f).read()
+              if m in new:
+                  open(f, "w").write(old.split(m)[0] + m + new.split(m)[1])
+              else:
+                  open(f, "w").write(old)
+          P
+          cargo test -p rx-fs -p rx-partition --no-run 2>&1 | grep -E "^error" -A6 | head -60
+          try old

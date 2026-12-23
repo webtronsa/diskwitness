@@ -201,7 +201,7 @@ impl View {
                 None => {}
             }
         }
-        self.below(place + skip, buf, disk)?;
+        self.below(place.saturating_add(skip), buf, disk)?;
         let Some(b) = self.stores.first().and_then(|s| s.blocks.get(&home)) else {
             return Ok(());
         };
@@ -211,7 +211,7 @@ impl View {
                 let (from, to) = (start.max(skip), end.min(skip + buf.len() as u64));
                 if from < to {
                     let part = &mut buf[(from - skip) as usize..(to - skip) as usize];
-                    self.below(at + from, part, disk)?;
+                    self.below(at.saturating_add(from), part, disk)?;
                 }
             }
         }

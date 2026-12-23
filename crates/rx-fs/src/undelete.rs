@@ -303,7 +303,11 @@ pub fn recover(src: &dyn BlockSource, e: &Entry, out: &mut dyn Write) -> anyhow:
             } else if x.sparse {
                 buf[..n].fill(0);
             } else {
-                src.read_at(e.volume_offset + x.offset + pos, &mut buf[..n])?;
+                let at = [x.offset, pos, n as u64]
+                    .iter()
+                    .try_fold(e.volume_offset, |a, b| a.checked_add(*b))
+                    .ok_or_else(|| anyhow::anyhow!("its block list is damaged"))?;
+                src.read_at(at - n as u64, &mut buf[..n])?;
             }
             out.write_all(&buf[..n])?;
             pos += n as u64;
@@ -396,6 +400,22 @@ pub(crate) fn utf16_bytes(b: &[u8]) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn impossible_place_is_refused() {
+        let src = rx_media::MemSource {
+            name: "m".into(),
+            data: vec![0; 512],
+        };
+        let mut e = Entry::new("NTFS", "/a".into(), "a".into());
+        (e.size, e.volume_offset) = (100, 512);
+        e.extents = vec![Extent {
+            offset: u64::MAX - 100,
+            len: 100,
+            sparse: false,
+        }];
+        assert!(recover(&src, &e, &mut Vec::new()).is_err());
+    }
 
     #[test]
     fn civil_dates() {

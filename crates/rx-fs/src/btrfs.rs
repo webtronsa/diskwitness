@@ -95,7 +95,7 @@ impl Vol<'_> {
     fn disk(&self, at: u64, len: u64) -> Option<u64> {
         let find = |l: &[Chunk]| {
             l.iter()
-                .find(|c| at >= c.start && at.saturating_add(len) <= c.start.saturating_add(c.len))
+                .find(|c| at >= c.start && len <= c.len && at - c.start <= c.len - len)
                 .map(|c| c.disk + (at - c.start))
         };
         find(&self.chunks).or_else(|| find(&self.old_chunks))
@@ -303,7 +303,7 @@ fn assemble(pieces: &[(u64, Piece)], size: u64) -> Vec<Piece> {
                 None => end,
             };
             let mut q = p.clone();
-            q.skip += at - p.off;
+            q.skip = q.skip.saturating_add(at - p.off);
             q.off = at;
             q.len = stop - at;
             out.insert(i, q);
@@ -327,7 +327,8 @@ impl Used {
             if *u == (p.at, p.at_len, p.made) {
                 return p.at_len;
             }
-            lost += u.0.saturating_add(u.1).min(end) - u.0.max(p.at);
+            let here = u.0.saturating_add(u.1).min(end) - u.0.max(p.at);
+            lost = here.saturating_add(lost);
         }
         p.at_len.saturating_sub(lost)
     }
@@ -457,12 +458,21 @@ pub fn scan(
 
     // ---- old tree blocks
     let mut old = Files::new();
-    let areas: Vec<Chunk> = vol
+    let mut areas: Vec<Chunk> = vol
         .chunks
         .iter()
         .filter(|c| c.kind & (2 | 4) != 0)
         .cloned()
         .collect();
+    // Damaged maps may overlap: read every part of the disk only once.
+    areas.sort_by_key(|c| c.disk);
+    let mut read_to = 0;
+    for c in &mut areas {
+        let end = c.disk + c.len;
+        c.disk = c.disk.max(read_to).min(end);
+        c.len = end - c.disk;
+        read_to = end.max(read_to);
+    }
     let total: u64 = areas.iter().map(|c| c.len).sum();
     let (mut done, mut old_maps) = (0, Vec::new());
     for c in &areas {
@@ -616,16 +626,16 @@ fn fill(vol: &Vol, used: &Used, f: &File, x: &mut Entry) {
             x.extents.push(zeros(p.len));
             continue;
         }
-        all += p.at_len;
+        all = p.at_len.saturating_add(all);
         let Some(disk) = vol.disk(p.at, p.at_len) else {
             away = true;
             x.extents.push(zeros(p.len));
             continue;
         };
-        ok += used.intact(p);
+        ok = used.intact(p).saturating_add(ok);
         if p.method == 0 {
             x.extents.push(Extent {
-                offset: disk + p.skip,
+                offset: disk.saturating_add(p.skip),
                 len: p.len,
                 sparse: false,
             });
@@ -673,6 +683,32 @@ mod tests {
             unwritten: false,
             made: 7,
         }
+    }
+
+    #[test]
+    fn data_outside_its_area() {
+        let src = MemSource {
+            name: "m".into(),
+            data: vec![],
+        };
+        let vol = Vol {
+            src: &src,
+            node: 4096,
+            sector: 4096,
+            fsid: vec![],
+            device: 1,
+            crc: false,
+            chunks: vec![Chunk {
+                start: 0,
+                len: u64::MAX,
+                disk: 100,
+                kind: 1,
+            }],
+            old_chunks: vec![],
+            striped: false,
+        };
+        assert_eq!(vol.disk(50, 10), Some(150));
+        assert_eq!(vol.disk(u64::MAX - 10, 100), None);
     }
 
     #[test]

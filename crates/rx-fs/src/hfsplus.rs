@@ -90,7 +90,7 @@ impl Vol<'_> {
 
     /// Read part of a special file through its runs.
     fn read_fork(&self, runs: &[Run], off: u64, len: usize) -> Option<Vec<u8>> {
-        let mut out = Vec::with_capacity(len);
+        let mut out = Vec::new();
         let mut base = 0u64;
         for &(s, n) in runs {
             let rl = n as u64 * self.bs;
@@ -498,7 +498,9 @@ fn extend(f: &mut Fork, more: Option<&BTreeMap<u32, Vec<Run>>>) {
 }
 
 fn read_all(vol: &Vol, f: &Fork) -> Option<Vec<u8>> {
-    vol.read_fork(&f.runs, 0, (vol.total as usize).div_ceil(8))
+    // Blocks past the end of the volume need no bits.
+    let blocks = (vol.src.size() / vol.bs + 1).min(vol.total as u64);
+    vol.read_fork(&f.runs, 0, blocks.div_ceil(8) as usize)
 }
 
 #[cfg(test)]

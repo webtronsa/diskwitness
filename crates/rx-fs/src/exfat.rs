@@ -92,6 +92,9 @@ fn ts(t: u32) -> Option<i64> {
     dos_datetime((t >> 16) as u16, t as u16)
 }
 
+/// The largest folder exFAT allows.
+const FOLDER: u64 = 256 << 20;
+
 struct Dir {
     clusters: Vec<u64>,
     bytes: u64,
@@ -126,7 +129,7 @@ pub fn scan(
     };
     let root = le32(&b, 96) as u64;
     let root_chain = fs.chain(root, u64::MAX);
-    let root_bytes = root_chain.len() as u64 * fs.cluster;
+    let root_bytes = (root_chain.len() as u64 * fs.cluster).min(FOLDER);
 
     // First pass over the root: allocation bitmap and volume label.
     let mut label = String::new();
@@ -140,7 +143,7 @@ pub fn scan(
                 if (list.len() as u64) < n {
                     list = fs.contiguous(first, n);
                 }
-                fs.bitmap = Some(fs.read(&list, len));
+                fs.bitmap = Some(fs.read(&list, len.min(fs.clusters as u64 / 8 + 1)));
             }
             0x83 => {
                 let n = (e[1] as usize).min(11);
@@ -233,7 +236,7 @@ pub fn scan(
                 if !clusters.is_empty() && seen.insert(first) && dir.depth < 64 {
                     work.push(Dir {
                         clusters: clusters.clone(),
-                        bytes: size,
+                        bytes: size.min(FOLDER),
                         path: path.clone(),
                         deleted,
                         depth: dir.depth + 1,

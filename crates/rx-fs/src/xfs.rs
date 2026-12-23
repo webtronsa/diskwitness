@@ -72,13 +72,19 @@ fn open(src: &dyn BlockSource) -> Option<Vol<'_>> {
     let bs = be32(&s, 4) as u64;
     let inode = be16(&s, 104) as usize;
     let (agblklog, inopblog, dirlog) = (s[124] as u32, s[123] as u32, s[192] as u32);
+    // Checked before anything is worked out with them.
+    if inopblog > 16 || dirlog > 16 {
+        return None;
+    }
     let version = be16(&s, 100);
+    // Few enough groups for positions in bytes to fit in 64 bits.
+    let group = (be32(&s, 84) as u64 * bs).max(1);
     let v5 = version & 15 == 5;
     let vol = Vol {
         src,
         bs,
         agblocks: be32(&s, 84) as u64,
-        agcount: be32(&s, 88) as u64,
+        agcount: (be32(&s, 88) as u64).min((1 << 62) / group),
         agblklog,
         inopblog,
         inode,
@@ -106,8 +112,8 @@ fn open(src: &dyn BlockSource) -> Option<Vol<'_>> {
         && (1..=31).contains(&agblklog)
         && vol.agblocks <= 1 << agblklog
         && vol.agcount > 0
-        && vol.dir_block <= 65536)
-        .then_some(vol)
+        && (bs as usize..=65536).contains(&vol.dir_block))
+    .then_some(vol)
 }
 
 pub fn detect(src: &dyn BlockSource) -> bool {
@@ -212,7 +218,7 @@ impl Vol<'_> {
             unwritten: a >> 63 == 1,
         };
         let inside = r.block % self.agblocks + r.count <= self.agblocks;
-        (r.count > 0 && fsb > 0 && inside && r.off < 1 << 50).then_some(r)
+        (r.count > 0 && fsb > 0 && inside && r.off < (1 << 63) / self.bs).then_some(r)
     }
 
     /// Records up to the first impossible one.
@@ -236,17 +242,20 @@ impl Vol<'_> {
         }
     }
 
-    fn tree(&self, fsb: u64, level: u16, out: &mut Vec<Rec>, budget: &mut u32) {
+    fn tree(&self, fsb: u64, level: u16, out: &mut Vec<Rec>, seen: &mut HashSet<u64>) {
+        // Damaged trees may lead to the same block over and over.
+        if seen.len() >= 1 << 18 || !seen.insert(fsb) {
+            return;
+        }
         let Some(b) = self
             .linear(fsb)
             .and_then(|n| self.read(n, self.bs as usize))
         else {
             return;
         };
-        if *budget == 0 || !matches!(&b[..4], b"BMAP" | b"BMA3") || be16(&b, 4) != level {
+        if !matches!(&b[..4], b"BMAP" | b"BMA3") || be16(&b, 4) != level {
             return;
         }
-        *budget -= 1;
         let (head, n) = (self.head(true), be16(&b, 6) as usize);
         if level == 0 {
             let end = (head + n * 16).min(b.len());
@@ -255,7 +264,7 @@ impl Vol<'_> {
         }
         let max = (b.len() - head) / 16;
         for i in 0..n.min(max) {
-            self.tree(be64(&b, head + max * 8 + i * 8), level - 1, out, budget);
+            self.tree(be64(&b, head + max * 8 + i * 8), level - 1, out, seen);
         }
     }
 
@@ -271,11 +280,11 @@ impl Vol<'_> {
             } => {
                 let mut out = Vec::new();
                 let room = raw.len().saturating_sub(*head) / 16;
-                let mut budget = 1 << 18;
+                let mut seen = HashSet::new();
                 if (1..8).contains(level) && *count <= room {
                     for i in 0..*count {
                         let p = be64(raw, head + room * 8 + i * 8);
-                        self.tree(p, level - 1, &mut out, &mut budget);
+                        self.tree(p, level - 1, &mut out, &mut seen);
                     }
                 }
                 out.sort_by_key(|r| r.off);
@@ -657,7 +666,8 @@ impl Vol<'_> {
         let Some(start) = self.linear(self.log.0).filter(|_| self.log.0 != 0) else {
             return out;
         };
-        let size = self.log.1 * self.bs;
+        // The header may be damaged and claim a journal longer than the volume.
+        let size = (self.log.1 * self.bs).min(self.src.size().saturating_sub(start * self.bs));
         const CHUNK: u64 = 1 << 20;
         for at in (0..size).step_by(CHUNK as usize) {
             if opts.cancelled() {
@@ -881,7 +891,7 @@ impl Vol<'_> {
                 r.len().saturating_sub(from) / 16,
                 room.saturating_sub(4) / 16,
             );
-            if count > there || count > here {
+            if r.len() < from || room < 4 || count > there || count > here {
                 return;
             }
             let mut b = vec![0; room];
@@ -1023,11 +1033,13 @@ pub fn scan(
     let mut live_files: Vec<(u64, Core, Fork)> = Vec::new();
     let sector = be16(&src.read_full(0, 512)?, 102).max(512) as u64;
     let mut read_any = false;
-    for ag in 0..vol.agcount {
+    // The header may be damaged and claim far more groups than there is room for.
+    let groups = vol.agcount.min(src.size() / (vol.agblocks * vol.bs) + 1);
+    for ag in 0..groups {
         if opts.cancelled() {
             break;
         }
-        progress("xfs inodes", ag, vol.agcount);
+        progress("xfs inodes", ag, groups);
         let base = ag * vol.agblocks;
         let at = |n: u64| src.read_full(base * vol.bs + n * sector, 512).ok();
         if let Some(f) = at(1).filter(|f| f.starts_with(b"XAGF")) {
