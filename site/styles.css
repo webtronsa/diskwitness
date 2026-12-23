@@ -101,7 +101,7 @@ img{transition:transform .28s cubic-bezier(.2,.75,.2,1),filter .28s ease;transfo
 .progress-log-head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap}
 .progress-log-head a{font-size:12px;text-decoration:none}
 .progress-note{opacity:.75;margin:6px 0 18px}
-.progress-log ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px 28px}
+.progress-log ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px 28px}
 .progress-log li{position:relative;padding-left:30px}
 .progress-log li b{display:block}
 .progress-log li span{display:block;font-size:14px;opacity:.75;margin-top:2px}
@@ -131,3 +131,12 @@ img{transition:transform .28s cubic-bezier(.2,.75,.2,1),filter .28s ease;transfo
 .jobs tr>th:first-child{width:38%}.jobs th[scope=row] small{display:block;margin-top:4px;font-weight:400}.jobs td,.jobs thead th{text-align:left}.jobs .job-now{color:#0a7a3d;font-weight:600}.jobs .job-soon{color:#8a5a00}.jobs td a,.inner-meta strong a,.kb-check a{text-decoration:underline}
 @media(max-width:1100px) and (min-width:701px){.main-nav{gap:11px;font-size:11.5px}.brand-tag{display:none}}
 @media(max-width:860px) and (min-width:701px){.main-nav{gap:9px;font-size:10.5px}.main-nav a{white-space:nowrap}.nav-cta{padding:7px 8px}.nav-cta span{display:none}.site-header{padding-inline:14px}}
+
+/* Feature states */
+.progress-log ul+.progress-foot{margin:18px 0 0;font-size:14px;color:#4d5b6c}.progress-foot a{color:#1769d2;text-decoration:underline}
+.progress-log li b:has(+em){display:inline}
+.progress-log li em{display:inline-block;margin-left:4px;padding:2px 7px;border:1px solid #c4c9c0;border-radius:10px;font:normal 10px/1.4 var(--mono);color:#4d5b6c;white-space:nowrap}
+.progress-log li.next em{border-color:#1769d2;color:#1769d2}.progress-log li.done em{border-color:#17734c;color:#17734c}
+.progress-log li.next::before{content:"✓";opacity:1;border-color:#1769d2;background:#1769d2;color:#fff;font-size:12px;line-height:18px;text-align:center}
+.step-progress:empty,.step-top i:empty{visibility:hidden}
+@media(max-width:700px){.progress-log{padding:20px 18px}}
