@@ -1,6 +1,6 @@
 # Roadmap
 
-Phases are not tied to dates. A box is ticked only when the feature is built and its automated tests pass. Everything ticked is in version 0.6.0, unless it says *(in the next version)*.
+Phases are not tied to dates. A box is ticked only when the feature is built and its automated tests pass. Everything ticked is in version 0.7.0, unless it says *(in the next version)*.
 
 The website shows the same state, in the feature lists of `site/index.html`: change both together. It groups small items, so its counts differ from the ones here.
 
@@ -36,8 +36,8 @@ The website shows the same state, in the feature lists of `site/index.html`: cha
 - [x] XFS, Btrfs, ReFS 3, ISO/UDF
 - [x] VMDK, VHD/VHDX, QCOW2, VDI
 - [x] Shadow copies (VSS) from drives and images, without Windows
-- [x] Shadow copies that were deleted, with how much is left of each. Files whose space may have been used since are kept apart as not certain; a copy whose own list was overwritten cannot be found *(in the next version)*
-- [x] macOS-compressed files (APFS and HFS+) *(in the next version)*
+- [x] Shadow copies that were deleted, with how much is left of each. Files whose space may have been used since are kept apart as not certain; a copy whose own list was overwritten cannot be found
+- [x] macOS-compressed files (APFS and HFS+)
 
 ### Forensic tools
 Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet AXIOM, Autopsy).
@@ -52,7 +52,7 @@ Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet
 - [x] Windows activity: registry, event logs, USB history, recent files
 - [x] Browser history and downloads
 - [x] Search inside documents and archives
-- [x] Results checked against public NIST test images: [the numbers](VALIDATION.md) (a test, not a certificate) *(in the next version)*
+- [x] Results checked against public NIST test images: [the numbers](VALIDATION.md) (a test, not a certificate)
 
 ## Phase 3 — partition manager, RAID, encryption, tape (current)
 
@@ -60,16 +60,16 @@ Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet
 - [x] BitLocker with the owner's password, recovery key or key file
 - [x] LUKS 1 and 2 with the owner's passphrase or key file
 - [x] Linux LVM volumes that lie in one piece on one disk
-- [x] FileVault, with the owner's password or recovery key. Not the built-in drive of a Mac with a T2 or Apple chip, which only that Mac can open *(in the next version)*
-- [x] Resize, move and convert partitions, with a preview, an undo journal, and a way to finish after a power cut. Resizing moves the end of the partition; the volume inside is made bigger or smaller with its own system. Not for a drive you still want to recover files from *(in the next version)*
-- [x] Backup tapes and tape images: tar, LTFS, NTBackup and Backup Exec (MTF). Tested on images and a simulated drive, not yet on a physical one *(in the next version)*
+- [x] FileVault, with the owner's password or recovery key. Not the built-in drive of a Mac with a T2 or Apple chip, which only that Mac can open
+- [x] Resize, move and convert partitions, with a preview, an undo journal, and a way to finish after a power cut. Resizing moves the end of the partition; the volume inside is made bigger or smaller with its own system. Not for a drive you still want to recover files from
+- [x] Backup tapes and tape images: tar, LTFS, NTBackup and Backup Exec (MTF). Tested on images and a simulated drive, not yet on a physical one
 - [ ] NetBackup tapes
 
 ## Phase 4 — AI and network
 
-- [x] Files in two pieces, up to 1 GiB apart: JPEG, PNG, ZIP and Office files are joined only where their own checks prove it right. In our test every PNG and ZIP-based file within reach was joined and 14 of 35 JPEG photos (40%), none of them wrongly *(in the next version)*
+- [x] Files in two pieces, up to 1 GiB apart: JPEG, PNG, ZIP and Office files are joined only where their own checks prove it right. In our test every PNG and ZIP-based file within reach was joined and 14 of 35 JPEG photos (40%), none of them wrongly
 - [ ] Files in three or more pieces, progressive JPEG photos and videos in pieces
-- [x] Condition of every file from a deep scan: complete, damaged or cannot tell, with the reason *(in the next version)*
+- [x] Condition of every file from a deep scan: complete, damaged or cannot tell, with the reason
 - [ ] Work over a network (planned, not started)
 
 ### AI helper (brought forward)
@@ -81,12 +81,12 @@ Runs on the user's own computer; nothing about the drive leaves it. It only advi
 ## Extras — looking after your computer
 Small tools beside data recovery. They are not part of the phases.
 
-- [x] Start wizard: choose the drive, look at it without writing, choose the recovery *(in the next version)*
-- [x] Duplicate file remover (Windows, Mac): compares full contents, moves extra copies to the Recycle Bin or Trash, always keeps one. Not for a drive you still want to recover files from *(in the next version)*
-- [x] Startup items and services (Windows: programs, Startup folder, Store apps, tasks, services; Mac: login items, agents, daemons): switches off, never deletes *(in the next version)*
-- [x] Drive to virtual machine: copies a drive or partition to a virtual disk for VMware, VirtualBox or Hyper-V, and attaches it to a virtual machine. The original is only read *(in the next version)*
-- [x] Fix Windows boot: checks why Windows does not start, on this PC or a drive from another PC, and runs the right Windows command after confirmation, chosen with the AI helper if wanted *(in the next version)*
-- [x] Printable sheet of Windows recovery commands *(in the next version)*
+- [x] Start wizard: choose the drive, look at it without writing, choose the recovery
+- [x] Duplicate file remover (Windows, Mac): compares full contents, moves extra copies to the Recycle Bin or Trash, always keeps one. Not for a drive you still want to recover files from
+- [x] Startup items and services (Windows: programs, Startup folder, Store apps, tasks, services; Mac: login items, agents, daemons): switches off, never deletes
+- [x] Drive to virtual machine: copies a drive or partition to a virtual disk for VMware, VirtualBox or Hyper-V, and attaches it to a virtual machine. The original is only read
+- [x] Fix Windows boot: checks why Windows does not start, on this PC or a drive from another PC, and runs the right Windows command after confirmation, chosen with the AI helper if wanted
+- [x] Printable sheet of Windows recovery commands
 
 ## Open decisions
 - [ ] Licence: GPL-3.0 (current) or Apache-2.0/MIT

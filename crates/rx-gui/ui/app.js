@@ -74,7 +74,7 @@ async function pickFile(title, filters) { return dialog.open({ title, filters, m
 
 // ------------------------------------------------------------ state
 const S = {
-  sys: { is_admin: false, version: "0.6.0" },
+  sys: { is_admin: false, version: "0.7.0" },
   sources: null,
   extraSources: [],
   selected: null,
@@ -2256,7 +2256,7 @@ function aiDocs(root) {
 async function mockInvoke(cmd) {
   await new Promise((r) => setTimeout(r, 250));
   const M = {
-    system_info: { is_admin: false, os: "windows", version: "0.6.0" },
+    system_info: { is_admin: false, os: "windows", version: "0.7.0" },
     dupes_find: { files_seen: 48210, online_only: 12, unreadable: 1, folders_skipped: 9, cancelled: false, groups: [
       { size: 734003200, hash: "a", files: [ { path: "C:\\Users\\Ann\\Videos\\Holiday.mp4", modified: 1780000000 }, { path: "C:\\Users\\Ann\\Downloads\\Holiday (1).mp4", modified: 1790000000 } ] },
       { size: 5242880, hash: "b", files: [ { path: "C:\\Users\\Ann\\Pictures\\2026\\IMG_0042.jpg", modified: 1770000000 }, { path: "D:\\Phone\\IMG_0042.jpg", modified: 1770000100 }, { path: "D:\\Old\\beach.jpg", modified: 1775000000 } ] } ] },
