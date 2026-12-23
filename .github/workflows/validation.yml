@@ -1,0 +1,25 @@
+name: Validation
+on:
+  push:
+    branches: [feature/validation]
+permissions:
+  contents: read
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [fat, ntfs, ext, xfat, carve, strings]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y lbzip2
+      - run: cargo build --release -p diskwitness
+      - run: tests/nist-images.sh ${{ matrix.set }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: look-${{ matrix.set }}
+          path: look
