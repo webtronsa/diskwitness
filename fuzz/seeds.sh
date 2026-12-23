@@ -27,5 +27,8 @@ truncate -s 2200K luks; printf pass | cryptsetup luksFormat -q --type luks1 --pb
 (cd src && zip -qr "$O/files/z.zip" .); cp "$O"/containers/[a-f] "$O/files/"
 printf '%%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\nxref\n0 1\ntrailer<<>>\nstartxref\n9\n%%%%EOF\n' > "$O/files/p.pdf"
 printf 'BEGIN:VCARD\r\nFN:A\r\nEND:VCARD\r\n' > "$O/files/c.vcf"
+# Files compressed by macOS: LZVN and LZFSE, in the attribute.
+printf 'fpmc\x07\0\0\0\x0a\0\0\0\0\0\0\0\xc0\x03abc\xe1x\xf3\x06\0' > "$O/files/lzvn"
+printf 'fpmc\x0b\0\0\0\x05\0\0\0\0\0\0\0bvx-\x05\0\0\0hellobvx$' > "$O/files/lzfse"
 rm -rf src mnt small.raw ev.E01 luks log; ls -la "$O"/*
 [ "$(ls "$O/volumes" | wc -l)" -ge 8 ] || { echo "too few volumes to start from"; exit 1; }

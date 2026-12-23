@@ -17,7 +17,7 @@ struct Cli {
     /// Case folder (from `case new`): record this command and its result in the case log
     #[arg(long, global = true, value_name = "FOLDER")]
     case: Option<PathBuf>,
-    /// Open BitLocker and LUKS volumes with this key file, or a text file holding the password,
+    /// Open BitLocker, LUKS and FileVault volumes with this key file, or a text file holding the password,
     /// passphrase or recovery key; `-` asks for it, so it never appears in the command or the case log
     #[arg(long, global = true, value_name = "FILE")]
     unlock: Option<PathBuf>,
@@ -194,7 +194,7 @@ enum Cmd {
     /// Case records with a tamper-evident log
     #[command(subcommand)]
     Case(CaseCmd),
-    /// Show BitLocker and LUKS (Linux) volumes and what unlocks them. Add --unlock to check a key
+    /// Show BitLocker, LUKS (Linux) and FileVault (Mac) volumes and what unlocks them. Add --unlock to check a key
     #[command(alias = "luks")]
     Bitlocker { source: PathBuf },
     /// List the Windows shadow copies on a drive or image. Works on any computer
@@ -920,7 +920,7 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
         Cmd::Bitlocker { source } => {
             let found = rx_crypt::find(&source)?;
             if found.is_empty() {
-                println!("no BitLocker or LUKS volumes found");
+                println!("no BitLocker, LUKS or FileVault volumes found");
             }
             for v in &found {
                 println!(

@@ -6,6 +6,7 @@
 //! the slack of live nodes until something overwrites them. Records found
 //! there whose file ID is no longer in the live catalog are deleted files.
 
+use crate::decmpfs::{Stored, ATTRIBUTE};
 use crate::undelete::{percent, Chance, Entry, Extent, Options, Progress};
 use anyhow::{bail, Result};
 use rx_media::BlockSource;
@@ -68,6 +69,14 @@ struct Item {
     modified: u32,
     compressed: bool,
     data: Fork,
+    /// The resource fork, which holds the data of compressed files.
+    resource: Fork,
+}
+
+impl Item {
+    fn has_blocks(&self) -> bool {
+        self.data.blocks > 0 || self.compressed && self.resource.blocks > 0
+    }
 }
 
 struct Vol<'a> {
@@ -147,11 +156,14 @@ impl Vol<'_> {
             .filter(|c| *c != '\0')
             .map(|c| if c == '/' { ':' } else { c })
             .collect();
-        let data = if kind == 2 {
-            fork(&b[d + 88..d + 168])
+        let (data, mut resource) = if kind == 2 {
+            (fork(&b[d + 88..d + 168]), fork(&b[d + 168..d + 248]))
         } else {
-            Fork::default()
+            Default::default()
         };
+        if !self.fork_ok(&resource) {
+            resource = Fork::default();
+        }
         if name.is_empty() || (kind == 2 && !self.fork_ok(&data)) {
             return None;
         }
@@ -165,6 +177,7 @@ impl Vol<'_> {
                 modified: be32(b, d + 16),
                 compressed: b[d + 41] & 0x20 != 0,
                 data,
+                resource,
             },
             2 + klen + len,
         ))
@@ -209,22 +222,58 @@ fn tree(vol: &Vol, f: &Fork) -> Option<Tree> {
     })
 }
 
-/// File ID → start block → extents, for forks with more than eight extents.
-type Overflow = HashMap<u32, BTreeMap<u32, Vec<Run>>>;
+const DATA: u8 = 0;
+const RESOURCE: u8 = 0xFF;
+
+/// (Fork, file ID) → start block → extents, for forks with more than eight
+/// extents.
+type Overflow = HashMap<(u8, u32), BTreeMap<u32, Vec<Run>>>;
 
 fn overflow_records(b: &[u8], offs: &[usize], total: u32, out: &mut Overflow) {
     for w in offs.windows(2) {
         let (o, end) = (w[0], w[1]);
-        // Key length 10, fork type 0 = data fork.
-        if end - o < 76 || be16(b, o) != 10 || b[o + 2] != 0 {
+        if end - o < 76 || be16(b, o) != 10 || !matches!(b[o + 2], DATA | RESOURCE) {
             continue;
         }
         let runs = runs8(&b[o + 12..o + 76]);
         if runs.iter().all(|r| r.0 as u64 + r.1 as u64 <= total as u64) {
-            out.entry(be32(b, o + 4))
+            out.entry((b[o + 2], be32(b, o + 4)))
                 .or_default()
                 .entry(be32(b, o + 8))
                 .or_insert(runs);
+        }
+    }
+}
+
+/// The attribute that describes a compressed file, if there is one at `o`:
+/// (file ID, attribute).
+fn attribute(b: &[u8], o: usize) -> Option<(u32, Stored)> {
+    let n = ATTRIBUTE.len();
+    let h = b.get(o..o + 30 + n * 2)?;
+    let named = || {
+        let name = h[14..].as_chunks::<2>().0;
+        name.iter()
+            .zip(ATTRIBUTE.bytes())
+            .all(|(u, c)| *u == [0, c])
+    };
+    let d = 14 + n * 2;
+    // Key length, name length, name, then "the data is right here".
+    if be16(h, 0) as usize != d - 2 || be16(h, 12) as usize != n || !named() || be32(h, d) != 0x10 {
+        return None;
+    }
+    let start = o + d + 16;
+    let data = b.get(start..start.checked_add(be32(h, d + 12) as usize)?)?;
+    Some((be32(h, 4), Stored::parse(data)?))
+}
+
+/// Attributes of compressed files anywhere in `b`, current or left over. One
+/// that can be unpacked is preferred.
+fn attributes(b: &[u8], out: &mut HashMap<u32, Stored>) {
+    for o in (14..b.len()).step_by(2) {
+        if let Some((id, s)) = attribute(b, o) {
+            if out.get(&id).is_none_or(|have| !have.sound() && s.sound()) {
+                out.insert(id, s);
+            }
         }
     }
 }
@@ -234,10 +283,10 @@ fn overflow_records(b: &[u8], offs: &[usize], total: u32, out: &mut Overflow) {
 /// item in a private folder as `tempNN` first: its real name is the other one.
 fn better(a: &Item, b: &Item, private: &HashSet<u32>) -> bool {
     let parked = |i: &Item| private.contains(&i.parent);
-    if parked(a) != parked(b) && (a.data.blocks > 0) == (b.data.blocks > 0) {
+    if parked(a) != parked(b) && a.has_blocks() == b.has_blocks() {
         return parked(b);
     }
-    (a.data.blocks > 0, a.modified, a.data.size) > (b.data.blocks > 0, b.modified, b.data.size)
+    (a.has_blocks(), a.modified, a.data.size) > (b.has_blocks(), b.modified, b.data.size)
 }
 
 pub fn scan(
@@ -262,6 +311,7 @@ pub fn scan(
     let alloc = fork(&h[112..192]);
     let ext_file = fork(&h[192..272]);
     let mut cat = fork(&h[272..352]);
+    let mut attr = fork(&h[352..432]);
 
     let mut overflow = Overflow::new();
     if let Some(t) = tree(&vol, &ext_file) {
@@ -274,7 +324,7 @@ pub fn scan(
         }
     }
     // The catalog itself (file ID 4) may be fragmented.
-    extend(&mut cat, overflow.get(&4));
+    extend(&mut cat, overflow.get(&(DATA, 4)));
     let Some(t) = tree(&vol, &cat) else {
         bail!("the catalog file is damaged; use a carving scan");
     };
@@ -311,6 +361,31 @@ pub fn scan(
         .filter(|i| i.is_dir && i.parent == ROOT && i.name.contains("HFS+ Private D"))
         .map(|i| i.id)
         .collect();
+
+    // ---- how compressed files are stored
+    let mut packed: HashMap<u32, Stored> = HashMap::new();
+    extend(&mut attr, overflow.get(&(DATA, 8)));
+    let attr_tree = tree(&vol, &attr);
+    if let Some(t) = &attr_tree {
+        let node = |n: u64| vol.read_fork(&attr.runs, n * t.node as u64, t.node);
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut n = t.first_leaf;
+        while n != 0 && (n as u64) < t.nodes && seen.insert(n) && !opts.cancelled() {
+            let Some(b) = node(n as u64) else { break };
+            let Some(offs) = leaf_offsets(&b) else { break };
+            packed.extend(
+                offs[..offs.len() - 1]
+                    .iter()
+                    .filter_map(|&o| attribute(&b, o)),
+            );
+            n = be32(&b, 0);
+        }
+        for n in (1..t.nodes).take_while(|_| !opts.cancelled()) {
+            if let Some(b) = node(n) {
+                attributes(&b, &mut packed);
+            }
+        }
+    }
 
     // ---- old copies
     let mut old: HashMap<u32, Item> = HashMap::new();
@@ -381,6 +456,7 @@ pub fn scan(
                                 };
                                 overflow_records(nb, &offs, vol.total, &mut overflow);
                                 sweep(nb, 14, &mut keep);
+                                attributes(nb, &mut packed);
                                 break;
                             }
                         }
@@ -441,15 +517,30 @@ pub fn scan(
             out.push(x);
             continue;
         }
-        if it.compressed {
-            x.note = Some("stored with macOS file compression, which is not supported yet".into());
-            out.push(x);
-            continue;
-        }
         let mut f = it.data.clone();
-        extend(&mut f, overflow.get(&it.id));
+        let mut stored = None;
+        if it.compressed {
+            let Some(s) = packed.get(&it.id) else {
+                x.note = Some("compressed by macOS, and the record of how is gone".into());
+                out.push(x);
+                continue;
+            };
+            x.size = s.size;
+            if !s.in_fork() || !s.supported() {
+                x.stored_in_record(s.clone());
+                out.push(x);
+                continue;
+            }
+            f = it.resource.clone();
+            stored = Some(s.clone());
+        }
+        let size = f.size;
+        extend(
+            &mut f,
+            overflow.get(&(if it.compressed { RESOURCE } else { DATA }, it.id)),
+        );
         let have: u64 = f.runs.iter().map(|r| r.1 as u64).sum();
-        let need = x.size.div_ceil(vol.bs);
+        let need = size.div_ceil(vol.bs);
         x.extents = f
             .runs
             .iter()
@@ -474,7 +565,16 @@ pub fn scan(
         };
         x.intact_percent = percent(free, need);
         x.chance = Chance::from_percent(x.intact_percent);
-        if have < need {
+        if let Some(mut s) = stored {
+            s.fork = x.extents.clone();
+            s.fork_len = size;
+            x.macos = Some(Box::new(s));
+        }
+        if have == 0 {
+            x.intact_percent = 0;
+            x.chance = Chance::Poor;
+            x.note = Some("its block list is gone; use a carving scan for this file".into());
+        } else if have < need {
             x.note = Some("fragmented, and part of its block list is gone".into());
         } else if x.intact_percent < 100 {
             x.note = Some("some of its blocks are now used by other files".into());
@@ -544,6 +644,24 @@ mod tests {
         assert!(vol.record(&b, 8).is_none());
         // Extent outside the volume.
         assert!(vol.record(&file_record(2, 30, "x", 5000, 900), 0).is_none());
+    }
+
+    #[test]
+    fn finds_attributes_of_compressed_files() {
+        let mut b = vec![0u8; 14];
+        b.extend([0, 46, 0, 0, 0, 0, 0, 30, 0, 0, 0, 0, 0, 17]);
+        b.extend(ATTRIBUTE.bytes().flat_map(|c| [0, c]));
+        b.extend([0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22]);
+        b.extend(b"fpmc\x03\0\0\0\x05\0\0\0\0\0\0\0\xFFhello");
+        let mut found = HashMap::new();
+        attributes(&b, &mut found);
+        assert_eq!((found[&30].method, found[&30].size), (3, 5));
+        assert!(found[&30].sound());
+        for n in 0..b.len() {
+            attributes(&b[..n], &mut HashMap::new());
+        }
+        b[14 + 14 + 34 + 12] = 0xFF;
+        assert!(attribute(&b, 14).is_none());
     }
 
     #[test]

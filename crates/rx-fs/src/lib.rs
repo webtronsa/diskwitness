@@ -4,10 +4,12 @@
 pub mod apfs;
 pub mod bootsector;
 pub mod btrfs;
+pub mod decmpfs;
 pub mod exfat;
 pub mod ext4;
 pub mod fat;
 pub mod hfsplus;
+mod lzfse;
 pub mod ntfs;
 pub mod optical;
 pub mod packed;

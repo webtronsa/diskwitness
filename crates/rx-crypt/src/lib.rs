@@ -3,6 +3,7 @@
 
 pub mod bitlocker;
 mod cipher;
+pub mod filevault;
 pub mod luks;
 
 pub use bitlocker::{Protector, Secret};
@@ -17,7 +18,7 @@ use std::sync::Arc;
 /// An encrypted volume found on a disk or image.
 #[derive(Debug, Clone, Serialize)]
 pub struct Locked {
-    /// BitLocker or LUKS.
+    /// BitLocker, LUKS or FileVault.
     pub kind: &'static str,
     pub offset: u64,
     pub length: u64,
@@ -29,20 +30,43 @@ pub struct Locked {
     pub error: Option<String>,
 }
 
-fn areas(src: &FileSource) -> Vec<(u64, u64)> {
-    let is = |o: u64| {
-        src.read_full(o, 512)
-            .is_ok_and(|h| bitlocker::detect(&h) || luks::detect(&h))
+#[derive(Clone, Copy)]
+enum Kind {
+    BitLocker,
+    Luks,
+    FileVault,
+}
+
+/// What encrypts the volume in this area, if anything.
+fn kind(src: &FileSource, start: u64, len: u64) -> Option<Kind> {
+    let vol = SliceSource {
+        inner: src,
+        start,
+        len,
     };
-    if is(0) {
-        return vec![(0, src.size())];
+    let h = vol.read_full(0, 512).ok()?;
+    if bitlocker::detect(&h) {
+        Some(Kind::BitLocker)
+    } else if luks::detect(&h) {
+        Some(Kind::Luks)
+    } else {
+        filevault::detect(&vol).then_some(Kind::FileVault)
+    }
+}
+
+fn areas(src: &FileSource) -> Vec<(u64, u64, Kind)> {
+    if let Some(k) = kind(src, 0, src.size()) {
+        return vec![(0, src.size(), k)];
     }
     rx_partition::volumes(src)
         .map(|t| t.partitions)
         .unwrap_or_default()
         .iter()
-        .filter(|p| p.offset() < src.size() && is(p.offset()))
-        .map(|p| (p.offset(), p.len().min(src.size() - p.offset())))
+        .filter(|p| p.offset() < src.size())
+        .filter_map(|p| {
+            let len = p.len().min(src.size() - p.offset());
+            Some((p.offset(), len, kind(src, p.offset(), len)?))
+        })
         .collect()
 }
 
@@ -51,15 +75,18 @@ pub fn find(path: &Path) -> Result<Vec<Locked>> {
     let src = FileSource::open_raw(path)?;
     Ok(areas(&src)
         .into_iter()
-        .map(|(offset, length)| {
+        .map(|(offset, length, kind)| {
             let vol = SliceSource {
                 inner: &src,
                 start: offset,
                 len: length,
             };
-            let linux = vol.read_full(0, 512).is_ok_and(|h| luks::detect(&h));
             let mut l = Locked {
-                kind: if linux { "LUKS" } else { "BitLocker" },
+                kind: match kind {
+                    Kind::BitLocker => "BitLocker",
+                    Kind::Luks => "LUKS",
+                    Kind::FileVault => "FileVault",
+                },
                 offset,
                 length,
                 label: String::new(),
@@ -68,25 +95,33 @@ pub fn find(path: &Path) -> Result<Vec<Locked>> {
                 recovery_ids: vec![],
                 error: None,
             };
-            if linux {
-                match luks::Volume::open(&vol) {
+            match kind {
+                Kind::Luks => match luks::Volume::open(&vol) {
                     Ok(v) => {
                         l.method = v.method();
                         l.label = if v.label.is_empty() { v.uuid } else { v.label };
                         l.protectors = vec![Protector::Passphrase];
                     }
                     Err(e) => l.error = Some(format!("{e:#}")),
-                }
-                return l;
-            }
-            match bitlocker::Volume::open(&vol) {
-                Ok(v) => {
-                    l.label = v.label;
-                    l.method = v.method.into();
-                    l.protectors = v.protectors;
-                    l.recovery_ids = v.recovery_ids;
-                }
-                Err(e) => l.error = Some(format!("{e:#}")),
+                },
+                Kind::BitLocker => match bitlocker::Volume::open(&vol) {
+                    Ok(v) => {
+                        l.label = v.label;
+                        l.method = v.method.into();
+                        l.protectors = v.protectors;
+                        l.recovery_ids = v.recovery_ids;
+                    }
+                    Err(e) => l.error = Some(format!("{e:#}")),
+                },
+                Kind::FileVault => match filevault::Volume::open(&vol) {
+                    Ok(v) => {
+                        l.label = v.label();
+                        l.method = "APFS encryption (AES-XTS 128 bit)".into();
+                        l.protectors = v.protectors();
+                        l.error = v.problem();
+                    }
+                    Err(e) => l.error = Some(format!("{e:#}")),
+                },
             }
             l
         })
@@ -99,17 +134,21 @@ pub fn unlock(path: &Path, secret: Option<&Secret>) -> Result<Vec<(u64, Result<(
     let src = FileSource::open_raw(path)?;
     Ok(areas(&src)
         .into_iter()
-        .map(|(start, len)| {
+        .map(|(start, len, kind)| {
             let vol = SliceSource {
                 inner: &src,
                 start,
                 len,
             };
             let open = || -> Result<Arc<dyn Decrypt>> {
-                if vol.read_full(0, 512).is_ok_and(|h| luks::detect(&h)) {
-                    return Ok(Arc::new(luks::Volume::open(&vol)?.unlock(&vol, secret)?));
-                }
-                Ok(Arc::new(bitlocker::Volume::open(&vol)?.unlock(secret)?))
+                let v: Arc<dyn Decrypt> = match kind {
+                    Kind::Luks => Arc::new(luks::Volume::open(&vol)?.unlock(&vol, secret)?),
+                    Kind::BitLocker => Arc::new(bitlocker::Volume::open(&vol)?.unlock(secret)?),
+                    Kind::FileVault => {
+                        Arc::new(filevault::Volume::open(&vol)?.unlock(&vol, secret)?)
+                    }
+                };
+                Ok(v)
             };
             let r = open().map(|volume| attach(path, Overlay { start, len, volume }));
             (start, r)

@@ -2729,6 +2729,7 @@ dependencies = [
  "argon2",
  "base64 0.21.7",
  "pbkdf2",
+ "rx-fs",
  "rx-media",
  "rx-partition",
  "serde",
