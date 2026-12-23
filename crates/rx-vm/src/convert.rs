@@ -516,7 +516,7 @@ fn prepare(o: &Options) -> Result<Ready> {
                 .iter()
                 .find(|p| p.index == n)
                 .with_context(|| format!("there is no partition {n} on this source"))?;
-            let start = p.start_lba.checked_mul(SECTOR).unwrap_or(u64::MAX);
+            let start = p.start_lba.saturating_mul(SECTOR);
             ensure!(
                 start < src.size() && p.sectors > 0,
                 "partition {n} lies outside the drive"

@@ -306,7 +306,8 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y qemu-utils ntfs-3g dosfstools dmsetup jq
-          sudo apt-get install -y --no-install-recommends virtualbox
+          # Its driver does not build for this Linux; only running needs it.
+          sudo apt-get install -y --no-install-recommends virtualbox-source virtualbox
           sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
       - run: cargo build -p diskwitness
       - run: tests/vm-roundtrip.sh

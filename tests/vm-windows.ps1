@@ -13,6 +13,7 @@ function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; $o = disk
 function Get-State($root) { $h = @{}; Get-ChildItem $root -Recurse -File | ForEach-Object { $h[$_.FullName.Substring($root.Length)] = (Get-FileHash -LiteralPath $_.FullName).Hash }; $h }
 # Open a virtual disk read-only with Windows and compare its files.
 function Test-Copy($name, $file, $want) {
+  if (-not (Test-Path $file)) { Test-That "$name`: no file" $false; return }
   $before = (Get-FileHash $file).Hash
   $n = (Mount-DiskImage $file -Access ReadOnly -PassThru | Get-DiskImage).Number
   try {

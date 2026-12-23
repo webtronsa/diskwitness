@@ -180,6 +180,11 @@ impl FileSource {
                 return Ok(meta.len());
             }
         }
+        // Windows cannot seek to the end of a drive or volume; ask for its size.
+        #[cfg(windows)]
+        if let Some(n) = device_size(file) {
+            return Ok(n);
+        }
         // Block devices report 0 length in metadata; seek to end instead.
         let end = file.seek(SeekFrom::End(0)).map_err(|e| MediaError::Io {
             offset: 0,
@@ -284,6 +289,27 @@ impl FileSource {
         }
         usual(buf)
     }
+}
+
+/// The size of a drive, volume or shadow copy, from the device itself.
+#[cfg(windows)]
+fn device_size(f: &File) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007_405C;
+    let (mut size, mut n) = (0i64, 0u32);
+    let ok = unsafe {
+        windows_sys::Win32::System::IO::DeviceIoControl(
+            f.as_raw_handle(),
+            IOCTL_DISK_GET_LENGTH_INFO,
+            std::ptr::null(),
+            0,
+            (&raw mut size).cast(),
+            8,
+            &mut n,
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(size as u64)
 }
 
 /// Read from a drive without the system's cache.
