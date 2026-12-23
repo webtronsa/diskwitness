@@ -303,6 +303,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15-intel, macos-15]
+    env:
+      # The encrypted test disk is large; unoptimised reading takes minutes.
+      CARGO_PROFILE_DEV_OPT_LEVEL: 2
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -314,9 +317,6 @@ jobs:
       - run: tests/mac-packed-roundtrip.sh
         env:
           KEEP: ${{ runner.temp }}/disks
-      # What the Mac's own drive looks like; only its key records are read.
-      - run: sudo ./target/debug/diskwitness bitlocker /dev/disk0 || true
-        if: always()
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

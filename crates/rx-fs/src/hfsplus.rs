@@ -388,15 +388,16 @@ pub fn scan(
     }
 
     // ---- old copies
-    let mut old: HashMap<u32, Item> = HashMap::new();
+    // From before and after compression, if a file was compressed later on.
+    let mut old: HashMap<(u32, bool), Item> = HashMap::new();
     let mut keep = |it: Item| {
         if live.contains_key(&it.id) {
             return;
         }
-        match old.get(&it.id) {
+        match old.get(&(it.id, it.compressed)) {
             Some(have) if !better(&it, have, &private) => {}
             _ => {
-                old.insert(it.id, it);
+                old.insert((it.id, it.compressed), it);
             }
         }
     };
@@ -464,6 +465,20 @@ pub fn scan(
                     at += CHUNK;
                 }
             }
+        }
+    }
+
+    let (after, before): (Vec<Item>, Vec<Item>) = old.into_values().partition(|i| i.compressed);
+    let mut old: HashMap<u32, Item> = before.into_iter().map(|i| (i.id, i)).collect();
+    for it in after {
+        let usable = packed
+            .get(&it.id)
+            .is_some_and(|s| s.sound() && (!s.in_fork() || it.resource.blocks > 0));
+        let newest = old
+            .get(&it.id)
+            .is_none_or(|b| b.data.blocks == 0 || usable && it.modified >= b.modified);
+        if newest {
+            old.insert(it.id, it);
         }
     }
 

@@ -6,7 +6,7 @@
 set -euo pipefail
 BIN=$(cd "$(dirname "${BIN:-./target/debug/diskwitness}")" && pwd)/diskwitness
 W=$(mktemp -d); DEV=; fail=0
-detach() { for _ in 1 2 3 4 5; do hdiutil detach "$DEV" >/dev/null 2>&1 && { DEV=; return; }; sleep 1; done; hdiutil detach "$DEV" -force; DEV=; }
+detach() { for _ in $(seq 20); do hdiutil detach "$DEV" >/dev/null 2>&1 && { DEV=; return; }; sleep 2; done; diskutil unmountDisk force "$DEV" || true; hdiutil detach "$DEV" -force; DEV=; }
 trap '[ -n "$DEV" ] && hdiutil detach "$DEV" -force >/dev/null 2>&1 || true; rm -rf "$W"' EXIT
 attach() { DEV=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$1" | awk 'NR==1 {print $1}'); }
 ok()  { echo "PASS $1"; }
@@ -78,7 +78,7 @@ fill() {
     done
     for t in 1 9 10; do
       f=small.txt; [ $t != 10 ] || f=large.txt
-      if ! python3 "$W/raw.py" "$S/$f" "$m/Packed/raw$t-$k-$f" || ! cmp -s "$S/$f" "$m/Packed/raw$t-$k-$f"; then
+      if ! python3 "$W/raw.py" "$S/$f" "$m/Packed/raw$t-$k-$f" $t || ! cmp -s "$S/$f" "$m/Packed/raw$t-$k-$f"; then
         echo "  macOS itself does not read method $t here; left out"; rm -f "$m/Packed/raw$t-$k-$f"
       fi
     done
@@ -129,7 +129,7 @@ n=sum(a[i:i+65536]!=b[i:i+65536] for i in range(0,len(a),65536)); print('  piece
   for seed in 1 2 3 4; do
     python3 -c "
 import random,sys; r=random.Random($seed); f=open(sys.argv[2],'r+b'); s=open(sys.argv[1],'rb').read()
-used=[i for i in range(40,len(s)//4096-40) if any(s[i*4096:i*4096+4096])]
+used=[i for i in range(40,len(s)//4096-40) if s[i*4096:i*4096+4096]!=bytes(4096)]
 f.write(s)
 for i in r.sample(used,min(len(used)//8,400)): f.seek(i*4096+r.randrange(4000)); f.write(bytes(r.randrange(256) for _ in range(r.choice([1,8,90]))))" "$img" "$W/hurt.img"
     rm -rf "$W/hurt"; code=0; perl -e 'alarm 240; exec @ARGV' "$BIN" undelete "$W/hurt.img" --all --out "$W/hurt" > "$W/log" 2>&1 || code=$?
@@ -142,7 +142,7 @@ done
 echo "== FileVault"
 P1='Test horse 7é'; P2='another-one'; RK='ABCD-EFGH-JKLM-NPQR-STUV-WXYZ'
 printf '%s\n' "$P1" > "$W/p1"; printf '%s\n' "$P2" > "$W/p2"; echo 'Test horse 8' > "$W/wrong"
-img="$W/vault.img"; mkfile -n 500m "$img"; attach "$img"
+img="$W/vault.img"; mkfile -n 2500m "$img"; attach "$img"
 diskutil eraseDisk APFS FVPlain GPT "$DEV" >/dev/null
 c=$(node /Volumes/FVPlain | sed 's/s[0-9]*$//')
 diskutil apfs addVolume "$c" APFS FVOne -passphrase "$P1" >/dev/null
@@ -191,20 +191,21 @@ check "$W/v2" "$W/FVPlain" "plain volume beside the second one"
 
 # Damage: the list of keys, then blocks all over.
 at=$("$BIN" bitlocker "$img" | sed -n 's/.*volume at byte \([0-9]*\).*/\1/p' | head -1)
-python3 - "$img" "$W/hurt.img" "$at" <<'PY'
+cp "$img" "$W/hurt.img"
+python3 - "$W/hurt.img" "$at" <<'PY'
 import struct, sys
-b = bytearray(open(sys.argv[1], "rb").read()); at = int(sys.argv[3])
-bag = struct.unpack_from("<Q", b, at + 1296)[0] * 4096 + at
-b[bag + 100:bag + 200] = bytes(100)
-open(sys.argv[2], "wb").write(b)
+f = open(sys.argv[1], "r+b"); at = int(sys.argv[2])
+f.seek(at + 1296); bag = struct.unpack("<Q", f.read(8))[0] * 4096 + at
+f.seek(bag + 100); f.write(bytes(100))
 PY
 if "$BIN" --unlock "$W/p1" bitlocker "$W/hurt.img" > "$W/log" 2>&1; then bad "damaged key list accepted"; else grep -q "list of keys" "$W/log" && ok "damaged key list explained" || bad "damaged key list"; fi
 tail -2 "$W/log"
 for seed in 1 2 3; do
+  cp "$img" "$W/hurt.img"
   python3 -c "
-import random,sys; r=random.Random($seed); s=open(sys.argv[1],'rb').read(); f=open(sys.argv[2],'r+b'); f.write(s)
-used=[i for i in range(40,len(s)//4096-40) if any(s[i*4096:i*4096+4096])]
-for i in r.sample(used,len(used)//50): f.seek(i*4096+r.randrange(4000)); f.write(bytes(r.randrange(256) for _ in range(20)))" "$img" "$W/hurt.img"
+import mmap,random,sys; r=random.Random($seed); f=open(sys.argv[1],'r+b'); s=mmap.mmap(f.fileno(),0); no=bytes(4096)
+used=[i for i in range(40,len(s)//4096-40) if s[i*4096:i*4096+4096]!=no]
+for i in r.sample(used,len(used)//50): at=i*4096+r.randrange(4000); s[at:at+20]=bytes(r.randrange(256) for _ in range(20))" "$W/hurt.img"
   code=0; perl -e 'alarm 300; exec @ARGV' "$BIN" --unlock "$W/p1" undelete "$W/hurt.img" --all --out "$W/hurt" > "$W/log" 2>&1 || code=$?
   rm -rf "$W/hurt"
   if [ $code -gt 1 ] || grep -q panicked "$W/log"; then bad "damaged encrypted disk $seed (exit $code)"; tail -5 "$W/log"; else ok "damaged encrypted disk $seed: $(tail -1 "$W/log")"; fi

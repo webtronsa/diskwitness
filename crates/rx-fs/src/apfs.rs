@@ -336,6 +336,8 @@ fn parse_attr(v: &[u8]) -> Option<Attr> {
     })
 }
 
+type AttrKey = (usize, u64, &'static str);
+
 #[derive(Default)]
 struct Records {
     /// (group, inode) → versions
@@ -343,7 +345,7 @@ struct Records {
     /// (group, data stream) → pieces
     pieces: HashMap<(usize, u64), Vec<Piece>>,
     /// (group, inode, attribute) → versions, for those of compressed files
-    attrs: HashMap<(usize, u64, &'static str), Vec<(u64, Attr)>>,
+    attrs: HashMap<AttrKey, Vec<(u64, Attr)>>,
 }
 
 impl Records {
