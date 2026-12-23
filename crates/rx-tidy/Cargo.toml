@@ -14,7 +14,7 @@ hex.workspace = true
 walkdir.workspace = true
 same-file = "1"
 plist = "1"
-trash = { version = "5", default-features = false }
+trash = "5"
 
 [dev-dependencies]
 tempfile.workspace = true

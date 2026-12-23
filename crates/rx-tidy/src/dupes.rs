@@ -149,6 +149,20 @@ fn is_closed(path: &Path) -> bool {
         || path.join(".git").exists()
 }
 
+/// A folder of a system that is not the running one, such as `usr` on the
+/// drive of another Mac or Linux computer.
+fn is_other_system(path: &Path) -> bool {
+    let (Some(up), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return false;
+    };
+    const LINUX: [&str; 9] = [
+        "usr", "etc", "bin", "sbin", "lib", "lib64", "var", "opt", "boot",
+    ];
+    const MAC: [&str; 4] = ["System", "Library", "Applications", "private"];
+    (LINUX.contains(&name) && up.join("usr/bin").is_dir() && up.join("etc").is_dir())
+        || (MAC.contains(&name) && up.join("System/Library").is_dir())
+}
+
 /// Not stored on this computer: opening it would fetch it.
 #[cfg(windows)]
 fn is_online_only(m: &Metadata) -> bool {
@@ -201,6 +215,19 @@ fn roots(folders: &[PathBuf]) -> Result<Vec<PathBuf>> {
         if is_system(&r) {
             bail!(
                 "{} belongs to the system or its programs, which need every file they have; choose a folder with your own files",
+                r.display()
+            );
+        }
+        // Files that people keep in iCloud are inside their Library folder.
+        let cloud = r.components().any(|c| c.as_os_str() == "Mobile Documents");
+        let temp = std::env::temp_dir().canonicalize().map(plain);
+        if !cloud
+            && !temp.is_ok_and(|t| r.starts_with(t))
+            && r.ancestors()
+                .any(|a| a.file_name().is_some() && (is_closed(a) || is_other_system(a)))
+        {
+            bail!(
+                "{} belongs to a program, a system or a code project, which need every file they have; choose a folder with your own files",
                 r.display()
             );
         }
@@ -326,6 +353,7 @@ pub fn find(
             }
             let skip = is_system(e.path())
                 || is_closed(e.path())
+                || is_other_system(e.path())
                 || m.as_ref().is_some_and(is_marked_system);
             skipped += u64::from(skip);
             !skip
@@ -346,6 +374,11 @@ pub fn find(
                 continue;
             };
             if is_marked_system(&m) {
+                continue;
+            }
+            // A name that is not valid text cannot be shown or passed on.
+            if e.path().to_str().is_none() {
+                found.unreadable += 1;
                 continue;
             }
             found.files_seen += 1;
@@ -605,6 +638,24 @@ mod tests {
         let mut got: Vec<_> = f.groups[0].files.iter().map(|c| c.path.clone()).collect();
         got.sort();
         assert_eq!(got, [a, b]);
+    }
+
+    #[test]
+    fn another_systems_drive_is_left_alone() {
+        let (_t, d) = dir();
+        for f in [
+            "usr/bin/a",
+            "usr/lib/b",
+            "etc/c",
+            "home/ann/x",
+            "home/ann/y",
+        ] {
+            put(&d.join(f), b"the same");
+        }
+        let f = search(std::slice::from_ref(&d), 1);
+        assert_eq!(f.groups.len(), 1);
+        let home = d.join("home");
+        assert!(f.groups[0].files.iter().all(|c| c.path.starts_with(&home)));
     }
 
     #[test]

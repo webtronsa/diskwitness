@@ -14,6 +14,7 @@ If the drive clicks or is very slow, stop: copy it first.
    Try first: Troubleshoot > Advanced options > Startup Repair.
    If that fails: Troubleshoot > Advanced options > Command Prompt.
    If BitLocker is on, you need the recovery key: https://aka.ms/myrecoverykey
+   Keep it at hand: after a repair, the next start may ask for it again.
 
 2. FIND THE DRIVE LETTERS (they often differ from normal)
    diskpart
@@ -39,7 +40,10 @@ If the drive clicks or is very slow, stop: copy it first.
    bootrec /fixboot
    bootrec /scanos
    bootrec /rebuildbcd
-   If /fixboot says "Access is denied", use: bootsect /nt60 SYS /mbr
+   If /fixboot says "Access is denied": in diskpart, "list volume" shows a small
+   volume called System Reserved, or else use the Windows volume. If it has no
+   letter: select volume 1 (its number), assign letter=S. Then type:
+   bootsect /nt60 S: /mbr      (S is the letter of that volume)
 
 5. REPAIR WINDOWS FILES (blue screens, crashes while starting)
    sfc /scannow /offbootdir=C:\ /offwindir=C:\Windows

@@ -74,8 +74,10 @@ $i = Look $me
 $i.findings | Format-List | Out-Host
 Check 'this Windows has what it needs to start' ($i.this_pc -and -not (Has $i 'boot_files_missing') -and -not (Has $i 'windows_files_missing') -and -not (Has $i 'boot_records_damaged'))
 bcdedit /set '{current}' safeboot minimal | Out-Null
-Check 'safe mode seen' (Has (Look $me) 'safe_mode')
-Check 'safe mode removed' ((Fix $me 'leave_safe_mode') -and -not ((bcdedit /enum '{current}' | Out-String) -match 'safeboot'))
+try {
+  Check 'safe mode seen' (Has (Look $me) 'safe_mode')
+  Check 'safe mode removed' ((Fix $me 'leave_safe_mode') -and -not ((bcdedit /enum '{current}' | Out-String) -match 'safeboot'))
+} finally { cmd /c "bcdedit /deletevalue {current} safeboot >nul 2>&1" }
 
 Check 'no drive letter is left behind' (-not (Compare-Object ($letters + 'U' + 'V' | Sort-Object) ((Get-PSDrive -PSProvider FileSystem).Name | Sort-Object)))
 "select vdisk file=`"$dir\uefi.vhdx`"`ndetach vdisk`nselect vdisk file=`"$dir\bios.vhd`"`ndetach vdisk" | diskpart | Out-Null

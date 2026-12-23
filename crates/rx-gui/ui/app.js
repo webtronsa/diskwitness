@@ -126,7 +126,7 @@ function sourceIcon(s) {
   return "disk";
 }
 /** Renders a selectable grid of drives + "open image". Calls onPick(source). */
-function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], allowImage = true, elevateNotice = true, only = () => true, none = "" }) {
+function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], allowImage = true, elevateNotice = true, only = () => true, none = "", preselect = true }) {
   container.innerHTML = `<div class="drives">${'<div class="skeleton"></div>'.repeat(4)}</div>`;
   const render = (list) => {
     const items = [...list.filter((s) => kinds.includes(s.kind)), ...S.extraSources.filter((s) => kinds.includes(s.kind))].filter(only);
@@ -155,7 +155,13 @@ function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], a
     const el = $("[data-elev]", container);
     if (el) el.onclick = () => call("relaunch_admin");
   };
-  loadSources().then(render);
+  loadSources().then((list) => {
+    if (!container.isConnected) return;
+    render(list);
+    // The drive chosen in the wizard or on another page stays chosen.
+    const s = preselect && S.selected && [...list, ...S.extraSources].find((x) => x.path === S.selected.path);
+    if (s && kinds.includes(s.kind) && only(s) && (allowImage || s.kind !== "image")) onPick(s);
+  });
   return { refresh: () => loadSources(true).then(render) };
 }
 
@@ -180,7 +186,8 @@ function folderField(label, placeholder, value = "") {
 const PAGES = {};
 const NAV = [
   { group: "Recover" },
-  { id: "home", label: "Home", icon: "home" },
+  { id: "home", label: "Start", icon: "home" },
+  { id: "tools", label: "All tools", icon: "layers" },
   { id: "ai", label: "AI helper", icon: "spark" },
   { id: "undelete", label: "Deleted files", icon: "files" },
   { id: "carve", label: "Deep scan (carving)", icon: "radar" },
@@ -241,9 +248,129 @@ async function runTask(fn) {
 }
 
 // ============================================================ HOME
+/** Every way to get data back. `page` is the tool; `tab` one of its tabs. */
+const WAYS = {
+  undelete: { page: "undelete", icon: "files", c: "blue", t: "Deleted files", d: "I deleted files or folders, or emptied the Recycle Bin or Trash. Brings them back with names and folders." },
+  carve: { page: "carve", icon: "radar", c: "blue", t: "Formatted or damaged drive", d: "The drive was formatted, or its files cannot be listed. Finds photos, documents and videos by their contents, without names." },
+  lost: { page: "lost", icon: "layers", c: "amber", t: "Missing partition", d: "A drive letter or partition has disappeared. Finds it and can put it back.", disk: true },
+  repair: { page: "repair", icon: "check", c: "green", t: "Drive asks to be formatted", d: "It shows as RAW or cannot be opened. Repairs the partition table or boot sector, with a preview and undo." },
+  snaps: { page: "ransom", tab: "shadows", icon: "history", c: "violet", t: "Earlier versions", d: "I need files as they were on an earlier day. Opens the shadow copies Windows kept.", disk: true },
+  ransom: { page: "ransom", tab: "scan", icon: "shield", c: "red", t: "Ransomware", d: "Files were encrypted or have strange endings. Finds out which kind it is and what can still be saved." },
+  bitlocker: { page: "bitlocker", icon: "lock", c: "amber", t: "Locked drive", d: "Opens a BitLocker or LUKS drive with your own password or recovery key.", disk: true },
+  image: { page: "image", icon: "copy", c: "violet", t: "Copy a failing drive first", d: "It clicks, is very slow or drops out. Copies it once around the bad parts, to recover from the copy." },
+  raid: { page: "raid", icon: "layers", c: "blue", t: "RAID or NAS", d: "This drive is one of several from an array. Puts the array together, even with a disk missing.", disk: true },
+  boot: { page: "boot", icon: "play", c: "red", t: "Windows does not start", d: "The files are fine but Windows will not start. Finds out why and repairs it.", os: "windows" },
+};
+
+/** What can be learned about a drive in a few seconds, without writing or long scans.
+ *  Returns notes to show and the ways that fit, best first. */
+async function analyze(src, step) {
+  const notes = [], fit = [];
+  const add = (c, icon, text) => notes.push({ c, icon, text });
+  const suggest = (id, why) => { if (!fit.some((f) => f.id === id)) fit.push({ id, why }); };
+  if (src.kind === "disk") {
+    step("Asking the drive about its health");
+    const h = (await invoke("disk_health").catch(() => [])).find((d) => d.device.toLowerCase() === src.path.toLowerCase());
+    if (h?.verdict === "failing") {
+      // Every further read can cost data, so nothing else is looked at.
+      add("bad", "alert", `This drive is failing. ${h.reasons.join(" ")}`);
+      suggest("image", "Copy it before anything else, then recover from the copy.");
+      return { notes, fit, failing: true };
+    }
+    if (h?.verdict === "caution") { add("warn", "alert", `This drive shows signs of wear. ${h.reasons.join(" ")}`); suggest("image", "The safest first step for a worn drive."); }
+    else if (h?.verdict === "good") add("good", "check", "The drive reports good health.");
+  }
+  step("Reading the partitions and filesystems");
+  let d;
+  try { d = await invoke("disk_info", { path: src.path }); }
+  catch (e) { return { notes, fit, error: String(e) }; }
+  const kinds = [...d.partitions.map((p) => p.filesystem?.kind), d.bare_filesystem?.kind].filter(Boolean);
+  const names = [...new Set(kinds)].join(", ");
+  if (d.partitions.length) add("info", "layers", `${num(d.partitions.length)} partition(s) on ${bytes(d.size)}${names ? `, with ${names}` : ""}.`);
+  else if (names) add("info", "layers", `One ${names} volume of ${bytes(d.size)}.`);
+  d.warnings.forEach((w) => add("warn", "alert", w));
+  if (src.kind !== "volume") {
+    step("Looking for locked volumes");
+    const locked = await invoke("bitlocker_find", { path: src.path }).catch(() => []);
+    if (locked.length) {
+      add("warn", "lock", `${num(locked.length)} volume(s) locked by ${[...new Set(locked.map((l) => l.kind))].join(" and ")}. Until they are unlocked, the other tools see nothing inside.`);
+      suggest("bitlocker", "Unlock it with your own key, then come back here.");
+    }
+  }
+  step("Checking for damage that can be repaired");
+  const plans = await invoke("repair_check", { source: src.path }).catch(() => []);
+  const bad = plans.filter((p) => p.severity === "critical");
+  bad.forEach((p) => add("warn", "alert", p.problem));
+  if (bad.length) suggest("repair", "The drive still has a good copy of the damaged part.");
+  if (!d.partitions.length && !kinds.length) {
+    add("warn", "alert", "No partition or filesystem was recognised. The drive may be empty, formatted or damaged.");
+    if (src.kind !== "volume") suggest("lost", "Looks for partitions the drive no longer lists.");
+    suggest("carve", "Finds files even when nothing else is left.");
+  } else if (kinds.length) suggest("undelete", "The filesystem can be read, so names and folders can come back too.");
+  if (src.kind !== "volume") {
+    step("Looking for earlier versions");
+    const snaps = await invoke("snapshots_in", { path: src.path }).catch(() => []);
+    if (snaps.length) { add("good", "history", `${num(snaps.length)} earlier version(s) of a Windows drive are kept here.`); suggest("snaps", "Often the quickest way to a file as it was."); }
+  }
+  return { notes, fit };
+}
+
 PAGES.home = {
-  title: "Welcome to DiskWitness",
-  sub: "Pick what happened and DiskWitness guides you through it. Your source drive is only ever read, never written.",
+  title: "Get your files back",
+  sub: "Choose the drive, let DiskWitness look at it, then choose the recovery. Looking never writes to the drive.",
+  render(root) {
+    let turn = 0;
+    const steps = (n) => `<div class="wizard-steps">${["Choose the drive", "Analyze", "Choose the recovery"].map((t, i) => `<div class="${i + 1 < n ? "done" : i + 1 === n ? "on" : ""}"><span class="step-num">${i + 1 < n ? ico("check") : i + 1}</span>${t}</div>`).join("")}</div>`;
+    const allTools = () => $$("[data-all]", root).forEach((b) => (b.onclick = () => go("tools")));
+
+    function choose() {
+      turn++;
+      root.innerHTML = `${steps(1)}
+        <div class="card card-pad mt"><div class="row"><div class="card-title grow" style="margin:0">Which drive do you want to recover from?</div><button class="btn ghost sm" data-refresh>${ico("refresh")} Refresh</button></div>
+          <p class="card-sub">Pick the drive that had the files. For a USB stick or memory card, plug it in and press Refresh. If a partition is missing, pick the whole disk.</p><div data-drives></div></div>
+        <div class="callout warn mt">${ico("alert")}<div><b>Stop using that drive now.</b> Every new file can overwrite what you want back. Save recovered files to a different drive.</div></div>
+        <div class="row wrap mt"><button class="btn ghost" data-dead>${ico("alert")} My drive is not in the list</button><div class="grow"></div><button class="btn ghost" data-all>Skip this and show all tools ${ico("chev")}</button></div><div data-help></div>`;
+      const dp = drivePicker($("[data-drives]", root), { onPick: look, preselect: false });
+      $("[data-refresh]", root).onclick = () => dp.refresh();
+      $("[data-dead]", root).onclick = () => { $("[data-help]", root).innerHTML = `<div class="callout info mt">${ico("info")}<div>Try another cable, USB port or computer, without a hub. If the drive still does not appear, clicks, was dropped or got wet, switch it off. Software cannot help then, but a recovery lab can.</div></div>`; };
+      allTools();
+    }
+
+    async function look(src) {
+      const me = ++turn;
+      root.innerHTML = `${steps(2)}<div class="card card-pad mt row"><div class="spinner"></div><div class="grow"><b>Looking at ${esc(src.title)}</b><div class="muted small" data-step>Starting…</div></div><button class="btn" data-back>Choose another drive</button></div>`;
+      $("[data-back]", root).onclick = choose;
+      const r = await analyze(src, (t) => { const s = me === turn && $("[data-step]", root); if (s) s.textContent = t + "…"; });
+      if (me === turn && root.isConnected) recovery(src, r);
+    }
+
+    function recovery(src, r) {
+      const ways = Object.entries(WAYS).filter(([, w]) => !w.os || w.os === S.sys.os);
+      const card = ([id, w], why) => `<button class="scenario ${why ? "suggested" : ""}" data-way="${id}"><div class="tile ${w.c}">${ico(w.icon)}</div><h3>${esc(w.t)}</h3><p>${esc(w.d)}</p>${why ? `<p class="why">${ico("check")}<span>${esc(why)}</span></p>` : ""}${w.disk && src.kind === "volume" ? `<p class="small">You pick the whole disk on the next page.</p>` : ""}${ico("chev", "ico go")}</button>`;
+      const best = r.fit.map((f) => [f, ways.find(([id]) => id === f.id)]).filter(([, w]) => w);
+      const rest = ways.filter(([id]) => !r.fit.some((f) => f.id === id));
+      root.innerHTML = `${steps(3)}
+        <div class="card card-pad mt"><div class="row"><div class="tile blue">${ico(sourceIcon(src))}</div><div class="grow"><b>${esc(src.title)}</b><div class="muted small">${esc([src.detail, src.size ? bytes(src.size) : ""].filter(Boolean).join(" · "))}</div></div><button class="btn sm" data-back>Choose another drive</button></div>
+          ${r.error ? `<div class="callout bad mt">${ico("lock")}<div><b>This drive could not be opened.</b> ${esc(r.error)} ${!S.sys.is_admin && S.sys.os === "windows" ? `Windows needs administrator rights for this. <a data-elev>Restart as administrator</a>` : ""}</div></div>` : ""}
+          ${r.notes.length ? `<div class="wizard-notes mt">${r.notes.map((n) => `<div class="${n.c}">${ico(n.icon)}<span>${esc(n.text)}</span></div>`).join("")}</div>` : ""}</div>
+        ${best.length ? `<div class="section-title"><h2>Suggested for this drive</h2></div><div class="grid-3">${best.map(([f, w]) => card(w, f.why)).join("")}</div>` : ""}
+        <div class="section-title"><h2>${best.length ? "Or choose what happened" : "What happened?"}</h2></div>
+        ${r.failing ? `<div class="callout bad" style="margin-bottom:12px">${ico("alert")}<div>Anything other than copying puts more strain on this drive and can lose more files.</div></div>` : ""}
+        <div class="grid-3">${rest.map((w) => card(w)).join("")}</div>
+        <div class="row wrap mt"><button class="btn ghost" data-ai>${ico("spark")} Not sure? Ask the AI helper</button><div class="grow"></div><button class="btn ghost" data-all>Show all tools ${ico("chev")}</button></div>`;
+      $("[data-back]", root).onclick = choose;
+      const el = $("[data-elev]", root); if (el) el.onclick = () => call("relaunch_admin");
+      $("[data-ai]", root).onclick = () => go("ai");
+      allTools();
+      $$("[data-way]", root).forEach((b) => (b.onclick = () => { S.selected = src; const w = WAYS[b.dataset.way]; go(w.page, w.tab ? { tab: w.tab } : {}); }));
+    }
+    choose();
+  },
+};
+
+PAGES.tools = {
+  title: "All tools",
+  sub: "Go straight to a tool. Your source drive is only read; repair and upkeep tools ask before they change anything.",
   render(root) {
     const sc = [
       ["undelete", "files", "blue", "Deleted files", "Get deleted files back with their names and folders from Windows, Mac and Linux drives, USB sticks and memory cards."],
@@ -262,18 +389,10 @@ PAGES.home = {
       ["drives", "layers", "slate", "Inspect a drive", "Partition map, filesystem details and a sector-level hex view."],
     ];
     root.innerHTML = `
-      <div class="hero">
-        <div><h2>What happened to your data?</h2><p>Stop using the affected drive now: every new file can overwrite what you want back. Save recovered files to a different drive.</p></div>
-        <div class="hero-stats"><div class="hero-stat"><b>${S.carvers.length || 25}</b><span>file families</span></div><div class="hero-stat"><b>100%</b><span>read-only</span></div><div class="hero-stat"><b>Local</b><span>nothing uploaded</span></div></div>
-      </div>
-      <div class="grid-3" style="margin-top:20px">
+      <div class="grid-3">
         ${sc.filter(([id]) => { const n = NAV.find((x) => x.id === id); return !n?.os || n.os.includes(S.sys.os); }).map(([id, i, c, t, d]) => `<button class="scenario" data-go="${id}"><div class="tile ${c}">${ico(i)}</div><h3>${t}</h3><p>${d}</p>${ico("chev", "ico go")}</button>`).join("")}
-      </div>
-      <div class="section-title"><h2>Drives on this computer</h2><button class="btn ghost sm" data-refresh>${ico("refresh")} Refresh</button></div>
-      <div data-drives></div>`;
+      </div>`;
     $$("[data-go]", root).forEach((b) => (b.onclick = () => go(b.dataset.go)));
-    const dp = drivePicker($("[data-drives]", root), { onPick: () => go("drives"), allowImage: false, elevateNotice: false });
-    $("[data-refresh]", root).onclick = () => dp.refresh();
   },
 };
 
@@ -916,7 +1035,6 @@ PAGES.drives = {
   render(root) {
     root.innerHTML = `<div class="card card-pad"><div class="card-title">Select a drive</div><p class="card-sub">Physical disks show the full partition table; volumes show one filesystem.</p><div data-src></div></div><div data-out></div>`;
     drivePicker($("[data-src]", root), { onPick: (s) => showDisk($("[data-out]", root), s) });
-    if (S.selected) showDisk($("[data-out]", root), S.selected);
   },
 };
 async function showDisk(out, src) {
@@ -1058,7 +1176,7 @@ PAGES.raid = {
       $("[data-list]", root).innerHTML = disks.map((d, i) => `<div class="row" style="margin-top:6px">${ico(sourceIcon(d))}<div class="grow ellipsis" title="${esc(d.path)}">${esc(d.title)} <span class="muted small">${esc(d.path)}</span></div><button class="btn sm" data-rm="${i}" aria-label="Remove ${esc(d.title)}">Remove</button></div>`).join("");
       $$("[data-rm]", root).forEach((b) => (b.onclick = () => { disks.splice(+b.dataset.rm, 1); list(); }));
     };
-    drivePicker($("[data-src]", root), { kinds: ["disk", "image"], onPick: (s) => { if (!disks.some((d) => d.path === s.path)) disks.push(s); list(); } });
+    drivePicker($("[data-src]", root), { kinds: ["disk", "image"], preselect: false, onPick: (s) => { if (!disks.some((d) => d.path === s.path)) disks.push(s); list(); } });
     start.onclick = () => runTask(async () => {
       const run = $("[data-run]", root);
       run.innerHTML = "";
@@ -1339,7 +1457,7 @@ function evJob(root, id, refresh) {
   let src = null;
   const pick = (s) => { src = s; start.disabled = false; const n = $("[data-fname]", root); if (n) n.textContent = s.kind === "folder" ? s.path : ""; };
   const kinds = J.images ? ["image"] : ["disk", "volume", "image"];
-  drivePicker($("[data-src]", root), { onPick: pick, kinds, elevateNotice: !J.images });
+  drivePicker($("[data-src]", root), { onPick: pick, kinds, elevateNotice: !J.images, preselect: false });
   // The picker shows the drive chosen earlier as selected, so use it.
   if (S.selected && kinds.includes(S.selected.kind)) pick(S.selected);
   const fb = $("[data-folder]", root);
@@ -1422,7 +1540,7 @@ PAGES.dupes = {
     const drawFolders = () => {
       $("[data-folders]", root).innerHTML = folders.map((f, i) => `<button class="chip on" data-x="${i}" title="Click to take out">${ico("folder")} ${esc(f)} ×</button>`).join("");
       $$("[data-x]", root).forEach((b) => (b.onclick = () => { if (S.busy) return; folders.splice(+b.dataset.x, 1); drawFolders(); }));
-      scan.disabled = !folders.length;
+      scan.disabled = S.busy || !folders.length;
     };
     $("[data-add]", root).onclick = async () => {
       const f = await pickFolder("Folder to look in");
@@ -1434,7 +1552,7 @@ PAGES.dupes = {
       const checking = stage === "checking";
       pc.set(p.total ? (p.pos / p.total) * 100 : 0, p.message.slice(cut + 1), [DUPE_STAGE[stage] || stage, p.total ? `${checking ? bytes(p.pos) : num(p.pos)} / ${checking ? bytes(p.total) : num(p.total)}` : num(p.pos)]);
     };
-    scan.onclick = () => runTask(async () => {
+    scan.onclick = () => S.busy ? toast("Wait for the running job.", "info") : runTask(async () => {
       run.innerHTML = "";
       scan.disabled = true;
       const pc = progressCard({ title: "Looking for duplicates", labels: ["Stage", "Progress"] });
@@ -1609,7 +1727,7 @@ PAGES.boot = {
       };
     };
     const out = $("[data-out]", root);
-    const check = () => runTask(async () => {
+    const check = () => S.busy ? toast("Wait for the running job.", "info") : runTask(async () => {
       out.innerHTML = `<div class="card card-pad row"><div class="spinner"></div> Looking at the drives. Nothing is changed…</div>`;
       let r;
       try { r = await call("boot_check"); } catch { out.innerHTML = ""; return; }

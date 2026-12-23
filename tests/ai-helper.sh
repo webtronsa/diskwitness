@@ -77,6 +77,7 @@ if [ -n "$EXE" ]; then
     cat "$W/q"
     if grep -m1 '^try:' "$W/q" | grep -qE "^try: ($1):"; then ok "boot: $2"; else bad "boot: $2"; fi
   }
+  trap "bcdedit /deletevalue '{current}' safeboot >/dev/null 2>&1 || true; rm -rf '$W'" EXIT
   bcdedit /set '{current}' safeboot minimal >/dev/null
   boots 'leave_safe_mode' "Windows starts in safe mode every time and I cannot get out of it"
   bcdedit /deletevalue '{current}' safeboot >/dev/null

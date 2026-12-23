@@ -63,13 +63,16 @@ function Test-Windows([string]$path, $facts) {
 function New-Item2($id, $kind, $name, $command, $enabled, $machine) {
   $path = Get-Program $command
   $facts = Get-FileFacts ([string]$path)
+  $system = Test-Windows ([string]$path) $facts
+  # A Windows program with arguments may well be starting something else.
+  if ($kind -ne 'service' -and $id -notlike 'task:\Microsoft\Windows\*' -and $command -match '\.exe\S?\s+\S') { $system = $false }
   # Store apps are kept where even administrators may not look.
   $known = $path -match '^[a-zA-Z]:\\' -and $path -notlike '*\WindowsApps\*'
   [ordered]@{
     id = $id; kind = $kind; name = $name; command = $command; path = [string]$path
     company = $facts.company; about = $facts.about
     enabled = [bool]$enabled; mode = $null; running = $null
-    machine = [bool]$machine; system = [bool](Test-Windows ([string]$path) $facts)
+    machine = [bool]$machine; system = [bool]$system
     missing = [bool]($known -and $facts.gone)
   }
 }

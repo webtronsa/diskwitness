@@ -171,14 +171,14 @@ impl Fix {
         match self {
             Fix::CheckDisk => "Reads the filesystem and lists errors. Changes nothing.",
             Fix::RepairDisk => "Corrects filesystem errors. Get lost files back first: a repair can make deleted files harder to recover.",
-            Fix::RebuildBoot => "Copies fresh startup files from Windows and rebuilds the list of what to start. For 'no bootable device', a missing BCD, or errors such as 0xc000000f, 0xc0000034 and 0xc0000098. Does the work of bootrec /rebuildbcd.",
-            Fix::BootCode => "Writes standard startup code to the drive. For 'BOOTMGR is missing' or 'Missing operating system'. Does the work of bootrec /fixmbr and /fixboot.",
+            Fix::RebuildBoot => "Copies fresh startup files from Windows and rebuilds the list of what to start. For 'no bootable device', a missing BCD, or errors such as 0xc000000f, 0xc0000034 and 0xc0000098. Does the work of bootrec /rebuildbcd. With BitLocker, have your recovery key ready: the next start may ask for it.",
+            Fix::BootCode => "Writes standard startup code to the drive. For 'BOOTMGR is missing' or 'Missing operating system'. Does the work of bootrec /fixmbr and /fixboot. With BitLocker, have your recovery key ready.",
             Fix::LeaveSafeMode => "Removes the setting that makes Windows start in safe mode every time.",
             Fix::CheckFiles => "Compares Windows' own files with the originals and replaces damaged ones. For blue screens and crashes while starting. Takes 10 to 30 minutes.",
             Fix::RepairImage => "Repairs the store that damaged Windows files are replaced from, through Windows Update. Use it if the file check could not repair everything.",
             Fix::RevertUpdate => "Takes back an update that stopped halfway, for a PC that keeps restarting with 'undoing changes'.",
             Fix::EnableRecovery => "Turns on the recovery tools that Windows opens after failed starts.",
-            Fix::OpenRecovery => "The next restart opens the blue recovery screen, with Startup Repair, System Restore and Command Prompt. Does not restart now.",
+            Fix::OpenRecovery => "The next restart opens the blue recovery screen, with Startup Repair, System Restore and Command Prompt. Does not restart now. With BitLocker, have your recovery key ready.",
         }
     }
     pub fn changes(self) -> bool {
@@ -348,13 +348,13 @@ fn look(i: &mut Install, at: &Path, boot: Option<&Path>) {
     let has = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() > 0);
     let win = at.join("Windows");
     let sys = win.join("System32");
-    if !matches!(i.disk.health.as_str(), "" | "Healthy") {
+    if !matches!(i.disk.health.as_str(), "" | "Healthy" | "Unknown") {
         i.add(
             Problem::DiskFailing,
             "The drive reports that it is failing. Make a full copy of it before anything else.",
         );
     }
-    if !matches!(i.part.health.as_str(), "" | "Healthy") {
+    if !matches!(i.part.health.as_str(), "" | "Healthy" | "Unknown") {
         i.add(
             Problem::VolumeErrors,
             "Windows has marked this volume as having errors.",
@@ -443,6 +443,7 @@ fn starts_from<'a>(me: &Part, gpt: bool, this_pc: bool, parts: &'a [Part]) -> Op
         .find(|p| p.disk == me.disk && if gpt { p.gpt == ESP } else { p.active })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn installs(l: &Layout, mut open: impl FnMut(&Part) -> PathBuf) -> Checkup {
     let mut out = Checkup::default();
     for p in l.parts.iter().filter(|p| !p.letter.is_empty()) {
@@ -605,13 +606,14 @@ mod imp {
             if p.path.is_empty() {
                 bail!("Windows does not offer the startup partition for use");
             }
-            let free = ('E'..='Z')
+            // An empty card reader has a letter but no files, so trying is the test.
+            ('E'..='Z')
                 .rev()
                 .map(|c| format!("{c}:"))
-                .find(|l| !Path::new(&format!("{l}\\")).exists())
-                .context("no drive letter is free")?;
-            quick("mountvol", &[&free, &p.path])?;
-            Ok(Self(Some(free.clone()), free))
+                .filter(|l| !Path::new(&format!("{l}\\")).exists())
+                .find(|l| quick("mountvol", &[l, &p.path]).is_ok())
+                .map(|l| Self(Some(l.clone()), l))
+                .context("no drive letter could be given to the startup partition")
         }
     }
     impl Drop for Letter {
@@ -655,7 +657,10 @@ mod imp {
                 "bootmgr",
             ] {
                 let from = under(b, f);
-                if from.exists() {
+                if from
+                    .try_exists()
+                    .with_context(|| format!("cannot look at {}", from.display()))?
+                {
                     std::fs::copy(&from, dir.join(f.replace('/', "_")))
                         .with_context(|| format!("cannot copy {}", from.display()))?;
                 }
