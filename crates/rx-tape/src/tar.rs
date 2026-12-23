@@ -115,7 +115,12 @@ impl Extra {
             }
             "GNU.sparse.map" => {
                 let all: Vec<u64> = v.split(',').map_while(|n| n.parse().ok()).collect();
-                self.map = all.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+                self.map = all
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| (p[0], p[1]))
+                    .collect();
             }
             "GNU.volume.filename" => self.volume_name = Some(v.into()),
             "GNU.volume.offset" => self.volume_at = n(),
@@ -411,7 +416,7 @@ impl Reader {
 
 /// Pieces of a sparse file in the old GNU way.
 fn pieces(b: &[u8], out: &mut Vec<(u64, u64)>) {
-    for p in b.chunks_exact(24) {
+    for p in b.as_chunks::<24>().0 {
         if p[0] == 0 {
             break;
         }
@@ -456,5 +461,12 @@ fn map_from_data(s: &mut Stream, size: u64) -> Result<(Vec<(u64, u64)>, u64)> {
         }
     }
     let list = numbers.get(1..).unwrap_or_default();
-    Ok((list.chunks_exact(2).map(|p| (p[0], p[1])).collect(), used))
+    Ok((
+        list.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| (p[0], p[1]))
+            .collect(),
+        used,
+    ))
 }

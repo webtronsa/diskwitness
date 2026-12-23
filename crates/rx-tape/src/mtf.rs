@@ -13,7 +13,7 @@ const KNOWN: [&[u8; 4]; 10] = [
 const LARGEST: u64 = 1 << 44;
 
 fn xor(b: &[u8]) -> u16 {
-    b.chunks_exact(2).fold(0, |x, w| x ^ le16(w, 0))
+    b.as_chunks::<2>().0.iter().fold(0, |x, w| x ^ le16(w, 0))
 }
 
 /// Does a descriptor block start here?
@@ -65,7 +65,7 @@ fn decode(b: &[u8], one_byte: bool) -> String {
     if one_byte {
         return b.iter().map(|c| *c as char).collect();
     }
-    let wide: Vec<u16> = b.chunks_exact(2).map(|w| le16(w, 0)).collect();
+    let wide: Vec<u16> = b.as_chunks::<2>().0.iter().map(|w| le16(w, 0)).collect();
     String::from_utf16_lossy(&wide)
 }
 

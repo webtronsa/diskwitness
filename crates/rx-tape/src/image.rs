@@ -162,7 +162,7 @@ impl Tap {
                     if self.raw.far_word(end) != Some(w) {
                         // Some programs leave out the padding.
                         end = data + len;
-                        if len % 2 == 0 || self.raw.far_word(end) != Some(w) {
+                        if len.is_multiple_of(2) || self.raw.far_word(end) != Some(w) {
                             return Frame::Broken;
                         }
                     }
