@@ -200,7 +200,10 @@ pub fn command(fix: Fix, i: &Install) -> Option<Vec<String>> {
         // A volume in use cannot be repaired the full way.
         (Fix::RepairDisk, true) => vec!["chkdsk".into(), format!("{l}:"), "/scan".into()],
         (Fix::RepairDisk, false) => vec!["chkdsk".into(), format!("{l}:"), "/f".into()],
-        (Fix::RebuildBoot, true) => vec!["bcdboot".into(), format!("{l}:\\Windows")],
+        // Without /v, bcdboot does not say why it failed.
+        (Fix::RebuildBoot, true) => {
+            vec!["bcdboot".into(), format!("{l}:\\Windows"), "/v".into()]
+        }
         (Fix::RebuildBoot, false) => {
             part?;
             vec![
@@ -210,6 +213,7 @@ pub fn command(fix: Fix, i: &Install) -> Option<Vec<String>> {
                 "S:".into(),
                 "/f".into(),
                 if i.uefi { "UEFI" } else { "BIOS" }.into(),
+                "/v".into(),
             ]
         }
         (Fix::BootCode, _) if i.uefi => return None,
@@ -887,7 +891,7 @@ mod tests {
         assert!(i.has(Problem::BootFilesMissing) && i.has(Problem::BootRecordsMissing));
         assert_eq!(suggested(&i), [Fix::RebuildBoot]);
         let c = &steps(&i)[0].command;
-        assert_eq!(c, r"bcdboot E:\Windows /s S: /f UEFI");
+        assert_eq!(c, r"bcdboot E:\Windows /s S: /f UEFI /v");
         // No startup code on a UEFI PC, and nothing that needs it to be running.
         for f in [Fix::BootCode, Fix::RepairImage, Fix::OpenRecovery] {
             assert_eq!(command(f, &i), None);

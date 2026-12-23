@@ -18,6 +18,10 @@ function New-Drive($file, $letter, $gpt) {
   robocopy C:\Windows\Boot "${letter}:\Windows\Boot" /E /NFL /NDL /NJH /NJS | Out-Null
   robocopy C:\Windows\System32\Boot "$s\Boot" /E /NFL /NDL /NJH /NJS | Out-Null
   Copy-Item C:\Windows\System32\config\BCD-Template "$s\config"
+  # bcdboot takes the names of its entries from here.
+  New-Item -ItemType Directory -Force "$s\en-US" | Out-Null
+  Copy-Item C:\Windows\System32\bootstr.dll $s
+  Copy-Item C:\Windows\System32\en-US\bootstr.dll.mui "$s\en-US"
   foreach ($f in 'winload.efi', 'winload.exe', 'ntoskrnl.exe', 'hal.dll') { Copy-Item "C:\Windows\System32\$f" $s }
   'SYSTEM', 'SOFTWARE' | ForEach-Object { Set-Content "$s\config\$_" 'regf' }
 }
