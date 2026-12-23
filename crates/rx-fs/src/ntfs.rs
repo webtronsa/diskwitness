@@ -444,7 +444,7 @@ pub fn scan(
                 continue;
             }
             if let Some(mut r) = parse_record(&b) {
-                r.later = src.trust(off + k * rec_size, rec_size) == Trust::Lost;
+                r.later = src.trust(off + k as u64 * rec_size, rec_size) == Trust::Lost;
                 any_later |= r.later;
                 if r.is_ext {
                     if let Some(d) = r.data {
