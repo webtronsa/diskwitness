@@ -13,6 +13,10 @@
 //! The volume's own file table tells the first two. Every file record has the
 //! number of its last change, counted over the whole volume, and so has the
 //! record of the copy's own file: what has a higher number came after.
+//!
+//! Space can also be used and given back without a trace. Once files were
+//! written after the copy was deleted, only space that verifiably stayed with
+//! its file is relied on; the rest is still shown, but marked as not certain.
 
 use super::*;
 use crate::ntfs::{decode_runs, fixup};
@@ -55,6 +59,43 @@ pub(super) fn hit(v: &[(u64, u64)], from: u64, to: u64) -> bool {
     v.get(i).is_some_and(|s| s.0 < to)
 }
 
+fn within(v: &[(u64, u64)], from: u64, to: u64) -> bool {
+    let i = v.partition_point(|s| s.1 <= from);
+    v.get(i).is_some_and(|s| s.0 <= from && to <= s.1)
+}
+
+/// Where the file table of a volume is.
+#[derive(Default)]
+pub(super) struct Tables {
+    all: Spans,
+    /// The boot sector and the records of the filesystem itself.
+    fixed: Spans,
+}
+
+impl Tables {
+    pub(super) fn holds(&self, at: u64, len: u64) -> bool {
+        hit(&self.all, at, at + len)
+    }
+    pub(super) fn fixed(&self, at: u64, len: u64) -> bool {
+        within(&self.fixed, at, at + len)
+    }
+    pub(super) fn fixed_part(
+        &self,
+        at: u64,
+        buf: &mut [u8],
+        read: ReadBelow,
+    ) -> rx_media::Result<()> {
+        let end = at + buf.len() as u64;
+        for &(a, b) in &self.fixed {
+            let (from, to) = (a.max(at), b.min(end));
+            if from < to {
+                read(from, &mut buf[(from - at) as usize..(to - at) as usize])?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What is no longer there of one deleted copy.
 #[derive(Default)]
 pub(super) struct Loss {
@@ -69,8 +110,15 @@ pub(super) struct Loss {
     small: u64,
     /// Missing or damaged parts of the list.
     list: u64,
-    /// Files that may have changed after the copy was deleted.
-    doubtful: u64,
+    /// Areas of files that may have changed after the copy was deleted.
+    maybe: Spans,
+    /// If other files were written after that: all areas that did not take
+    /// part in it.
+    steady: Option<Spans>,
+    /// Kept blocks may have been overwritten without a trace.
+    pub(super) unsure_kept: bool,
+    /// The number of a change that was before the deletion.
+    before: u64,
     /// Files whose record was used again after that.
     replaced: u64,
     /// There is nothing to check the above with.
@@ -87,6 +135,10 @@ impl Loss {
     pub(super) fn changed(&self, at: u64, len: u64) -> bool {
         hit(&self.changed, at, at + len)
     }
+    pub(super) fn unsure(&self, at: u64, len: u64) -> bool {
+        hit(&self.maybe, at, at + len)
+            || (self.steady.as_ref()).is_some_and(|s| !within(s, at, at + len))
+    }
     pub(super) fn newer(&self, block: u64) -> &[u64] {
         self.newer
             .get(&block)
@@ -101,7 +153,7 @@ pub(super) struct Rebuilt {
     pub chain: Vec<Arc<Store>>,
     /// The list of the live copy that follows them.
     pub next: Option<u64>,
-    pub tables: Arc<Spans>,
+    pub tables: Arc<Tables>,
     pub complete: u8,
     pub note: Option<String>,
 }
@@ -151,6 +203,10 @@ struct Record {
 }
 
 impl Record {
+    /// Of the filesystem itself, or a log Windows keeps in the first records.
+    fn is_system(&self) -> bool {
+        self.no < FIRST_USER_RECORD || (self.no < 64 && self.name.starts_with('$'))
+    }
     /// The file of a shadow copy is named after the copy and the service.
     fn is_store(&self) -> bool {
         let rest = self.name.get(38..).unwrap_or_default();
@@ -212,6 +268,18 @@ impl<'a> Table<'a> {
                 return fixup(&mut b).then(|| self.parse(&b, no, at + byte));
             }
             byte -= len;
+        }
+        None
+    }
+
+    /// Which record is at this place.
+    fn number(&self, place: u64) -> Option<u64> {
+        let mut before = 0;
+        for &(at, len) in &self.data {
+            if place >= at && place - at < len {
+                return Some((before + place - at) / self.record);
+            }
+            before += len;
         }
         None
     }
@@ -431,6 +499,7 @@ struct Draft {
 }
 
 /// What the file table says about the file of a copy.
+#[derive(Clone)]
 struct File {
     no: u64,
     name: String,
@@ -443,8 +512,62 @@ struct File {
 /// A deleted file and the space it used.
 struct Gone {
     lsn: u64,
-    changed: u64,
     spans: Vec<(u64, u64)>,
+}
+
+/// When the files of a volume last changed.
+#[derive(Default)]
+struct Survey {
+    /// Number of the change, time and folder.
+    changes: Vec<(u64, u64, u64)>,
+    /// The folder of the shadow copies: record, number and time of its last
+    /// change. Deleting a copy changes it.
+    folder: Option<(u64, u64, u64)>,
+    /// The last deletion of a copy.
+    deleted: u64,
+}
+
+impl Survey {
+    fn add(&mut self, r: &Record) {
+        if r.is_store() {
+            if !r.used {
+                self.deleted = self.deleted.max(r.lsn);
+            }
+        } else if r.dir && r.parent == 5 && r.name == "System Volume Information" {
+            self.folder = Some((r.no, r.lsn, r.changed));
+        } else if !r.is_system() && r.base.is_none() {
+            let time = r.changed.max(r.created);
+            self.changes.push((r.lsn, time, r.parent));
+        }
+    }
+
+    /// Whether files were written after this change. Unless it was the
+    /// deletion of the copy, that is only known to have come later.
+    fn active(&self, since: u64, deletion: bool) -> bool {
+        // Right after deleting copies Windows notes it in their folder, which
+        // then has the time of the deletion: files that are older were not
+        // written since, only looked at, renamed back or deleted.
+        let time = self.folder.filter(|f| {
+            let near = |a: u64, b: u64, most| a.checked_sub(b).is_some_and(|n| n <= most);
+            deletion && near(f.1, self.deleted, 0x200) && near(self.deleted, since, 0x4000)
+        });
+        let folder = self.folder.map(|f| f.0);
+        self.changes.iter().any(|&(lsn, at, parent)| {
+            lsn > since && Some(parent) != folder && time.is_none_or(|t| at > t.2)
+        })
+    }
+}
+
+/// What the file records say that a copy kept.
+#[derive(Default)]
+struct Told {
+    /// The last change of a file in them, and its number.
+    time: u64,
+    lsn: u64,
+    /// Files of copies.
+    files: Vec<File>,
+    /// Blocks that hold something else.
+    wrong: HashSet<u64>,
 }
 
 /// Finds the deleted copies of a volume, oldest first.
@@ -461,8 +584,10 @@ pub(super) fn find(
     // What the volume knows about them.
     let table = Table::open(vol);
     let (mut files, mut gone) = (Vec::new(), Vec::new());
+    let mut now = Survey::default();
     if let Some(t) = &table {
         t.walk(&mut |r| {
+            now.add(&r);
             if r.is_store() {
                 if !r.spans.is_empty() {
                     files.push(File {
@@ -476,18 +601,22 @@ pub(super) fn find(
             } else if !r.used && !r.spans.is_empty() {
                 gone.push(Gone {
                     lsn: r.lsn,
-                    changed: r.changed.max(r.created),
                     spans: r.spans,
                 });
             }
         });
     }
-    let tables: Arc<Spans> = Arc::new(merge(
-        table
-            .iter()
-            .flat_map(|t| t.data.iter().map(|d| (d.0, d.0 + d.1)))
-            .collect(),
-    ));
+    let tables = Arc::new(table.as_ref().map_or_else(Tables::default, |t| {
+        Tables {
+            all: merge(t.data.iter().map(|d| (d.0, d.0 + d.1)).collect()),
+            fixed: merge(
+                (t.data.first().map(|d| (d.0, d.0 + d.1.min(16 * t.record))))
+                    .into_iter()
+                    .chain([(0, HEADER + 512)])
+                    .collect(),
+            ),
+        }
+    }));
 
     let drafts = drafts(vol, &all, &files, &live);
     let mut stores = Vec::new();
@@ -496,16 +625,37 @@ pub(super) fn find(
     for d in drafts {
         stores.push(build(vol, d, &files, &old, &mut budget));
     }
-    stores.sort_by_key(|(s, _)| (s.time, s.list));
-    let stores = stores.split_off(stores.len().saturating_sub(COPIES));
-
-    // From the newest to the oldest, as each one builds on the later ones.
-    let next_live = |time: u64| live.iter().position(|l| l.time > time);
     let mut bits = table.as_ref().and_then(Bits::open);
     // Space that belongs to files of copies is only lost where they use it.
     let own = files.iter().filter(|f| f.deleted.is_none());
     let own = merge(own.flat_map(|f| f.spans.iter().copied()).collect());
     let mut taken: HashSet<u64> = live.iter().flat_map(|l| kept(l)).collect();
+
+    // The records they kept tell more, also about each other.
+    let mut told: Vec<Told> = Vec::new();
+    for (s, _) in &stores {
+        told.push(tell(vol, table.as_ref(), s, &mut |at| {
+            let free = |p| !bits.as_mut().is_some_and(|b| b.used(p)) || hit(&own, p, p + 512);
+            !all.contains_key(&at)
+                && !taken.contains(&at)
+                && (at..at + BLOCK).step_by(512).all(free)
+        }));
+    }
+    let names: Vec<File> = told.iter().flat_map(|t| t.files.clone()).collect();
+    for ((s, _), t) in stores.iter_mut().zip(&told) {
+        s.loss.before = t.lsn;
+        if s.time == 0 {
+            let name = names.iter().find(|f| f.spans[0].0 == s.head);
+            s.time = name.map_or(t.time, |f| f.created);
+            s.loss.guessed_time = name.is_none();
+        }
+    }
+    let wrong: HashSet<u64> = told.into_iter().flat_map(|t| t.wrong).collect();
+    stores.sort_by_key(|(s, _)| (s.time, s.list));
+    let stores = stores.split_off(stores.len().saturating_sub(COPIES));
+
+    // From the newest to the oldest, as each one builds on the later ones.
+    let next_live = |time: u64| live.iter().position(|l| l.time > time);
     let heads: HashSet<u64> = (stores.iter().map(|(s, _)| s.head))
         .chain(live.iter().map(|l| l.head))
         .collect();
@@ -529,7 +679,7 @@ pub(super) fn find(
                 .filter(|g| match file.map(|f| f.deleted) {
                     Some(Some(lsn)) => g.lsn > lsn,
                     Some(None) => false,
-                    None => g.changed > s.time,
+                    None => g.lsn > s.loss.before,
                 })
                 .flat_map(|g| g.spans.iter().copied())
                 .collect(),
@@ -551,7 +701,7 @@ pub(super) fn find(
         s.loss.list += lists.iter().filter(|&&at| parts(at) != 0).count() as u64;
         let kept = kept(&s);
         for &at in &kept {
-            let m = if all.contains_key(&at) {
+            let m = if all.contains_key(&at) || wrong.contains(&at) {
                 u32::MAX
             } else {
                 parts(at)
@@ -562,11 +712,20 @@ pub(super) fn find(
         }
         taken.extend(kept);
         taken.extend(lists);
+        s.loss.unsure_kept = bits.is_none()
+            || match file.map(|f| f.deleted) {
+                Some(Some(lsn)) => now.active(lsn, true),
+                // Its file is still there, so nothing else got this space.
+                Some(None) => false,
+                None => now.active(s.loss.before, false),
+            };
 
         // Was there another one before the next, of which no list is left?
         let next_time = next.map_or(u64::MAX, |n| live[n].time).min(later);
         let known = |f: &File| heads.contains(&f.spans[0].0);
-        if (files.iter()).any(|f| f.created > s.time && f.created < next_time && !known(f)) {
+        if (files.iter().chain(&names))
+            .any(|f| f.created > s.time && f.created < next_time && !known(f))
+        {
             s.loss.list += 1;
         }
         later = s.time;
@@ -762,8 +921,6 @@ fn build(
         s.time = f.created;
     } else {
         s.id = "unknown".into();
-        s.time = newest_record(vol, &kept(&s));
-        s.loss.guessed_time = true;
     }
     if let Some(id) = id {
         s.id = id;
@@ -771,28 +928,83 @@ fn build(
     (s, blocks)
 }
 
-/// The last change in the file records a copy kept: it was made after that.
-fn newest_record(vol: &dyn BlockSource, kept: &[u64]) -> u64 {
+/// Read the file records a copy kept, in blocks that are still `free`.
+fn tell(
+    vol: &dyn BlockSource,
+    table: Option<&Table>,
+    s: &Store,
+    free: &mut dyn FnMut(u64) -> bool,
+) -> Told {
     // From 2000 to 2100.
     const SANE: std::ops::Range<u64> = 125_911_584_000_000_000..157_468_320_000_000_000;
-    let t = Table {
+    let mut told = Told::default();
+    let blind = Table {
         src: vol,
         cluster: 512,
         record: 1024,
         data: vec![],
     };
-    let mut newest = 0;
-    for mut b in kept.iter().take(1 << 14).filter_map(|&at| block(vol, at)) {
-        for r in b.as_chunks_mut::<1024>().0 {
-            if fixup(r) {
-                let time = t.parse(r, 0, 0).changed;
-                if SANE.contains(&time) {
-                    newest = newest.max(time);
+    let t = table.unwrap_or(&blind);
+    let mut kept: Vec<(u64, u64)> = s
+        .blocks
+        .iter()
+        .filter_map(|(&home, b)| match b.base {
+            Some(Base::Kept(at)) => Some((at, home)),
+            _ => None,
+        })
+        .filter(|k| {
+            table.is_none_or(|t| (0..BLOCK).step_by(512).any(|i| t.number(k.1 + i).is_some()))
+        })
+        .collect();
+    kept.sort_unstable();
+    if table.is_none() {
+        kept.truncate(1 << 14);
+    }
+    for (at, home) in kept {
+        let Some(mut b) = Some(at)
+            .filter(|&at| free(at))
+            .and_then(|at| block(vol, at))
+        else {
+            continue;
+        };
+        // Parts of the table that were never used may hold anything.
+        let (mut good, mut bad, mut foreign) = (false, false, false);
+        for (i, r) in b.chunks_exact_mut(t.record as usize).enumerate() {
+            let no = t.number(home + i as u64 * t.record);
+            if no.is_none() && table.is_some() {
+                continue;
+            }
+            let right = no.is_none_or(|n| le32(r, 44) as u64 == n);
+            if r[..4] == *b"FILE" && right {
+                good = true;
+                if !fixup(r) {
+                    continue;
                 }
+                let r = t.parse(r, no.unwrap_or(0), 0);
+                if SANE.contains(&r.changed) {
+                    told.time = told.time.max(r.changed);
+                }
+                told.lsn = told.lsn.max(r.lsn);
+                if r.is_store() && !r.spans.is_empty() {
+                    told.files.push(File {
+                        no: r.no,
+                        name: r.name,
+                        created: r.created,
+                        deleted: None,
+                        spans: r.spans,
+                    });
+                }
+            } else if r[..4] == *b"FILE" {
+                foreign = true;
+            } else if r[..4] != [0; 4] && r[..4] != *b"BAAD" {
+                bad = true;
             }
         }
+        if table.is_some() && (foreign || (bad && !good)) {
+            told.wrong.insert(at);
+        }
     }
-    newest
+    told
 }
 
 /// Find what changed after `s` was deleted and before the next copy was made.
@@ -812,57 +1024,74 @@ fn changes(s: &mut Store, file: Option<&File>, then: &Seen) {
     }
     let mut lsn = None;
     let mut exists = false;
-    let mut folder = None;
+    let mut survey = Survey::default();
     let mut after = Vec::new();
     let mut more: HashMap<u64, Spans> = HashMap::new();
+    let mut areas = Vec::new();
     t.walk(&mut |r| {
+        survey.add(&r);
         if own(&r) {
             exists = r.used;
             lsn = (!r.used).then_some(r.lsn);
-        } else if r.dir && r.parent == 5 && r.name == "System Volume Information" {
-            // Deleting the copy's file changed this folder.
-            folder = Some(r.changed);
-        } else if let Some(base) = r.base {
+        }
+        if r.is_store() {
+            return;
+        }
+        if r.used {
+            let since = if r.is_system() { 0 } else { r.lsn };
+            areas.extend(r.spans.iter().map(|&a| (since, a)));
+        }
+        if let Some(base) = r.base {
             more.entry(base).or_default().extend(r.spans);
-        // Windows keeps its own logs in some of the first records.
-        } else if !r.dir
-            && r.no >= FIRST_USER_RECORD
-            && !r.is_store()
-            && !(r.no < 64 && r.name.starts_with('$'))
-            && r.changed.max(r.created) > s.time
-        {
+        } else if !r.dir && !r.is_system() && r.changed.max(r.created) > s.time {
             after.push(r);
         }
     });
     if covered(exists) {
         return;
     }
+    let since = lsn.unwrap_or(s.loss.before);
+    if survey.active(since, lsn.is_some()) {
+        let steady = areas.into_iter().filter(|a| a.0 <= since);
+        s.loss.steady = Some(merge(steady.map(|a| a.1).collect()));
+    }
+    let folder = survey.folder.map(|f| f.2);
     let folder = folder.filter(|&f| f > s.time && !exists);
-    let mut changed = Vec::new();
+    let (mut changed, mut maybe) = (Vec::new(), Vec::new());
     for r in after {
+        let block = r.at / BLOCK * BLOCK;
+        // Up to the deletion, a changed record would have been kept. With only
+        // a guess of when the copy was made, that proves nothing.
+        let exact = !s.loss.guessed_time;
+        let kept = (s.blocks.get(&block)).is_some_and(|b| b.base.is_some());
         let late = folder.is_some_and(|f| r.changed.max(r.created) > f);
         let last = lsn.is_some_and(|l| r.lsn > l);
-        if !(late || !listed || (r.used && last)) {
-            s.loss.doubtful += (lsn.is_none() || last) as u64;
-            continue;
-        }
-        let new = r.created > s.time;
-        if new || r.inside {
-            let (block, inside) = (r.at / BLOCK * BLOCK, r.at % BLOCK);
-            s.loss.newer.entry(block).or_default().push(inside);
+        let mut areas = r.spans;
+        areas.extend(more.remove(&r.no).unwrap_or_default());
+        let lost = late || !listed || (exact && !kept) || (r.used && last);
+        let new = exact && r.created > s.time;
+        if !kept && (new || r.inside) {
+            s.loss.newer.entry(block).or_default().push(r.at % BLOCK);
             s.loss.small += !new as u64;
             s.loss.replaced += (new && r.seq > 1) as u64;
         }
-        changed.extend(r.spans);
-        changed.extend(more.remove(&r.no).unwrap_or_default());
+        if !lost {
+            if lsn.is_none() || last {
+                maybe.extend(areas);
+            }
+            continue;
+        }
+        changed.extend(areas);
     }
     s.loss.changed = merge(changed);
+    s.loss.maybe = merge(maybe);
 }
 
 /// How much is left of the first copy in a view, and what to say about it.
 fn judge(vol: &dyn BlockSource, view: &View, deleted: usize) -> (u8, Option<String>) {
     let chain = &view.stores[..deleted];
     let (mut total, mut bad, mut changed) = (0, 0, 0);
+    let mut table = false;
     let mut seen: HashSet<u64> = HashSet::new();
     for s in chain {
         for &home in s.blocks.keys().filter(|&&h| seen.insert(h)) {
@@ -873,11 +1102,15 @@ fn judge(vol: &dyn BlockSource, view: &View, deleted: usize) -> (u8, Option<Stri
                     .iter()
                     .any(|o| view.stores[0].loss.reused(o.0, 0, BLOCK))
             });
-            bad += (own || view.place(home, 0, BLOCK).is_none()) as u64;
+            if own || view.place(home, 0, BLOCK).is_none() {
+                bad += 1;
+                table |= view.tables.holds(home, BLOCK);
+            }
         }
     }
     let then = Seen { vol, view };
-    let mut bits = Table::open(&then).as_ref().and_then(Bits::open);
+    let files = Table::open(&then);
+    let mut bits = files.as_ref().and_then(Bits::open);
     for s in chain {
         for &(from, to) in &s.loss.changed {
             for at in (from / BLOCK * BLOCK..to).step_by(BLOCK as usize) {
@@ -893,7 +1126,9 @@ fn judge(vol: &dyn BlockSource, view: &View, deleted: usize) -> (u8, Option<Stri
     }
     let sum = |f: fn(&Loss) -> u64| chain.iter().map(|s| f(&s.loss)).sum::<u64>();
     let (list, small) = (sum(|l| l.list), sum(|l| l.small));
-    let (doubtful, replaced) = (sum(|l| l.doubtful), sum(|l| l.replaced));
+    let replaced = sum(|l| l.replaced);
+    let unsure = |l: &Loss| l.unsure_kept || l.steady.is_some() || !l.maybe.is_empty();
+    let unsure = chain.iter().any(|s| unsure(&s.loss));
     let mut note = Vec::new();
     if bad > 0 {
         note.push(format!("{} of its old data was overwritten", amount(bad)));
@@ -912,10 +1147,16 @@ fn judge(vol: &dyn BlockSource, view: &View, deleted: usize) -> (u8, Option<Stri
     if list > 0 {
         note.push("part of its list is missing, so files that changed after it was made may be missing or refused".into());
     }
-    if doubtful > 0 {
-        note.push(format!(
-            "{doubtful} files may have changed after it was deleted; check their contents"
-        ));
+    if table {
+        note.push("part of its file table was overwritten, so some files are not listed".into());
+    }
+    if files.is_none() && !view.tables.all.is_empty() {
+        note.push(
+            "its file table cannot be read, so its files can only be found with a deep scan".into(),
+        );
+    }
+    if unsure {
+        note.push("the drive was used after it was deleted, and files that may hold something else by now are marked as not certain".into());
     }
     if replaced > 0 {
         note.push(format!(
@@ -938,7 +1179,7 @@ fn judge(vol: &dyn BlockSource, view: &View, deleted: usize) -> (u8, Option<Stri
     } else {
         percent(all - lost, all)
     };
-    if doubtful + replaced > 0 || chain.iter().any(|s| s.loss.unchecked) {
+    if unsure || replaced > 0 || chain.iter().any(|s| s.loss.unchecked) {
         left = left.min(99);
     }
     (left, (!note.is_empty()).then(|| note.join("; ")))

@@ -14,16 +14,18 @@ function Get-State($root) { $h = @{}; Get-ChildItem $root -Recurse -File | ForEa
 function New-Shadow { vssadmin create shadow /for=V: | Select-String 'Successfully|Error|ID'; if ($LASTEXITCODE) { throw 'no shadow copy' } }
 function Invoke-Encryption($files) { $files | ForEach-Object { New-Data $_.FullName $_.Length; Rename-Item -LiteralPath $_.FullName "$($_.Name).locked" } }
 # Get everything out of one copy. What the program calls recovered must be the
-# old contents; what it cannot vouch for must be named as failed.
+# old contents. What it cannot vouch for must be in the folder "not-certain",
+# and what it knows to be damaged must be named as failed.
 function Get-Copy($n, $want, $out) {
   & $bin --snapshot $n undelete $v --all --out $out 2>"$out.err" | Out-Null
   Get-Content "$out.err" | Where-Object { $_ -match 'CAUTION|showing|is left' } | Write-Host
   $ok = @{}
   if (Test-Path "$out\diskwitness-report.json") { (Get-Content -Raw "$out\diskwitness-report.json" | ConvertFrom-Json).items | ForEach-Object { $ok[$_.output_path.Substring($out.Length + 1)] = $_.hashes.sha256.ToUpper() } }
-  $r = @{ good = 0; wrong = @(); failed = @(); absent = 0 }
-  $err = Get-Content -Raw "$out.err"
+  $r = @{ good = 0; wrong = @(); failed = @(); unsure = @(); unsureRight = 0; absent = 0; told = $false }
+  $err = Get-Content -Raw "$out.err"; $r.told = $err -match 'not listed'
   foreach ($k in $want.Keys) {
     if ($ok.ContainsKey($k)) { if ($ok[$k] -eq $want[$k]) { $r.good++ } else { $r.wrong += $k } }
+    elseif ($ok.ContainsKey("not-certain\$k")) { $r.unsure += $k; if ($ok["not-certain\$k"] -eq $want[$k]) { $r.unsureRight++ } }
     elseif ($err.Contains("failed /$($k.Replace('\', '/')):")) { $r.failed += $k } else { $r.absent++ }
   }
   $r
@@ -116,7 +118,10 @@ Test-That "live copy: all $($want.Count) files as they were" ($r.good -eq $want.
 foreach ($n in 2, 3) {
   $want = $states[$n - 2]; $r = Get-Copy $n $want "$work\b$n"; $r | Out-String
   Test-That "damaged copy ${n}: nothing wrong passed off as good" ($r.wrong.Count -eq 0); $r.wrong | Select-Object -First 6
-  Test-That "damaged copy ${n}: damaged files are named" ($r.failed -contains 'Photos\img1.jpg' -and $r.failed -contains 'Photos\img2.jpg' -and ($n -eq 3 -or $r.failed -contains 'ledger.db'))
-  Test-That "damaged copy ${n}: the other files are still right" ($r.good -gt 100)
+  # Overwritten in place after the copies were deleted, so never called good.
+  $named = $r.failed + $r.unsure
+  Test-That "damaged copy ${n}: damaged files are named" ($named -contains 'Photos\img1.jpg' -and $named -contains 'Photos\img2.jpg' -and $r.failed.Count -gt 0)
+  Test-That "damaged copy ${n}: most files still come out right" (($r.good + $r.unsureRight) -gt 100)
+  Test-That "damaged copy ${n}: files that are missing are spoken of" ($r.absent -eq 0 -or $r.told)
 }
 exit $script:fail

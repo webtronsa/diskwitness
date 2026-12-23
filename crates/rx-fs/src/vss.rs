@@ -13,7 +13,7 @@ mod deleted;
 
 use crate::{filetime_to_unix, le16, le32, le64};
 use anyhow::{bail, Context, Result};
-use rx_media::overlay::{attach, detach, for_path, Decrypt, Overlay, ReadBelow};
+use rx_media::overlay::{attach, detach, for_path, Decrypt, Overlay, ReadBelow, Trust};
 use rx_media::{BlockSource, FileSource, MediaError, SliceSource};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -252,9 +252,16 @@ struct View {
     number: usize,
     /// The unlocked volume this is a copy of, if it is encrypted.
     under: Option<Arc<dyn Decrypt>>,
-    /// Where the file table is. Lost parts of it read as zeros, so that the
-    /// files around them can still be found.
-    tables: Arc<deleted::Spans>,
+    tables: Arc<deleted::Tables>,
+}
+
+/// Where a part of a block is now.
+struct Place {
+    at: u64,
+    /// File records in it that are newer than the copy.
+    newer: Vec<u64>,
+    /// It may have been used for something else in between.
+    unsure: bool,
 }
 
 impl View {
@@ -264,37 +271,50 @@ impl View {
             None => disk(at, buf),
         }
     }
-    /// Where this part of a block is now, and which of its file records are
-    /// newer than the copy. `None`: its old contents are lost.
-    fn place(&self, home: u64, skip: u64, len: u64) -> Option<(u64, Vec<u64>)> {
-        let mut place = home;
-        let mut newer = Vec::new();
+    /// `None`: the old contents are lost.
+    fn place(&self, home: u64, skip: u64, len: u64) -> Option<Place> {
+        let mut p = Place {
+            at: home,
+            newer: vec![],
+            unsure: false,
+        };
         for s in &self.stores {
-            match s.blocks.get(&place).and_then(|b| b.base) {
+            match s.blocks.get(&p.at).and_then(|b| b.base) {
                 Some(Base::Kept(at)) => {
                     if s.loss.reused(at, skip, len) {
                         return None;
                     }
-                    place = at;
+                    p.at = at;
+                    p.unsure |= s.loss.unsure_kept;
                     break;
                 }
-                Some(Base::Moved(to)) => place = to,
+                Some(Base::Moved(to)) => p.at = to,
                 None => {}
             }
-            if s.loss.changed(place + skip, len) {
+            if s.loss.changed(p.at + skip, len) {
                 return None;
             }
-            newer.extend(s.loss.newer(place));
+            p.unsure |= s.loss.unsure(p.at + skip, len);
+            p.newer.extend(s.loss.newer(p.at));
         }
-        Some((place, newer))
+        Some(p)
     }
     /// Read inside one block.
     fn block(&self, home: u64, skip: u64, buf: &mut [u8], disk: ReadBelow) -> rx_media::Result<()> {
         let len = buf.len() as u64;
         let lost = |buf: &mut [u8]| {
-            if deleted::hit(&self.tables, home + skip, home + skip + len) {
+            let from = home + skip;
+            if self.tables.fixed(from, len) {
+                // The first records and the boot sector hardly ever change.
+                return self.below(from, buf, disk);
+            }
+            if self.tables.holds(from, len) {
+                // Zeros count as empty records, so the files around them can
+                // still be found.
                 buf.fill(0);
-                return Ok(());
+                return self
+                    .tables
+                    .fixed_part(from, buf, &|at, b| self.below(at, b, disk));
             }
             Err(MediaError::Io {
                 offset: home + skip,
@@ -303,10 +323,10 @@ impl View {
                 ),
             })
         };
-        let Some((place, newer)) = self.place(home, skip, len) else {
+        let Some(Place { at, newer, .. }) = self.place(home, skip, len) else {
             return lost(buf);
         };
-        self.below(place + skip, buf, disk)?;
+        self.below(at + skip, buf, disk)?;
         for r in newer {
             // Without its signature a record counts as empty.
             for i in (r..r + 4).filter(|i| (skip..skip + len).contains(i)) {
@@ -348,6 +368,26 @@ impl Decrypt for View {
             buf = rest;
         }
         Ok(())
+    }
+    fn trust(&self, mut at: u64, mut len: u64) -> Trust {
+        let mut worst = Trust::Good;
+        while len > 0 && worst < Trust::Lost {
+            let skip = at % BLOCK;
+            let n = (BLOCK - skip).min(len);
+            let own = self.stores.first().is_some_and(|s| {
+                let b = s.blocks.get(&(at - skip));
+                b.is_some_and(|b| b.own.iter().any(|o| s.loss.reused(o.0, skip, n)))
+            });
+            worst = worst.max(match self.place(at - skip, skip, n) {
+                Some(_) if own => Trust::Lost,
+                Some(p) if p.unsure => Trust::Unsure,
+                Some(_) => Trust::Good,
+                None => Trust::Lost,
+            });
+            at = at.saturating_add(n);
+            len -= n;
+        }
+        worst
     }
     fn snapshot_of(&self) -> Option<(usize, Option<Arc<dyn Decrypt>>)> {
         Some((self.number, self.under.clone()))

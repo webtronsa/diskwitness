@@ -1905,13 +1905,17 @@ fn undelete(
     std::fs::create_dir_all(out)?;
     let mut report = Report::new();
     let multi = result.volumes.len() > 1;
-    let (mut ok, mut failed) = (0usize, 0usize);
+    let (mut ok, mut failed, mut unsure) = (0usize, 0usize, 0usize);
     for e in picked.iter().filter(|e| !e.is_dir) {
         let mut rel = PathBuf::new();
         if multi {
             rel.push(format!("volume-{}", e.volume_offset));
         }
         rel.push(safe_rel(&e.path));
+        if e.trust != rx_media::overlay::Trust::Good {
+            rel = Path::new("not-certain").join(rel);
+            unsure += 1;
+        }
         let mut dest = out.join(&rel);
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
@@ -1949,6 +1953,12 @@ fn undelete(
     }
     report.write_json(&out.join("diskwitness-report.json"))?;
     outcome(format!("recovered {ok} file(s) to {}", out.display()));
+    if unsure > 0 {
+        outcome(format!(
+            "CAUTION: {unsure} file(s) may not hold their old contents, because the drive was used after the shadow copy was deleted. They are in {}. Check each one",
+            out.join("not-certain").display()
+        ));
+    }
     if failed > 0 {
         outcome(format!(
             "{failed} file(s) could not be read to the end and are not complete"

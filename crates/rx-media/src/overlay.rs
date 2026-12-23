@@ -9,6 +9,19 @@ use crate::Result;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// Whether an area holds what it should. Only views of deleted shadow copies
+/// have anything to say about this.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trust {
+    #[default]
+    Good,
+    /// It may have been used for something else in the meantime.
+    Unsure,
+    /// Known to be overwritten.
+    Lost,
+}
+
 /// Reads from the disk below, at offsets inside the volume.
 pub type ReadBelow<'a> = &'a dyn Fn(u64, &mut [u8]) -> Result<()>;
 
@@ -16,6 +29,10 @@ pub type ReadBelow<'a> = &'a dyn Fn(u64, &mut [u8]) -> Result<()>;
 pub trait Decrypt: Send + Sync {
     /// Fill `buf` with decrypted data from `offset` inside the volume.
     fn read(&self, offset: u64, buf: &mut [u8], below: ReadBelow) -> Result<()>;
+
+    fn trust(&self, _offset: u64, _len: u64) -> Trust {
+        Trust::Good
+    }
 
     /// For a view of a shadow copy: its number, and the unlocked volume it is
     /// a copy of, if that one is encrypted.
@@ -69,6 +86,15 @@ pub fn for_path(path: &Path) -> Vec<Overlay> {
         .collect();
     v.sort_by_key(|o| o.start);
     v
+}
+
+pub(crate) fn trust(overlays: &[Overlay], at: u64, len: u64) -> Trust {
+    let end = at.saturating_add(len);
+    let parts = overlays.iter().filter_map(|o| {
+        let (from, to) = (at.max(o.start), end.min(o.start + o.len));
+        (from < to).then(|| o.volume.trust(from - o.start, to - from))
+    });
+    parts.max().unwrap_or_default()
 }
 
 /// Read a range that may cross in and out of unlocked volumes (sorted by start).

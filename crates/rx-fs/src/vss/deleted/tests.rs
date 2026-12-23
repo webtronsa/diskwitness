@@ -82,6 +82,7 @@ fn record(d: &mut [u8], no: usize, f: Info) {
     }
     put(&mut r, o, &[0xFF; 4]);
     put(&mut r, 24, &(o as u32 + 8).to_le_bytes());
+    put(&mut r, 44, &(no as u32).to_le_bytes());
     r[48] = 1;
     for end in [510, 1022] {
         r[end] = 1;
@@ -343,6 +344,74 @@ fn live_copies_keep_their_numbers() {
     d[100] = 1;
     std::fs::write(&p, &d).unwrap();
     assert_eq!(list(&p).unwrap().len(), 1);
+}
+
+fn trust(c: &Rebuilt, n: usize) -> Trust {
+    let view = View {
+        stores: c.chain.clone(),
+        tables: c.tables.clone(),
+        ..Default::default()
+    };
+    view.trust((n * B) as u64, BLOCK)
+}
+
+#[test]
+fn what_cannot_be_vouched_for_is_marked() {
+    let (_, f) = look(&volume());
+    for n in [10, 11, 12] {
+        assert_eq!(trust(&f[0], n), Trust::Good);
+    }
+    // New files took the records of the copies' files.
+    let mut d = volume();
+    for no in [26, 27] {
+        let new = Info {
+            lsn: 200,
+            created: 4000,
+            changed: 4000,
+            ..info("new.txt", (0, 0))
+        };
+        record(&mut d, no, new);
+    }
+    let (_, f) = look(&d);
+    for n in [10, 11, 12] {
+        assert_eq!(trust(&f[0], n), Trust::Unsure);
+    }
+    assert!(f[0].complete < 100 && says(&f[0], "marked as not certain"));
+
+    // The copies' own records are there, but a file came and went.
+    let mut d = volume();
+    let gone = Info {
+        flags: 0,
+        lsn: 200,
+        created: 4000,
+        changed: 4000,
+        ..info("gone.tmp", (20, 1))
+    };
+    record(&mut d, 29, gone);
+    let (_, f) = look(&d);
+    assert_eq!(trust(&f[1], 11), Trust::Unsure);
+    assert_eq!(trust(&f[1], 12), Trust::Unsure);
+    // This one stayed with its file all the time.
+    assert_eq!(trust(&f[1], 10), Trust::Good);
+    assert_eq!(trust(&f[1], 20), Trust::Lost);
+}
+
+#[test]
+fn a_lost_part_of_the_file_table_does_not_hide_the_rest() {
+    for home in [1, 2] {
+        let mut d = volume();
+        store(&mut d, 30, home);
+        for c in 0..4 {
+            in_use(&mut d, 33 * 4 + c);
+        }
+        let (src, f) = look(&d);
+        assert!(says(&f[0], "part of its file table was overwritten"));
+        // The records of the filesystem itself are taken from what is there
+        // now, those of files are left out.
+        let (no, first) = if home == 1 { (0, b'F') } else { (24, 0) };
+        assert_eq!(at(&src, &f[0], B + no * 1024), Some(first));
+        assert_eq!(at(&src, &f[0], 11 * B), Some(43));
+    }
 }
 
 #[test]
