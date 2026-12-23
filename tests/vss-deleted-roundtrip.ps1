@@ -143,10 +143,10 @@ public static class Place {
   public static Fate Judge(string before, string now, long start, int copy, Hashtable want) {
     using var f = File.OpenRead(before); using var g = File.OpenRead(now);
     var old = Lays(f, g, start); var live = Lays(g, null, start); live.RemoveAll(l => old.Exists(o => o.Head == l.Head));
-    var none = new List<Lay>(); Fate best = null; HashSet<string> seen = null;
+    var none = new List<Lay>(); Fate best = null; HashSet<string> seen = null, any = null; int lone = 0;
     if (old.Count != 2) throw new Exception($"{old.Count} lists");
     foreach (var pair in new[] { new List<Lay> { old[0], old[1] }, new List<Lay> { old[1], old[0] } }) {
-      var chain = copy == 0 ? pair : new List<Lay> { pair[1] }; var fate = new Fate { NoList = chain[0].Gone }; bool x = false;
+      var chain = copy == 0 ? pair : new List<Lay> { pair[1] }; var fate = new Fate { NoList = chain[0].Gone }; bool x = false; lone = 0;
       var boot = See(f, start, chain, none, 0, 512, ref x); var recs = new Dictionary<long, (Rec r, bool same)>(); long no = 0;
       var self = Parse(See(f, start, chain, none, BitConverter.ToInt64(boot, 48) * 4096, 1024, ref x)); if (self == null) continue;
       foreach (var (at, len) in self.Runs) for (long p = 0; p < len; p += 1024, no++) {
@@ -171,19 +171,32 @@ public static class Place {
         else {
           fate.Gone.Add(path);
           // Is there another record of it anywhere on the disk, and are its contents still there?
-          seen ??= Records(g); if ((whole || r.Inside != null) && seen.Contains(Sign(r))) fate.Missed.Add(path);
+          seen ??= Records(g, start, Orphans(old, live)); any ??= Records(g, start, new());
+          if (whole || r.Inside != null) { if (seen.Contains(Sign(r))) fate.Missed.Add(path); else if (any.Contains(Sign(r))) lone++; }
         }
       }
       int held = 0; foreach (var l in pair) foreach (var b in l.Base.Values) if (!b.moved && live.Exists(v => v.Base.ContainsKey(b.at))) held++;
-      fate.Note = $"{fate.Whole.Count} can come back whole, {fate.Hurt.Count} are damaged, {fate.Gone.Count} have lost their record or folder, {fate.Missed.Count} of these have another record; {pair[0].Bad.Count + pair[1].Bad.Count} list entries lost, {held} old blocks also kept by a live copy; {fate.Right} read right before the damage";
+      fate.Note = $"{fate.Whole.Count} can come back whole, {fate.Hurt.Count} are damaged, {fate.Gone.Count} have lost their record or folder, {fate.Missed.Count} of these have another record and {lone} only one that nothing dates; {pair[0].Bad.Count + pair[1].Bad.Count} list entries lost, {held} old blocks also kept by a live copy; {fate.Right} read right before the damage";
       if (best == null || fate.Right > best.Right) best = fate;
     }
     return best;
   }
-  static HashSet<string> Records(FileStream g) {
-    var all = new HashSet<string>(); var b = new byte[1 << 20]; int n; g.Position = 0;
-    while ((n = g.ReadAtLeast(b, b.Length, false)) > 0) for (int i = 0; i + 1024 <= n; i += 512) {
-      if (b[i] != 'F' || b[i + 1] != 'I' || b[i + 2] != 'L') continue;
+  // Blocks that the old copies kept, but whose list entries are lost. Nothing
+  // says any more what day they are from, so a record that is only in these
+  // cannot be used. A live copy may have kept such a block once more.
+  static HashSet<long> Orphans(List<Lay> old, List<Lay> live) {
+    var all = new HashSet<long>();
+    foreach (var l in old) foreach (var home in l.Bad) {
+      if (l.Base.TryGetValue(home, out var b) && !b.moved) all.Add(b.at);
+      if (l.Own.TryGetValue(home, out var own)) foreach (var o in own) all.Add(o.at);
+    }
+    foreach (var l in live) foreach (var (home, b) in l.Base) if (!b.moved && all.Contains(home)) all.Add(b.at);
+    return all;
+  }
+  static HashSet<string> Records(FileStream g, long start, HashSet<long> skip) {
+    var all = new HashSet<string>(); var b = new byte[1 << 20]; int n; long pos = 0; g.Position = 0;
+    for (; (n = g.ReadAtLeast(b, b.Length, false)) > 0; pos += n) for (int i = 0; i + 1024 <= n; i += 512) {
+      if (b[i] != 'F' || b[i + 1] != 'I' || b[i + 2] != 'L' || skip.Contains((pos + i - start) / 16384 * 16384)) continue;
       Rec r = null; try { r = Parse(b.AsSpan(i, 1024).ToArray()); } catch (Exception e) when (e is ArgumentException or IndexOutOfRangeException) { }
       if (r?.Data != null) all.Add(Sign(r));
     }

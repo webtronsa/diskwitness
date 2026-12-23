@@ -83,7 +83,7 @@ Volumes inside Linux LVM are found too, when they lie in one piece on one disk.
 
 - **Overwritten data is gone.** No software can bring it back.
 - **SSDs:** TRIM can erase deleted data within minutes, on any filesystem.
-- **Deleted shadow copies** come back less completely the more the drive was used since. Files that may have been overwritten are saved in a separate folder, for you to check.
+- **Deleted shadow copies** come back less completely the more the drive was used since. After heavy use there may be nothing left. Files that may have been overwritten are saved in a separate folder, for you to check.
 - **Files in three or more pieces**, progressive JPEG photos and videos in pieces are not joined.
 - **Good ratings can be wrong.** On public NIST test images, 37 deleted files were rated good but had wrong contents. [All results](docs/VALIDATION.md).
 - **New in 0.7.0** and not yet tried on physical drives: changing partitions, FileVault, tapes, deleted shadow copies and joining files.
