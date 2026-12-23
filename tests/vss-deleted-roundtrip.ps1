@@ -24,11 +24,11 @@ function Get-Copy($n, $want, $out) {
   Get-Content "$out.err" | Where-Object { $_ -match 'CAUTION|showing|is left' } | Write-Host
   $ok = @{}
   if (Test-Path "$out\diskwitness-report.json") { (Get-Content -Raw "$out\diskwitness-report.json" | ConvertFrom-Json).items | ForEach-Object { $ok[$_.output_path.Substring($out.Length + 1)] = $_.hashes.sha256.ToUpper() } }
-  $r = @{ good = 0; wrong = @(); failed = @(); unsure = @(); unsureRight = 0; absent = 0; told = $false }
+  $r = @{ good = 0; wrong = @(); failed = @(); unsure = @(); right = @(); absent = 0; told = $false }
   $err = Get-Content -Raw "$out.err"; $r.told = $err -match 'not listed'
   foreach ($k in $want.Keys) {
-    if ($ok.ContainsKey($k)) { if ($ok[$k] -eq $want[$k]) { $r.good++ } else { $r.wrong += $k } }
-    elseif ($ok.ContainsKey("not-certain\$k")) { $r.unsure += $k; if ($ok["not-certain\$k"] -eq $want[$k]) { $r.unsureRight++ } }
+    if ($ok.ContainsKey($k)) { if ($ok[$k] -eq $want[$k]) { $r.good++; $r.right += $k } else { $r.wrong += $k } }
+    elseif ($ok.ContainsKey("not-certain\$k")) { $r.unsure += $k; if ($ok["not-certain\$k"] -eq $want[$k]) { $r.right += $k } }
     elseif ($err.Contains("failed /$($k.Replace('\', '/')):")) { $r.failed += $k } else { $r.absent++ }
   }
   $r
@@ -36,7 +36,7 @@ function Get-Copy($n, $want, $out) {
 # Puts a file of 16 KiB pieces on chosen places of the volume, with the call
 # that defragmenting uses. The places come from the lists in the copies.
 Add-Type -TypeDefinition @'
-using System; using System.Collections.Generic; using System.ComponentModel; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+using System; using System.Collections; using System.Collections.Generic; using System.ComponentModel; using System.IO; using System.Runtime.InteropServices; using System.Security.Cryptography; using Microsoft.Win32.SafeHandles;
 public static class Place {
   [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFile(string n, uint access, uint share, IntPtr sec, uint how, uint flags, IntPtr t);
   [DllImport("kernel32", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint code, ref Move m, int n, IntPtr o, int on, out int got, IntPtr ov);
@@ -55,21 +55,139 @@ public static class Place {
     }
     return found.FindAll(x => found.IndexOf(x) % 3 == 0).ToArray();
   }
-  // What is really left of the kept blocks, by comparing with an older image.
-  public static string Left(string before, string now, long start) {
-    int same = 0, records = 0, recordsSame = 0; var text = ""; var b = new byte[16384]; var x = new byte[16384]; var y = new byte[16384];
-    using (var f = File.OpenRead(before)) using (var g = File.OpenRead(now)) for (long at = 0; start + at + 16384 <= f.Length; at += 16384) {
-      f.Position = start + at; f.ReadExactly(b, 0, 16384);
-      if (BitConverter.ToUInt64(b, 0) != 0x4E48C1763808876B || BitConverter.ToUInt32(b, 20) != 3 || BitConverter.ToInt64(b, 32) != at) continue;
-      text += $"\n list {at:x}:";
-      for (int i = 128; i + 32 <= 16384; i += 32) {
-        long home = BitConverter.ToInt64(b, i), to = BitConverter.ToInt64(b, i + 16); if (to == 0) continue;
-        f.Position = g.Position = start + to; f.ReadExactly(x, 0, 16384); g.ReadExactly(y, 0, 16384);
-        bool eq = x.AsSpan().SequenceEqual(y), rec = x[0] == 'F' && x[1] == 'I'; if (eq) same++; if (rec) { records++; if (eq) recordsSame++; }
-        text += $" {home:x}>{to:x}{(rec ? "R" : "")}{(eq ? "" : "!" + BitConverter.ToString(y, 0, 4))}";
+  public sealed class Fate { public List<string> Whole = new(), Hurt = new(), Gone = new(), Missed = new(); public int Right; public string Note = ""; }
+  sealed class Lay { public Dictionary<long, (long at, bool moved)> Base = new(); public Dictionary<long, List<(long at, uint parts)>> Own = new(); public HashSet<long> Bad = new(); public long Head; }
+  sealed class Rec { public byte[] Raw, Data, Inside; public string Name; public long Parent, Size; public bool Dir; public List<(long at, long len)> Runs = new(); }
+  static byte[] At(FileStream f, long at, int n) { var b = new byte[n]; f.Position = at; f.ReadExactly(b, 0, n); return b; }
+  // The lists of all copies in an image, and with a second image which of
+  // their entries are no longer there.
+  static List<Lay> Lays(FileStream f, FileStream now, long start) {
+    var all = new List<Lay>(); var b = new byte[48];
+    for (long p = 0; start + p + 16384 <= f.Length; p += 16384) {
+      f.Position = start + p; f.ReadExactly(b, 0, 48);
+      if (BitConverter.ToUInt64(b, 0) != 0x4E48C1763808876B || BitConverter.ToUInt32(b, 20) != 3 || BitConverter.ToInt64(b, 32) != p || BitConverter.ToInt64(b, 24) != 16384) continue;
+      var l = new Lay { Head = p }; var back = new Dictionary<long, long>();
+      for (long at = p; at != 0;) {
+        var x = At(f, start + at, 16384); bool bad = now != null && !x.AsSpan().SequenceEqual(At(now, start + at, 16384));
+        for (int i = 128; i + 32 <= 16384; i += 32) {
+          long home = BitConverter.ToInt64(x, i), other = BitConverter.ToInt64(x, i + 8), to = BitConverter.ToInt64(x, i + 16); uint kind = BitConverter.ToUInt32(x, i + 24), parts = BitConverter.ToUInt32(x, i + 28);
+          if ((home | other | to) == 0 || (kind & 4) != 0) continue;
+          if (bad) l.Bad.Add(home);
+          if ((kind & 2) != 0) { if (!l.Own.ContainsKey(home)) l.Own[home] = new(); l.Own[home].Add((to, parts)); continue; }
+          bool moved = (kind & 1) != 0;
+          if (back.Remove(home, out var h)) { home = h; if (moved && home == other) { l.Base.Remove(home); continue; } }
+          l.Base[home] = moved ? (other, true) : (to, false); if (moved) back[other] = home;
+        }
+        at = BitConverter.ToInt64(x, 40);
       }
+      all.Add(l);
     }
-    return $"{same} kept blocks unharmed; {recordsSame} of {records} with file records{text}";
+    return all;
+  }
+  static long Find(List<Lay> chain, long at, ref bool bad) {
+    foreach (var l in chain) {
+      bad |= l.Bad.Contains(at);
+      if (l.Base.TryGetValue(at, out var b)) { at = b.at; if (!b.moved) break; }
+    }
+    return at;
+  }
+  // Bytes of the volume as they were in the first copy of the chain. "Live"
+  // copies were made after the others were deleted, so they may also have
+  // kept what was in the space of those.
+  static byte[] See(FileStream f, long start, List<Lay> chain, List<Lay> live, long at, int n, ref bool bad) {
+    var o = new byte[n];
+    for (int done = 0; done < n;) {
+      long home = (at + done) / 16384 * 16384; int skip = (int)(at + done - home), len = Math.Min(16384 - skip, n - done);
+      long p = Find(live, Find(chain, home, ref bad), ref bad);
+      f.Position = start + p + skip; f.ReadExactly(o, done, len);
+      if (chain[0].Own.TryGetValue(home, out var own)) foreach (var (to, parts) in own) for (int i = 0; i < 32; i++) {
+        int lo = Math.Max(i * 512, skip), hi = Math.Min(i * 512 + 512, skip + len);
+        if ((parts >> i & 1) != 0 && lo < hi) { f.Position = start + Find(live, to, ref bad) + lo; f.ReadExactly(o, done + lo - skip, hi - lo); }
+      }
+      done += len;
+    }
+    return o;
+  }
+  static Rec Parse(byte[] raw) {
+    if (raw[0] != 'F' || raw[1] != 'I' || raw[2] != 'L' || raw[3] != 'E') return null;
+    var b = (byte[])raw.Clone(); int u = BitConverter.ToUInt16(b, 4);
+    if (BitConverter.ToUInt16(b, 6) != 3 || u > 500) return null;
+    for (int i = 1; i < 3; i++) { if (b[i * 512 - 2] != b[u] || b[i * 512 - 1] != b[u + 1]) return null; b[i * 512 - 2] = b[u + 2 * i]; b[i * 512 - 1] = b[u + 2 * i + 1]; }
+    int flags = BitConverter.ToUInt16(b, 22); if ((flags & 1) == 0 || BitConverter.ToInt64(b, 32) != 0) return null;
+    var r = new Rec { Raw = raw, Dir = (flags & 2) != 0 };
+    for (int a = BitConverter.ToUInt16(b, 20); a + 24 <= 1024;) {
+      uint kind = BitConverter.ToUInt32(b, a); int len = BitConverter.ToInt32(b, a + 4); if (kind == 0xFFFFFFFF || len < 24 || len > 1024 - a) break;
+      if (kind == 0x30) { int c = a + BitConverter.ToUInt16(b, a + 20); if (b[c + 65] != 2) { r.Parent = BitConverter.ToInt64(b, c) & 0xFFFFFFFFFFFF; r.Name = System.Text.Encoding.Unicode.GetString(b, c + 66, b[c + 64] * 2); } }
+      if (kind == 0x80 && b[a + 9] == 0) {
+        r.Data = b.AsSpan(a, len).ToArray();
+        if (b[a + 8] == 0) { r.Size = BitConverter.ToUInt32(b, a + 16); r.Inside = b.AsSpan(a + BitConverter.ToUInt16(b, a + 20), (int)r.Size).ToArray(); }
+        else {
+          r.Size = BitConverter.ToInt64(b, a + 48); long lcn = 0;
+          for (int p = a + BitConverter.ToUInt16(b, a + 32); p < a + len && b[p] != 0;) {
+            int n = b[p] & 15, m = b[p] >> 4; long count = 0, off = 0; p++;
+            for (int i = 0; i < n; i++) count |= (long)b[p++] << 8 * i;
+            for (int i = 0; i < m; i++) off |= (long)b[p++] << 8 * i;
+            if (m > 0 && m < 8 && (b[p - 1] & 128) != 0) off -= 1L << 8 * m;
+            lcn += off; r.Runs.Add((lcn * 4096, count * 4096));
+          }
+        }
+      }
+      a += len;
+    }
+    return r.Name == null ? null : r;
+  }
+  static string Sign(Rec r) => r.Name + " " + Convert.ToHexString(SHA256.HashData(r.Data));
+  // Which files of a deleted copy can still come back, worked out from the
+  // image taken right after the deletion and the damage done since. "Right"
+  // counts the files that this reads correctly from the undamaged image.
+  public static Fate Judge(string before, string now, long start, int copy, Hashtable want) {
+    using var f = File.OpenRead(before); using var g = File.OpenRead(now);
+    var old = Lays(f, g, start); var live = Lays(g, null, start); live.RemoveAll(l => old.Exists(o => o.Head == l.Head));
+    var none = new List<Lay>(); Fate best = null; HashSet<string> seen = null;
+    if (old.Count != 2) throw new Exception($"{old.Count} lists");
+    foreach (var pair in new[] { new List<Lay> { old[0], old[1] }, new List<Lay> { old[1], old[0] } }) {
+      var chain = copy == 0 ? pair : new List<Lay> { pair[1] }; var fate = new Fate(); bool x = false;
+      var boot = See(f, start, chain, none, 0, 512, ref x); var recs = new Dictionary<long, (Rec r, bool same)>(); long no = 0;
+      var self = Parse(See(f, start, chain, none, BitConverter.ToInt64(boot, 48) * 4096, 1024, ref x)); if (self == null) continue;
+      foreach (var (at, len) in self.Runs) for (long p = 0; p < len; p += 1024, no++) {
+        bool bad = false; var raw = See(f, start, chain, none, at + p, 1024, ref x); var r = Parse(raw); if (r == null) continue;
+        recs[no] = (r, See(g, start, chain, live, at + p, 1024, ref bad).AsSpan().SequenceEqual(raw) && !bad);
+      }
+      foreach (var (r, same) in recs.Values) {
+        if (r.Dir || r.Data == null) continue;
+        var path = r.Name; bool listed = same; long up = r.Parent; int deep = 0;
+        for (; up != 5 && deep < 20 && recs.TryGetValue(up, out var d); deep++) { path = d.r.Name + "\\" + path; listed &= d.same; up = d.r.Parent; }
+        if (up != 5 || !want.ContainsKey(path)) continue;
+        bool whole = true; using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        if (r.Inside != null) { sha.AppendData(r.Inside); whole = same; }
+        long left = r.Size;
+        foreach (var (at, len) in r.Runs) for (long p = 0; p < len && left > 0; p += 65536) {
+          int n = (int)Math.Min(Math.Min(65536, len - p), left); bool bad = false;
+          var a = See(f, start, chain, none, at + p, n, ref x); sha.AppendData(a); left -= n;
+          if (whole) whole = See(g, start, chain, live, at + p, n, ref bad).AsSpan().SequenceEqual(a) && !bad;
+        }
+        if (Convert.ToHexString(sha.GetHashAndReset()) == want[path].ToString()) fate.Right++;
+        if (listed) (whole ? fate.Whole : fate.Hurt).Add(path);
+        else {
+          fate.Gone.Add(path);
+          // Is there another record of it anywhere on the disk, and are its contents still there?
+          seen ??= Records(g); if ((whole || r.Inside != null) && seen.Contains(Sign(r))) fate.Missed.Add(path);
+        }
+      }
+      int held = 0; foreach (var l in pair) foreach (var b in l.Base.Values) if (!b.moved && live.Exists(v => v.Base.ContainsKey(b.at))) held++;
+      fate.Note = $"{fate.Whole.Count} can come back whole, {fate.Hurt.Count} are damaged, {fate.Gone.Count} have lost their record or folder, {fate.Missed.Count} of these have another record; {pair[0].Bad.Count + pair[1].Bad.Count} list entries lost, {held} old blocks also kept by a live copy; {fate.Right} read right before the damage";
+      if (best == null || fate.Right > best.Right) best = fate;
+    }
+    return best;
+  }
+  static HashSet<string> Records(FileStream g) {
+    var all = new HashSet<string>(); var b = new byte[1 << 20]; int n; g.Position = 0;
+    while ((n = g.ReadAtLeast(b, b.Length, false)) > 0) for (int i = 0; i + 1024 <= n; i += 512) {
+      if (b[i] != 'F' || b[i + 1] != 'I' || b[i + 2] != 'L') continue;
+      Rec r = null; try { r = Parse(b.AsSpan(i, 1024).ToArray()); } catch (Exception e) when (e is ArgumentException or IndexOutOfRangeException) { }
+      if (r?.Data != null) all.Add(Sign(r));
+    }
+    return all;
   }
   public static int Put(string file, string volume, long[] places) {
     int ok = 0;
@@ -91,14 +209,15 @@ foreach ($i in 1..120) { New-Data "V:\Docs\Work\letter $i.docx" (3000 + $i * 500
 foreach ($i in 1..40) { New-Data "V:\Docs\note $i.txt" (100 + $i) }
 foreach ($i in 1..12) { New-Data "V:\Photos\img$i.jpg" (2000000 + $i) }
 New-Data V:\ledger.db 30000000
+New-Data V:\guard.bin (16384 * 100)
 $states = @(); $states += Get-State V:\
 New-Shadow
 $f = [IO.File]::OpenWrite('V:\ledger.db'); foreach ($i in 1..40) { $f.Position = $i * 700000; $b = [byte[]]::new(5000); $rng.NextBytes($b); $f.Write($b, 0, 5000) }; $f.Close()
 Remove-Item V:\Docs\Work\*7.docx; foreach ($i in 1..30) { New-Data "V:\Docs\Work\new $i.docx" 40000 }; Rename-Item V:\Photos\img3.jpg beach.jpg
 Write-VolumeCache V; $states += Get-State V:\
 New-Shadow
-# Every file but two is encrypted and renamed, then the copies are deleted.
-Invoke-Encryption (Get-ChildItem V:\ -Recurse -File | Where-Object Name -notin 'img1.jpg', 'img2.jpg')
+# Every file but three is encrypted and renamed, then the copies are deleted.
+Invoke-Encryption (Get-ChildItem V:\ -Recurse -File | Where-Object Name -notin 'img1.jpg', 'img2.jpg', 'guard.bin')
 Write-VolumeCache V
 vssadmin delete shadows /for=V: /all /quiet | Out-Null
 Test-That 'Windows has no shadow copies left' ((vssadmin list shadows /for=V: | Out-String) -notmatch 'Shadow Copy ID')
@@ -114,35 +233,55 @@ foreach ($n in 1, 2) {
 Test-That 'quick list leaves them out' (((& $bin snapshots --quick $v) -join ' ') -match '0 shadow copies')
 Test-That 'image unchanged' ((Get-FileHash $v).Hash -eq $before)
 
-# The attack goes on after the copies are gone: two more files are encrypted in
-# place, and a new file lands on some of the blocks the copies had kept.
-$places = [Place]::Kept($v, 65536)
-Copy-Item $v "$work\before.vhd"
-Mount-Test
-foreach ($i in 1, 2) { $f = [IO.File]::OpenWrite("V:\Photos\img$i.jpg"); $b = [byte[]]::new($f.Length); $rng.NextBytes($b); $f.Write($b, 0, $b.Length); $f.Close() }
-New-Data V:\guard.bin (16384 * $places.Count); Write-VolumeCache V
-$moved = [Place]::Put('V:\guard.bin', '\\.\V:', $places)
-"$moved of $($places.Count) blocks taken"
-Test-That 'some of the old blocks are taken' ($moved -gt 10)
+# What still can come back is worked out apart from the program, from the image
+# before the damage. Those files must come out right, the damaged ones must be
+# named, and what has lost its file record must at least be spoken of.
+function Test-Damaged($what, $k, $list) {
+  $n = Get-Number $list $script:ids[$k]; $want = $states[$k]
+  $fate = [Place]::Judge("$work\before.vhd", $v, 65536, $k, $want); "$what copy $($k + 1): $($fate.Note)"
+  Test-That "$what copy $($k + 1): this check reads all $($want.Count) files before the damage" ($fate.Right -eq $want.Count)
+  $r = Get-Copy $n $want "$work\$what$k"; $named = $r.failed + $r.unsure
+  "good $($r.good), right $($r.right.Count), not certain $($r.unsure.Count), failed $($r.failed.Count), absent $($r.absent)"
+  Test-That "$what copy $($k + 1): nothing wrong passed off as good" ($r.wrong.Count -eq 0); $r.wrong | Select-Object -First 6
+  $bad = @($fate.Whole | Where-Object { $r.right -notcontains $_ })
+  Test-That "$what copy $($k + 1): all $($fate.Whole.Count) files that can come back are right" ($bad.Count -eq 0); $bad | Select-Object -First 6
+  $bad = @($fate.Hurt | Where-Object { $named -notcontains $_ })
+  Test-That "$what copy $($k + 1): all $($fate.Hurt.Count) damaged files are named" ($bad.Count -eq 0); $bad | Select-Object -First 6
+  $bad = @($fate.Missed | Where-Object { $r.right -notcontains $_ })
+  Test-That "$what copy $($k + 1): no file record elsewhere was missed" ($bad.Count -eq 0); $bad | Select-Object -First 6
+  Test-That "$what copy $($k + 1): files that are missing are spoken of" ($r.absent -eq 0 -or $r.told)
+  if ($what -eq 'mild') { Test-That "mild copy $($k + 1): most files survive and some are damaged" ($fate.Whole.Count -gt 100 -and $fate.Hurt -contains 'Photos\img1.jpg' -and $fate.Hurt -contains 'Photos\img2.jpg' -and $fate.Hurt.Count -gt 2) }
+}
+# Two more files are encrypted in place after the copies are gone.
+function Invoke-InPlace { foreach ($i in 1, 2) { $f = [IO.File]::OpenWrite("V:\Photos\img$i.jpg"); $b = [byte[]]::new($f.Length); $rng.NextBytes($b); $f.Write($b, 0, $b.Length); $f.Close() } }
+$places = [Place]::Kept($v, 65536); Copy-Item $v "$work\before.vhd"
+
+# Mild damage: parts of a file that was there all along land on some of the
+# blocks the copies had kept, but not on file records. Nothing new is written.
+$image = $v; $v = "$work\mild.vhd"; Copy-Item $image $v
+Mount-Test; Invoke-InPlace; Write-VolumeCache V
+$some = @($places | Select-Object -First 100); $moved = [Place]::Put('V:\guard.bin', '\\.\V:', $some)
+Test-That "mild: $moved of $($some.Count) blocks taken" ($moved -gt 10)
+Dismount-Test
+$list = & $bin snapshots $v 2>$null; $list
+foreach ($k in 0, 1) { Test-Damaged 'mild' $k $list }
+Remove-Item $v; $v = $image
+
+# Heavy damage: new files are written too, and they also land on file records.
+Mount-Test; Invoke-InPlace
+New-Data V:\filler.bin (16384 * $places.Count); Write-VolumeCache V
+$moved = [Place]::Put('V:\filler.bin', '\\.\V:', $places)
+Test-That "heavy: $moved of $($places.Count) blocks taken" ($moved -gt 10)
 Write-VolumeCache V; $states += Get-State V:\
 # A new copy after that is a live one and comes first in the list.
 New-Shadow
-Remove-Item V:\guard.bin; Invoke-Encryption (Get-ChildItem V:\Docs\Work -File | Select-Object -First 20)
+Remove-Item V:\filler.bin; Invoke-Encryption (Get-ChildItem V:\Docs\Work -File | Select-Object -First 20)
 Dismount-Test
 $list = & $bin snapshots $v 2>$null; $list
-[Place]::Left("$work\before.vhd", $v, 65536)
 Test-That 'live copy first, then the deleted ones' (($list -join ' ') -match '3 shadow copies, 2 of them deleted' -and $list[0] -notmatch 'DELETED')
 $left = [regex]::Matches(($list -join ' '), 'DELETED, (\d+)% left') | ForEach-Object { [int]$_.Groups[1].Value }
 Test-That 'the damage is reported' ($left.Count -eq 2 -and ($left | Measure-Object -Maximum).Maximum -lt 99 -and ($list -join ' ') -match 'was overwritten')
 $want = $states[2]; $r = Get-Copy 1 $want "$work\b1"
 Test-That "live copy: all $($want.Count) files as they were" ($r.good -eq $want.Count)
-foreach ($k in 0, 1) {
-  $n = Get-Number $list $script:ids[$k]; $want = $states[$k]; $r = Get-Copy $n $want "$work\b$n"; $r | Out-String
-  Test-That "damaged copy $($k + 1): nothing wrong passed off as good" ($r.wrong.Count -eq 0); $r.wrong | Select-Object -First 6
-  # Overwritten in place after the copies were deleted, so never called good.
-  $named = $r.failed + $r.unsure
-  Test-That "damaged copy $($k + 1): damaged files are named" ($named -contains 'Photos\img1.jpg' -and $named -contains 'Photos\img2.jpg' -and $r.failed.Count -gt 0)
-  Test-That "damaged copy $($k + 1): most files still come out right" (($r.good + $r.unsureRight) -gt 100)
-  Test-That "damaged copy $($k + 1): files that are missing are spoken of" ($r.absent -eq 0 -or $r.told)
-}
+foreach ($k in 0, 1) { Test-Damaged 'heavy' $k $list }
 exit $script:fail
