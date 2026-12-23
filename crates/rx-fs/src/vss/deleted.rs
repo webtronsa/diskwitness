@@ -515,46 +515,33 @@ struct Gone {
     spans: Vec<(u64, u64)>,
 }
 
-/// When the files of a volume last changed.
+/// Which changes to its files a volume remembers.
 #[derive(Default)]
 struct Survey {
-    /// Number of the change, time and folder.
-    changes: Vec<(u64, u64, u64)>,
-    /// The folder of the shadow copies: record, number and time of its last
-    /// change. Deleting a copy changes it.
-    folder: Option<(u64, u64, u64)>,
-    /// The last deletion of a copy.
-    deleted: u64,
+    /// Number of the change and folder.
+    changes: Vec<(u64, u64)>,
+    /// The folder of the shadow copies: record and time of its last change.
+    /// Deleting a copy changes it.
+    folder: Option<(u64, u64)>,
 }
 
 impl Survey {
     fn add(&mut self, r: &Record) {
         if r.is_store() {
-            if !r.used {
-                self.deleted = self.deleted.max(r.lsn);
-            }
-        } else if r.dir && r.parent == 5 && r.name == "System Volume Information" {
-            self.folder = Some((r.no, r.lsn, r.changed));
+            return;
+        }
+        if r.dir && r.parent == 5 && r.name == "System Volume Information" {
+            self.folder = Some((r.no, r.changed));
         } else if !r.is_system() && r.base.is_none() {
-            let time = r.changed.max(r.created);
-            self.changes.push((r.lsn, time, r.parent));
+            self.changes.push((r.lsn, r.parent));
         }
     }
 
-    /// Whether files were written after this change. Unless it was the
-    /// deletion of the copy, that is only known to have come later.
-    fn active(&self, since: u64, deletion: bool) -> bool {
-        // Right after deleting copies Windows notes it in their folder, which
-        // then has the time of the deletion: files that are older were not
-        // written since, only looked at, renamed back or deleted.
-        let time = self.folder.filter(|f| {
-            let near = |a: u64, b: u64, most| a.checked_sub(b).is_some_and(|n| n <= most);
-            deletion && near(f.1, self.deleted, 0x200) && near(self.deleted, since, 0x4000)
-        });
+    /// Whether any file was touched after this change, apart from what
+    /// Windows keeps next to the copies. It may have been written or moved.
+    fn active(&self, since: u64) -> bool {
         let folder = self.folder.map(|f| f.0);
-        self.changes.iter().any(|&(lsn, at, parent)| {
-            lsn > since && Some(parent) != folder && time.is_none_or(|t| at > t.2)
-        })
+        (self.changes.iter()).any(|&(lsn, parent)| lsn > since && Some(parent) != folder)
     }
 }
 
@@ -714,10 +701,10 @@ pub(super) fn find(
         taken.extend(lists);
         s.loss.unsure_kept = bits.is_none()
             || match file.map(|f| f.deleted) {
-                Some(Some(lsn)) => now.active(lsn, true),
+                Some(Some(lsn)) => now.active(lsn),
                 // Its file is still there, so nothing else got this space.
                 Some(None) => false,
-                None => now.active(s.loss.before, false),
+                None => now.active(s.loss.before),
             };
 
         // Was there another one before the next, of which no list is left?
@@ -1051,11 +1038,11 @@ fn changes(s: &mut Store, file: Option<&File>, then: &Seen) {
         return;
     }
     let since = lsn.unwrap_or(s.loss.before);
-    if survey.active(since, lsn.is_some()) {
+    if survey.active(since) {
         let steady = areas.into_iter().filter(|a| a.0 <= since);
         s.loss.steady = Some(merge(steady.map(|a| a.1).collect()));
     }
-    let folder = survey.folder.map(|f| f.2);
+    let folder = survey.folder.map(|f| f.1);
     let folder = folder.filter(|&f| f > s.time && !exists);
     let (mut changed, mut maybe) = (Vec::new(), Vec::new());
     for r in after {

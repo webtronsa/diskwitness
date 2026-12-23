@@ -11,7 +11,10 @@ function Invoke-DiskPart($lines) { $lines | Set-Content "$work\d.txt"; diskpart 
 function Mount-Test { Invoke-DiskPart "select vdisk file=$v", 'attach vdisk'; if (-not (Test-Path V:\)) { Invoke-DiskPart "select vdisk file=$v", 'select partition 1', 'assign letter=V' } }
 function Dismount-Test { Write-VolumeCache V; Invoke-DiskPart "select vdisk file=$v", 'detach vdisk' }
 function Get-State($root) { $h = @{}; Get-ChildItem $root -Recurse -File | ForEach-Object { $h[$_.FullName.Substring(3)] = (Get-FileHash -LiteralPath $_.FullName).Hash }; $h }
-function New-Shadow { vssadmin create shadow /for=V: | Select-String 'Successfully|Error|ID'; if ($LASTEXITCODE) { throw 'no shadow copy' } }
+$script:ids = @()
+function New-Shadow { $t = vssadmin create shadow /for=V: | Out-String; if ($t -notmatch 'Shadow Copy ID: \{([^}]+)\}') { throw "no shadow copy: $t" }; $script:ids += $Matches[1].ToUpper() }
+# The number the program gives to a copy that Windows made.
+function Get-Number($list, $id) { foreach ($l in $list) { if ($l -match "^\s+(\d+) .*$id") { return [int]$Matches[1] } }; 0 }
 function Invoke-Encryption($files) { $files | ForEach-Object { New-Data $_.FullName $_.Length; Rename-Item -LiteralPath $_.FullName "$($_.Name).locked" } }
 # Get everything out of one copy. What the program calls recovered must be the
 # old contents. What it cannot vouch for must be in the folder "not-certain",
@@ -51,6 +54,22 @@ public static class Place {
       }
     }
     return found.FindAll(x => found.IndexOf(x) % 3 == 0).ToArray();
+  }
+  // What is really left of the kept blocks, by comparing with an older image.
+  public static string Left(string before, string now, long start) {
+    int same = 0, records = 0, recordsSame = 0; var text = ""; var b = new byte[16384]; var x = new byte[16384]; var y = new byte[16384];
+    using (var f = File.OpenRead(before)) using (var g = File.OpenRead(now)) for (long at = 0; start + at + 16384 <= f.Length; at += 16384) {
+      f.Position = start + at; f.ReadExactly(b, 0, 16384);
+      if (BitConverter.ToUInt64(b, 0) != 0x4E48C1763808876B || BitConverter.ToUInt32(b, 20) != 3 || BitConverter.ToInt64(b, 32) != at) continue;
+      text += $"\n list {at:x}:";
+      for (int i = 128; i + 32 <= 16384; i += 32) {
+        long home = BitConverter.ToInt64(b, i), to = BitConverter.ToInt64(b, i + 16); if (to == 0) continue;
+        f.Position = g.Position = start + to; f.ReadExactly(x, 0, 16384); g.ReadExactly(y, 0, 16384);
+        bool eq = x.AsSpan().SequenceEqual(y), rec = x[0] == 'F' && x[1] == 'I'; if (eq) same++; if (rec) { records++; if (eq) recordsSame++; }
+        text += $" {home:x}>{to:x}{(rec ? "R" : "")}{(eq ? "" : "!" + BitConverter.ToString(y, 0, 4))}";
+      }
+    }
+    return $"{same} kept blocks unharmed; {recordsSame} of {records} with file records{text}";
   }
   public static int Put(string file, string volume, long[] places) {
     int ok = 0;
@@ -98,6 +117,7 @@ Test-That 'image unchanged' ((Get-FileHash $v).Hash -eq $before)
 # The attack goes on after the copies are gone: two more files are encrypted in
 # place, and a new file lands on some of the blocks the copies had kept.
 $places = [Place]::Kept($v, 65536)
+Copy-Item $v "$work\before.vhd"
 Mount-Test
 foreach ($i in 1, 2) { $f = [IO.File]::OpenWrite("V:\Photos\img$i.jpg"); $b = [byte[]]::new($f.Length); $rng.NextBytes($b); $f.Write($b, 0, $b.Length); $f.Close() }
 New-Data V:\guard.bin (16384 * $places.Count); Write-VolumeCache V
@@ -110,18 +130,19 @@ New-Shadow
 Remove-Item V:\guard.bin; Invoke-Encryption (Get-ChildItem V:\Docs\Work -File | Select-Object -First 20)
 Dismount-Test
 $list = & $bin snapshots $v 2>$null; $list
+[Place]::Left("$work\before.vhd", $v, 65536)
 Test-That 'live copy first, then the deleted ones' (($list -join ' ') -match '3 shadow copies, 2 of them deleted' -and $list[0] -notmatch 'DELETED')
 $left = [regex]::Matches(($list -join ' '), 'DELETED, (\d+)% left') | ForEach-Object { [int]$_.Groups[1].Value }
 Test-That 'the damage is reported' ($left.Count -eq 2 -and ($left | Measure-Object -Maximum).Maximum -lt 99 -and ($list -join ' ') -match 'was overwritten')
 $want = $states[2]; $r = Get-Copy 1 $want "$work\b1"
 Test-That "live copy: all $($want.Count) files as they were" ($r.good -eq $want.Count)
-foreach ($n in 2, 3) {
-  $want = $states[$n - 2]; $r = Get-Copy $n $want "$work\b$n"; $r | Out-String
-  Test-That "damaged copy ${n}: nothing wrong passed off as good" ($r.wrong.Count -eq 0); $r.wrong | Select-Object -First 6
+foreach ($k in 0, 1) {
+  $n = Get-Number $list $script:ids[$k]; $want = $states[$k]; $r = Get-Copy $n $want "$work\b$n"; $r | Out-String
+  Test-That "damaged copy $($k + 1): nothing wrong passed off as good" ($r.wrong.Count -eq 0); $r.wrong | Select-Object -First 6
   # Overwritten in place after the copies were deleted, so never called good.
   $named = $r.failed + $r.unsure
-  Test-That "damaged copy ${n}: damaged files are named" ($named -contains 'Photos\img1.jpg' -and $named -contains 'Photos\img2.jpg' -and $r.failed.Count -gt 0)
-  Test-That "damaged copy ${n}: most files still come out right" (($r.good + $r.unsureRight) -gt 100)
-  Test-That "damaged copy ${n}: files that are missing are spoken of" ($r.absent -eq 0 -or $r.told)
+  Test-That "damaged copy $($k + 1): damaged files are named" ($named -contains 'Photos\img1.jpg' -and $named -contains 'Photos\img2.jpg' -and $r.failed.Count -gt 0)
+  Test-That "damaged copy $($k + 1): most files still come out right" (($r.good + $r.unsureRight) -gt 100)
+  Test-That "damaged copy $($k + 1): files that are missing are spoken of" ($r.absent -eq 0 -or $r.told)
 }
 exit $script:fail
