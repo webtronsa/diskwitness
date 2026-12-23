@@ -215,6 +215,8 @@ struct Part<'a> {
     dc: &'a Huff,
     ac: &'a Huff,
     blocks: u32,
+    /// Blocks side by side.
+    wide: u32,
     q: i32,
 }
 
@@ -227,8 +229,9 @@ struct Plan<'a> {
     every: u32,
 }
 
-/// Average colour (Y, Cb, Cr) of a group of blocks.
-type Colour = [i32; 3];
+/// Colours of a group of blocks: brightness at the top left, top right, bottom
+/// left and bottom right, then the two averages of colour (Cb, Cr).
+type Colour = [i32; 6];
 
 impl Head {
     fn segments(&mut self, d: &[u8], mut p: usize) -> Result<Next, Fault> {
@@ -359,6 +362,7 @@ impl Head {
                 dc: self.dc.get(c.dc)?.as_ref()?,
                 ac: self.ac.get(c.ac)?.as_ref()?,
                 blocks: if alone { 1 } else { c.h * c.v },
+                wide: if alone { 1 } else { c.h },
                 q: self.q[c.q].max(1),
             });
         }
@@ -384,10 +388,10 @@ impl Plan<'_> {
     /// Decode one group of blocks. With `sums`, the running averages are kept
     /// and must stay within what a picture can hold.
     fn group(&self, b: &mut Bits, mut sums: Option<&mut [i32; 4]>) -> Option<Colour> {
-        let mut out = [0; 3];
+        let mut out = [0; 6];
         for (i, part) in self.parts.iter().enumerate() {
             let mut total = 0;
-            for _ in 0..part.blocks {
+            for n in 0..part.blocks {
                 let size = b.code(part.dc)?;
                 if size > 11 {
                     return None;
@@ -400,6 +404,17 @@ impl Plan<'_> {
                         return None;
                     }
                     total += v;
+                    if i == 0 {
+                        let last = part.blocks - 1;
+                        for (k, at) in [0, part.wide - 1, last + 1 - part.wide, last]
+                            .iter()
+                            .enumerate()
+                        {
+                            if n == *at {
+                                out[k] = v;
+                            }
+                        }
+                    }
                 }
                 let mut k = 1;
                 while k < 64 {
@@ -424,8 +439,8 @@ impl Plan<'_> {
                     }
                 }
             }
-            if i < 3 {
-                out[i] = total / part.blocks as i32;
+            if i == 1 || i == 2 {
+                out[i + 3] = total / part.blocks as i32;
             }
         }
         Some(out)
@@ -569,6 +584,8 @@ struct Tails<'a> {
     plan: &'a Plan<'a>,
     /// Groups left until the end mark, and where that is.
     seen: HashMap<(usize, u8), Option<(u32, usize)>>,
+    /// For every sector, whether it may be part of the second piece.
+    open: &'a [bool],
     left: u32,
 }
 
@@ -586,7 +603,7 @@ impl Tails<'_> {
             if b.finished() {
                 break Some((0, b.pos));
             }
-            if self.left == 0 {
+            if self.left == 0 || !self.open[pos / 512] {
                 break None;
             }
             self.left -= 1;
@@ -626,6 +643,20 @@ pub(crate) fn splits(
     let Some(plan) = head.plan().filter(|p| p.count <= MOST) else {
         return Some(out);
     };
+    // Empty space decodes as endless flat picture, so it must be kept out.
+    let mut open: Vec<bool> = (0..buf.len()).step_by(512).map(free).collect();
+    for (block, open) in buf.chunks(4096).zip(open.chunks_mut(8)) {
+        if block.iter().all(|b| *b == block[0]) {
+            open.fill(false);
+        }
+    }
+    let limit = open[start / 512..]
+        .iter()
+        .position(|o| !o)
+        .map_or(limit, |n| limit.min((start / 512 + n) * 512));
+    if limit <= start {
+        return Some(out);
+    }
     // What decodes when read straight on. The first piece ends within it.
     let mut starts = Vec::new();
     let mut b = Bits::new(&buf[..limit], start, 0, None);
@@ -646,7 +677,7 @@ pub(crate) fn splits(
         }
     }
     let last = (b.pos.min(limit) - h) / step;
-    let first = ((start - h) / step + 1).max(last.saturating_sub(255));
+    let first = ((start - h) / step + 1).max(last.saturating_sub(2047));
 
     // Picture data hold no byte FF without a 00 or a restart mark after it.
     let likely = |s: usize| {
@@ -665,12 +696,13 @@ pub(crate) fn splits(
     };
     let seconds: Vec<usize> = (h % step..buf.len())
         .step_by(step)
-        .filter(|s| free(*s) && likely(*s))
+        .filter(|s| open[s / 512] && likely(*s))
         .collect();
     let mut tails = Tails {
         buf,
         plan: &plan,
         seen: HashMap::new(),
+        open: &open,
         left: MOST,
     };
     let mut left = 4 * MOST;
@@ -681,6 +713,10 @@ pub(crate) fn splits(
             continue;
         };
         for &s in seconds.iter().filter(|s| **s > a || **s < h) {
+            if left == 0 || tails.left == 0 {
+                return None;
+            }
+            left -= 1;
             let mut b = Bits::new(&buf[..a], from.pos, from.bit, Some((buf, s)));
             let mut i = i0 as u32 - 1;
             let mut group = None;
@@ -761,49 +797,61 @@ pub(crate) fn seamless(d: &[u8], group: u32) -> bool {
     if window < 12 {
         return false;
     }
-    let differ = |x: usize, y: usize| -> [f64; 3] {
-        let mut sum = [0.0; 3];
-        for (p, q) in c[x..x + window].iter().zip(&c[y..y + window]) {
-            for (s, (p, q)) in sum.iter_mut().zip(p.iter().zip(q)) {
-                *s += (p - q).abs() as f64;
-            }
+    // How a row that starts at `low`, with `add` to its colours, differs from
+    // the one that starts at `up`, where the two touch.
+    let differ = |low: usize, up: usize, add: Colour| -> [f64; 3] {
+        let mut sum = [0; 3];
+        for (l, u) in c[low..low + window].iter().zip(&c[up..up + window]) {
+            let off = |k: usize, m: usize| (l[k] + add[k] - u[m]).abs() as i64;
+            sum[0] += (off(0, 2) + off(1, 3)) / 2;
+            sum[1] += off(4, 4);
+            sum[2] += off(5, 5);
         }
-        sum.map(|s| s / window as f64)
+        sum.map(|s| s as f64 / window as f64)
     };
-    // How much neighbouring rows usually differ, away from the join.
+    // How much rows usually differ, away from the join.
     let last = n - window;
     let usual: Vec<[f64; 3]> = (across..=last)
         .step_by((n / 2000).max(1))
         .filter(|x| x + window <= j || *x >= j + across + window)
-        .map(|x| differ(x, x - across))
+        .map(|x| differ(x, x - across, [0; 6]))
         .collect();
     if usual.len() < 20 {
         return false;
     }
-    let mut most = [0.0f64; 3];
-    for (k, m) in most.iter_mut().enumerate() {
+    let mut middle = [0.0f64; 3];
+    for (k, m) in middle.iter_mut().enumerate() {
         let mut v: Vec<f64> = usual.iter().map(|u| u[k]).collect();
         v.sort_by(f64::total_cmp);
-        *m = (v[v.len() / 2] * 2.0).max(v[v.len() * 9 / 10]);
+        *m = v[v.len() / 2] + 1.0;
     }
-    let fits = |d: [f64; 3]| d.iter().zip(&most).all(|(d, m)| d <= m);
-    if !fits(differ(j, j - across)) {
+    let score = |d: [f64; 3]| -> f64 { d.iter().zip(&middle).map(|(d, m)| d / m).sum() };
+    let mut scores: Vec<f64> = usual.iter().map(|u| score(*u)).collect();
+    scores.sort_by(f64::total_cmp);
+    let most = scores[scores.len() * 9 / 10].max(1.5 * plan.parts.len().min(3) as f64);
+    if score(differ(j, j - across, [0; 6])) > most {
         return false;
     }
-    // Would rows that do not belong together have passed too?
+    // Would another piece have passed too? Colours are stored as steps from
+    // the group before, so a wrong piece goes on from the last right colour.
     let (mut x, mut tried, mut passed) = (0x2545_F491u32, 0, 0);
-    let mut random = |n: usize| {
+    for _ in 0..4000 {
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
-        x as usize % n
-    };
-    for _ in 0..4000 {
-        let (p, q) = (random(last + 1), random(last + 1));
-        if p.abs_diff(q) > across * 2 {
-            tried += 1;
-            passed += fits(differ(p, q)) as u32;
+        let p = 1 + x as usize % last;
+        if p.abs_diff(j) < across * 2 {
+            continue;
         }
+        let mut add = [0; 6];
+        if plan.every == 0 {
+            for (k, a) in add.iter_mut().enumerate() {
+                let k = k.max(3);
+                *a = c[j - 1][k] - c[p - 1][k];
+            }
+        }
+        tried += 1;
+        passed += (score(differ(p, j - across, add)) <= most) as u32;
     }
-    tried >= 500 && passed * 200 <= tried
+    tried >= 500 && passed * 500 <= tried
 }

@@ -396,6 +396,9 @@ impl Area<'_> {
             let to = list.get(i + 1).map_or(off, |n| n.off);
             // The part of its contents before the join, unpacked once.
             let mut before: Option<(Unpacker, usize)> = None;
+            // The same for contents that are not packed, as sums: up to the
+            // join, up to the second piece, and all of the second reading.
+            let mut plain: Option<(u32, u32, u32, usize)> = None;
             for a in cut(from, to) {
                 let Some(s) = second(a) else {
                     continue;
@@ -416,6 +419,25 @@ impl Area<'_> {
                     if a >= last {
                         // Only what follows the contents is in question.
                         accept(a);
+                        continue;
+                    }
+                    if e.method == 0 {
+                        let (x, y) = (s, last - a + s);
+                        let Some(from) = (start + s).checked_sub(a) else {
+                            continue;
+                        };
+                        if y > buf.len() || e.size != e.packed as u64 {
+                            break;
+                        }
+                        let (c, p, all, done) =
+                            plain.unwrap_or_else(|| (!0, 0, crc::more(0, &buf[from..y]), start));
+                        let c = crc::more(c, &buf[done..a]);
+                        let p = crc::more(p, &buf[done + s - a..x]);
+                        plain = Some((c, p, all, a));
+                        if !(crc::along(c ^ p, y - x) ^ all) == e.crc {
+                            left = left.checked_sub((off + size) as u64)?;
+                            accept(a);
+                        }
                         continue;
                     }
                     let (mut b, done) = before.take().unwrap_or((u, start));
@@ -587,19 +609,30 @@ mod crc {
         p
     }
 
+    /// The power of x that stands for `bytes` zero bytes.
+    fn power(bytes: usize) -> u32 {
+        let (mut by, mut x, mut n) = (1 << 31, 1 << 30, bytes as u64 * 8);
+        while n > 0 {
+            if n & 1 != 0 {
+                by = times(by, x);
+            }
+            x = times(x, x);
+            n >>= 1;
+        }
+        by
+    }
+
+    /// Move `c` along by `bytes`, once.
+    pub fn along(c: u32, bytes: usize) -> u32 {
+        times(power(bytes), c)
+    }
+
     /// Moves a checksum along by a fixed number of bytes.
     pub struct Shift([[u32; 256]; 4]);
 
     impl Shift {
         pub fn new(bytes: usize) -> Self {
-            let (mut by, mut x, mut n) = (1 << 31, 1 << 30, bytes as u64 * 8);
-            while n > 0 {
-                if n & 1 != 0 {
-                    by = times(by, x);
-                }
-                x = times(x, x);
-                n >>= 1;
-            }
+            let by = power(bytes);
             let mut t = [[0; 256]; 4];
             for (k, t) in t.iter_mut().enumerate() {
                 for (i, v) in t.iter_mut().enumerate() {
@@ -617,11 +650,12 @@ mod crc {
     #[cfg(test)]
     #[test]
     fn moves_along() {
-        let d: Vec<u8> = (0..5000u32).map(|i| (i * i >> 3) as u8).collect();
+        let d: Vec<u8> = (0..5000u32).map(|i| ((i * i) >> 3) as u8).collect();
         for cut in [0, 1, 700, 4999, 5000] {
             let (a, b) = d.split_at(cut);
             let both = Shift::new(b.len()).by(more(0, a)) ^ more(0, b);
             assert_eq!(both, more(0, &d));
+            assert_eq!(along(more(0, a), b.len()) ^ more(0, b), more(0, &d));
         }
         assert_eq!(!more(!0, &d), crc32fast::hash(&d));
     }

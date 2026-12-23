@@ -8,6 +8,8 @@ use serde::Serialize;
 pub enum Kind {
     /// One byte repeated, usually zero.
     Blank,
+    /// A JPEG, PNG, ZIP or PDF file begins here.
+    Start,
     Text,
     Utf16,
     JpegData,
@@ -22,6 +24,7 @@ impl std::fmt::Display for Kind {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str(match self {
             Kind::Blank => "nothing (one byte repeated)",
+            Kind::Start => "the start of a file",
             Kind::Text => "text",
             Kind::Utf16 => "text (UTF-16)",
             Kind::JpegData => "JPEG picture data",
@@ -40,6 +43,16 @@ pub fn classify(b: &[u8]) -> (Kind, String) {
     };
     if b.iter().all(|x| *x == first) {
         return (Kind::Blank, format!("every byte is {first:02X}"));
+    }
+    for (mark, name) in [
+        (&b"\xFF\xD8\xFF"[..], "JPEG"),
+        (b"\x89PNG\r\n\x1a\n", "PNG"),
+        (b"PK\x03\x04", "ZIP"),
+        (b"%PDF-", "PDF"),
+    ] {
+        if b.starts_with(mark) {
+            return (Kind::Start, format!("it begins as a {name} file does"));
+        }
     }
     // The end of a file is often followed by zeros; judge what is before.
     let used = b.len() - b.iter().rev().take_while(|x| **x == 0).count();
@@ -68,7 +81,8 @@ pub fn classify(b: &[u8]) -> (Kind, String) {
         return (Kind::Video, r);
     }
     // A block of n random bytes has a little less than 8 bits in each.
-    let dense = bits > 7.9 - 220.0 / b.len() as f64;
+    // Compressed data with long tables or few symbols has a little less still.
+    let dense = bits > (7.9 - 220.0 / b.len() as f64).min(7.5);
     if bits > 7.0 {
         if let Some(at) = deflate_block(b) {
             return (
@@ -80,7 +94,7 @@ pub fn classify(b: &[u8]) -> (Kind, String) {
     if dense && b.len() >= 512 {
         return (
             Kind::Dense,
-            format!("bytes are as even as random numbers ({bits:.2} bits each)"),
+            format!("bytes are nearly as even as random numbers ({bits:.2} bits each)"),
         );
     }
     (

@@ -309,4 +309,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ntfs-3g dosfstools imagemagick libjpeg-turbo-progs p7zip-full zip ffmpeg openssl ghostscript libreoffice-writer-nogui libreoffice-calc-nogui ubuntu-wallpapers-trusty ubuntu-wallpapers-xenial
       - run: cargo build -p diskwitness
-      - run: tests/fragments-roundtrip.sh
+      - run: cargo test -p rx-carve
+      - if: always()
+        run: tests/fragments-roundtrip.sh

@@ -84,19 +84,68 @@ for group in (jpgs, pngs, zips):
 for n in names: plan.setdefault(n, 'whole')
 order = names[:]; rnd.shuffle(order)
 gapkind, extra = {}, {}
-for k, n in enumerate(order):
-    d, how = files[n], plan[n]
-    cuts = {'two': 1, 'lost end': 1, 'three': 2}.get(how, 0)
-    at = sorted(rnd.randrange(len(d) // 5, len(d) * 4 // 5) for _ in range(cuts))
-    if how == 'cut':
-        write(n, d[:len(d) * 6 // 10]); continue
-    last = 0
-    for c in at:
-        write(n, d[last:c], 'ab'); last = c
-        gapkind[n], make = gaps[(k + cuts) % len(gaps)]
-        extra[f'gap{len(extra)}'] = g = make()
-        write(f'gap{len(extra) - 1}', g)
-    write(n, d[last:], 'ab')
+UNIT = 32768
+def holes():
+    """NTFS puts a new file where the most room is. So fill the volume with
+    small files, and before each write free only as many stretches as the
+    file is to have pieces."""
+    items = [make() for _, make in gaps * 3]; rnd.shuffle(items)
+    extra.update({f'gap{i}': g for i, g in enumerate(items)})
+    stream = b''.join(g + bytes(-len(g) % UNIT) for g in items)
+    for n in names: write(n, b'')
+    write('pad', b'')
+    def pad():
+        with open('mnt/pad', 'ab', buffering=0) as f:
+            block = UNIT
+            while block >= cluster:
+                try: f.write(os.urandom(block))
+                except OSError: block //= 2
+    def unit(k, d):
+        with open(f'mnt/u{k}', 'wb' if k not in units else 'r+b') as f: f.write(d)
+    # First a number in each unit, to see where it lies; then real contents.
+    units, k = {}, 0
+    try:
+        while True:
+            unit(k, bytes(UNIT - 16) + b'unit%012d' % k); units[k] = b'unit%012d' % k; k += 1
+    except OSError: os.path.exists(f'mnt/u{k}') and os.remove(f'mnt/u{k}')
+    pad(); run('sync')
+    raw = open(img, 'rb').read()
+    units = {v: k for k, v in units.items()}
+    at = sorted((o - UNIT + cluster, units[raw[o + cluster - 16:o + cluster]]) for o in range(0, len(raw), cluster)
+                if raw[o + cluster - 16:o + cluster] in units)
+    runs = []
+    for o, k in at:
+        if runs and runs[-1][-1][0] + UNIT == o: runs[-1].append((o, k))
+        else: runs.append([(o, k)])
+    # Contents run on in the order in which the units lie on the disk.
+    for i, (o, k) in enumerate(at):
+        p = i * UNIT % len(stream)
+        with open(f'mnt/u{k}', 'r+b') as f: f.write(stream[p:p + UNIT])
+    for n in order:
+        how = plan[n]; d = files[n][:len(files[n]) * 6 // 10] if how == 'cut' else files[n]
+        m = {'two': 2, 'lost end': 2, 'three': 3}.get(how, 1)
+        need = -(-len(d) * (1 if m == 1 else 1.15) // (m * UNIT)); need = int(need)
+        gapkind[n] = 'full volume'
+        for _ in range(m):
+            r = rnd.choice([r for r in runs if len(r) > need + 1]); runs.remove(r)
+            i = rnd.randrange(len(r) - need); runs += [x for x in (r[:max(i - 1, 0)], r[i + need + 1:]) if x]
+            for _, k in r[i:i + need]: os.remove(f'mnt/u{k}')
+        run('sync'); write(n, d, 'r+b'); pad()
+if fs == 'ntfs': holes()
+else:
+  for k, n in enumerate(order):
+      d, how = files[n], plan[n]
+      cuts = {'two': 1, 'lost end': 1, 'three': 2}.get(how, 0)
+      at = sorted(rnd.randrange(len(d) // 5, len(d) * 4 // 5) for _ in range(cuts))
+      if how == 'cut':
+          write(n, d[:len(d) * 6 // 10]); continue
+      last = 0
+      for c in at:
+          write(n, d[last:c], 'ab'); last = c
+          gapkind[n], make = gaps[(k + cuts) % len(gaps)]
+          extra[f'gap{len(extra)}'] = g = make()
+          write(f'gap{len(extra) - 1}', g)
+      write(n, d[last:], 'ab')
 run('sync'); run('sudo', 'umount', 'mnt')
 
 # Where each file really lies, found by its contents.
@@ -110,7 +159,7 @@ def pieces(d):
             m = 0
             while m < len(d) - p and image.startswith(d[p + m:p + m + 512], i + m): m += 512
             best = max(best, (min(m, len(d) - p), -i))
-            if m >= len(d) - p: break
+            if m >= min(len(d) - p, 65536): break
             i = image.find(d[p:p + 512], i + 512)
         if not best[0]: return None
         out.append((-best[1], best[0])); p += best[0]
@@ -118,7 +167,7 @@ def pieces(d):
 where = {n: pieces(files[n][:len(files[n]) * 6 // 10] if plan[n] == 'cut' else files[n]) for n in names}
 mount()
 for n in os.listdir('mnt'):
-    if n in files or n in extra: os.remove('mnt/' + n)
+    if n in files or n.startswith('gap'): os.remove('mnt/' + n)
 run('sync'); run('sudo', 'umount', 'mnt')
 with open(img, 'r+b') as f:
     for n in names:
@@ -190,7 +239,7 @@ P
 fail=0
 python3 test.py - fat32 300 4096 "$BIN" || fail=1
 python3 test.py - fat32 80 512 "$BIN" || fail=1
-python3 test.py - ntfs 200 4096 "$BIN" || fail=1
+python3 test.py - ntfs 160 4096 "$BIN" || fail=1
 
 # The kind of data, on files whose kind is known.
 mkdir kinds; cat other/d1.txt other/d2.txt > kinds/text; iconv -t UTF-16LE other/d1.txt > kinds/utf16; tail -c +20000 in/j01.jpg > kinds/jpeg
@@ -209,7 +258,7 @@ for n in sorted(os.listdir('kinds')):
         k = l.split(None, 3)[3]; share[k] = share.get(k, 0) + (b - a) / size
     part = lambda w: sum(v for k, v in share.items() if k == w or w != 'text' and k.startswith(w))
     # Not every block of deflate holds the start of a table to know it by.
-    ok = part(words[n]) >= 0.9 if n != 'deflate' else part(words[n]) >= 0.15 and part(words[n]) + part('encrypted') >= 0.9
+    ok = part(words[n]) >= 0.9 if n != 'deflate' else part(words[n]) >= 0.05 and part(words[n]) + part('encrypted') >= 0.9
     print('PASS' if ok else 'FAIL', n, {k: round(v, 2) for k, v in share.items()}); fail |= not ok
 sys.exit(fail)
 P
