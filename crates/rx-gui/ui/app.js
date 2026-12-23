@@ -195,6 +195,7 @@ const NAV = [
   { id: "recycle", label: "Recycle Bin", icon: "trash" },
   { group: "Disk tools" },
   { id: "drives", label: "Drives & partitions", icon: "layers" },
+  { id: "change", label: "Change partitions", icon: "layers" },
   { id: "lost", label: "Lost partitions", icon: "radar" },
   { id: "raid", label: "RAID arrays", icon: "layers" },
   { id: "bitlocker", label: "Locked drives", icon: "lock" },
@@ -382,6 +383,7 @@ PAGES.tools = {
       ["lost", "radar", "amber", "Missing partition", "Find partitions that no longer show up, and put them back into the partition table."],
       ["health", "bolt", "violet", "Is my drive failing?", "Read SMART and reliability counters and get a plain answer before you start."],
       ["image", "copy", "violet", "Failing drive", "Clone a dying disk once, skipping bad sectors, then recover from the copy."],
+      ["change", "layers", "blue", "Change partitions", "Resize or move a partition, or convert a drive between MBR and GPT. Not for a drive you still want to recover files from."],
       ["tape", "copy", "slate", "Backup tapes", "List and copy the files on tar, LTFS, NTBackup and Backup Exec tapes, or images of them."],
       ["vm", "layers", "violet", "Run an old drive as a virtual machine", "Copy it to a virtual disk and start it in VMware, VirtualBox or Hyper-V."],
       ["repair", "check", "green", "Drive asks to be formatted", "Restore a damaged partition table or boot sector from its own backup. Previewed, and undoable."],
@@ -1335,6 +1337,111 @@ PAGES.image = {
   },
 };
 
+// ============================================================ CHANGE PARTITIONS
+PAGES.change = {
+  title: "Change partitions",
+  sub: "Resize or move a partition, or convert the drive between MBR and GPT. You see every step first, and an undo journal is saved on another drive.",
+  render(root) {
+    const jf = folderField("Save the undo journal to", "A folder on a different drive");
+    root.innerHTML = `
+      <div class="callout warn">${ico("alert")}<div><b>Not for a drive you still want to recover files from.</b> Recover them first: moving a partition overwrites deleted files for good. Have a backup of files you cannot lose.</div></div>
+      <div class="card card-pad mt"><div class="card-title"><span class="step-num">1</span>Choose the drive</div><p class="card-sub">A whole drive or an image. The drive that Windows or Linux is running from is in use and cannot be changed here. On a Mac, only images.</p><div data-src></div></div>
+      <div data-out></div>
+      <div class="section-title"><h2>Finish or undo a change</h2></div>
+      <div class="card card-pad"><p class="card-sub" style="margin-top:0">If the power failed or DiskWitness was closed during a change, open its journal to finish it or put everything back. Undo is refused when the partition was used since, because it would lose data.</p>
+        <div class="row"><button class="btn" data-pickj>${ico("file")} Open a journal…</button><div class="grow small" data-jinfo></div><button class="btn primary hidden" data-resume>${ico("check")} Finish it</button><button class="btn hidden" data-undo>${ico("history")} Undo it</button></div><div data-jres></div></div>`;
+    const MIB = 1048576, out = $("[data-out]", root);
+    let src = null, seen = 0;
+    const work = async (box, title, cmd, args) => {
+      const pc = progressCard({ title, labels: ["Copied", "Total", "Time"] });
+      $("[data-stop]", pc.el).remove();
+      box.innerHTML = `<div class="callout warn mt">${ico("alert")}<div><b>Keep the drive connected and the computer on.</b> Do not close DiskWitness.</div></div>`;
+      box.appendChild(pc.el);
+      const t0 = performance.now();
+      progressSink = (p) => { if (p.task === "change") pc.set(p.total ? p.pos / p.total * 100 : 0, p.message, [bytes(p.pos), bytes(p.total), dur((performance.now() - t0) / 1000)]); };
+      try {
+        const r = await call(cmd, args);
+        box.innerHTML = `<div class="callout good mt">${ico("check")}<div><b>Done and checked.</b>${r.restart ? " The system still uses the old partition table: reconnect the drive or restart the computer before you use it." : ""}<div class="small">Undo journal: <span class="mono">${esc(r.journal)}</span></div></div></div>`;
+        return true;
+      } catch (e) { box.innerHTML = `<div class="callout bad mt">${ico("alert")}<div><b>Not finished.</b> ${esc(e)}</div></div>`; return false; }
+    };
+    async function show(s) {
+      src = s; const mine = ++seen;
+      out.innerHTML = `<div class="card card-pad mt row"><div class="spinner"></div> Reading ${esc(s.title)}…</div>`;
+      let d;
+      try { d = await call("disk_info", { path: s.path }); } catch { if (mine === seen) out.innerHTML = ""; return; }
+      if (mine !== seen || !root.isConnected) return;
+      const parts = d.partitions.slice().sort((a, b) => a.offset - b.offset);
+      if (!parts.length) { out.innerHTML = `<div class="callout info mt">${ico("info")}<div><b>There are no partitions to change on ${esc(s.title)}.</b></div></div>`; return; }
+      const to = d.scheme === "GPT" ? "mbr" : "gpt";
+      out.innerHTML = `<div class="card card-pad mt"><div class="card-title"><span class="step-num">2</span>What to change</div>
+          <div class="grid-2"><div class="field"><label class="label" for="ch-kind">Change</label><select class="input" id="ch-kind"><option value="resize">Resize a partition</option><option value="move">Move a partition</option><option value="${to}">Convert the drive to ${to.toUpperCase()}</option></select></div>
+          <div class="field" data-forpart><label class="label" for="ch-part">Partition</label><select class="input" id="ch-part">${parts.map((p) => `<option value="${p.index}">${p.index} · ${esc(p.name || p.filesystem?.kind || p.type_name)} · ${bytes(p.length)}</option>`).join("")}</select></div></div>
+          <div class="grid-2 mt" data-forpart><div class="field"><label class="label" for="ch-to" data-tolabel></label><select class="input" id="ch-to"></select></div>
+          <div class="field hidden" data-own><label class="label" for="ch-own" data-ownlabel></label><input class="input" id="ch-own" placeholder="For example 40 GB"></div></div>
+          <p class="muted small mt" data-help></p>
+          <div class="row mt"><div class="grow"></div><button class="btn primary" data-preview>${ico("search")} Show what would happen</button></div></div><div data-plan></div>`;
+      const kind = $("#ch-kind", out), part = $("#ch-part", out), where = $("#ch-to", out), own = $("#ch-own", out), plan = $("[data-plan]", out);
+      const targets = () => {
+        const k = kind.value, inPart = k === "resize" || k === "move";
+        $$("[data-forpart]", out).forEach((e) => e.classList.toggle("hidden", !inPart));
+        $("[data-help]", out).textContent = k === "resize" ? "This moves the end of the partition only. The volume inside keeps its size: afterwards, use Extend Volume in Windows Disk Management or resize2fs on Linux to fill the new space. To make a partition smaller, shrink the volume there first."
+          : k === "move" ? "Everything in the partition is copied to its new place and checked. This can take hours." : "Only the partition table changes; files stay where they are. A computer may no longer start from this drive.";
+        if (!inPart) return;
+        const p = parts.find((x) => x.index === +part.value), i = parts.indexOf(p);
+        const from = i ? parts[i - 1].offset + parts[i - 1].length : 0, end = i + 1 < parts.length ? parts[i + 1].offset : d.size - MIB;
+        const left = Math.ceil(Math.max(from, MIB) / MIB) * MIB, right = Math.floor((end - p.length) / MIB) * MIB;
+        const opts = k === "resize" ? [["max", "Take all free space after it"], ["min", "As small as its volume allows"]]
+          : [left < p.offset && [left, `To the start of the free space before it (at ${bytes(left)})`], right > p.offset && [right, `To the end of the free space after it (at ${bytes(right)})`]].filter(Boolean);
+        $("[data-tolabel]", out).textContent = k === "resize" ? "New size" : "New place";
+        $("[data-ownlabel]", out).textContent = k === "resize" ? "Size" : "Distance from the start of the drive";
+        where.innerHTML = [...opts, ["own", k === "resize" ? "Another size…" : "Another place…"]].map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
+        ownField();
+      };
+      const ownField = () => $("[data-own]", out).classList.toggle("hidden", where.value !== "own");
+      kind.onchange = part.onchange = targets; where.onchange = ownField; targets();
+      // A preview only counts for what is chosen now.
+      out.oninput = (e) => { if (!plan.contains(e.target)) plan.innerHTML = ""; };
+      $("[data-preview]", out).onclick = () => runTask(async () => {
+        plan.innerHTML = `<div class="card card-pad mt row"><div class="spinner"></div> Checking the partitions… (nothing is written)</div>`;
+        let v;
+        try { v = await call("change_preview", { source: s.path, kind: kind.value, partition: +part.value || 0, value: where.value === "own" ? own.value : where.value }); }
+        catch (e) { plan.innerHTML = `<div class="callout bad mt">${ico("alert")}<div><b>This cannot be done.</b> ${esc(e)}</div></div>`; return; }
+        plan.innerHTML = `<div class="card card-pad mt"><div class="card-title"><span class="step-num">3</span>${esc(v.title)}</div><p class="card-sub">Nothing has been written yet.</p>
+          <ol class="small">${v.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${v.warnings.map((w) => `<div class="callout warn mt">${ico("alert")}<div>${esc(w)}</div></div>`).join("")}
+          <div class="mt">${jf.html}</div><label class="row small mt" style="gap:8px"><input type="checkbox" data-ack> I have a backup, and I understand DiskWitness will write to ${esc(s.title)}.</label>
+          <div class="row mt"><div class="grow"></div><button class="btn primary lg" data-apply disabled>${ico("check")} Make this change</button></div></div><div data-res></div>`;
+        const getJ = jf.bind(plan), apply = $("[data-apply]", plan), ack = $("[data-ack]", plan);
+        plan.oninput = () => { apply.disabled = !ack.checked || !getJ(); };
+        twoStep(apply, apply.innerHTML, `Click again to write to ${s.title}`, () => runTask(async () => {
+          apply.disabled = true; ack.checked = false;
+          await work($("[data-res]", plan), v.title, "change_apply", { source: s.path, journalDir: getJ() });
+        }));
+      });
+    }
+    drivePicker($("[data-src]", root), { kinds: ["disk", "image"], preselect: false, onPick: show });
+    let jpath = null;
+    const resume = $("[data-resume]", root), undo = $("[data-undo]", root), jres = $("[data-jres]", root);
+    $("[data-pickj]", root).onclick = async () => {
+      const p = await pickFile("Open a journal", [{ name: "DiskWitness journal", extensions: ["journal"] }, { name: "All files", extensions: ["*"] }]);
+      if (!p) return;
+      jpath = null; [resume, undo].forEach((b) => b.classList.add("hidden")); jres.innerHTML = "";
+      let j; try { j = await call("repair_journal", { path: p }); } catch { $("[data-jinfo]", root).textContent = ""; return; }
+      const info = $("[data-jinfo]", root);
+      if (!j.change) { info.innerHTML = `This is the journal of a repair. Undo it on the <a href="#" data-rep>Repair</a> page.`; $("[data-rep]", info).onclick = (e) => { e.preventDefault(); go("repair"); }; return; }
+      jpath = p;
+      info.innerHTML = `<b>${esc(j.title)}</b> on <span class="mono">${esc(j.target)}</span> · ${new Date(j.created_unix * 1000).toLocaleString()} · <span class="pill ${j.state === "complete" ? "green" : j.state === "interrupted" ? "red" : ""}">${esc(j.state)}</span>`;
+      resume.classList.toggle("hidden", j.state !== "interrupted"); undo.classList.toggle("hidden", j.state === "undone");
+    };
+    const cont = (b, u) => twoStep(b, b.innerHTML, "Click again to write to the drive", () => runTask(async () => {
+      [resume, undo].forEach((x) => (x.disabled = true));
+      const ok = await work(jres, u ? "Putting everything back" : "Finishing the change", "change_continue", { path: jpath, undo: u });
+      [resume, undo].forEach((x) => { x.disabled = false; if (ok) x.classList.add("hidden"); });
+    }));
+    cont(resume, false); cont(undo, true);
+  },
+};
+
 // ============================================================ BACKUP TAPES
 PAGES.tape = {
   title: "Backup tapes",
@@ -2161,6 +2268,9 @@ async function mockInvoke(cmd) {
     boot_run: { ok: true, text: "Done.", output: ["Boot files successfully created."], backup: "C:\\Users\\Ann\\AppData\\Local\\DiskWitness\\startup-backups\\E-1798000000" },
     boot_ask: { answer: "The files that start Windows are missing, which fits the error you see. Rebuilding them is the usual repair.", commands: [ { id: "rebuild_boot", why: "It puts the missing startup files back." } ] },
     list_carvers: new Array(25).fill(0),
+    change_preview: { title: "Resize partition 2 (NTFS “Data”, 999.90 GB)", steps: ["Move the end of the partition from 1000022683648 to 1000203091968 bytes on the drive"], warnings: ["Have a backup of files you cannot lose. Keep the drive connected and the computer powered until this is finished."] },
+    change_apply: { journal: "E:\\Journals\\diskwitness-resize.journal", restart: true },
+    change_continue: { journal: "E:\\Journals\\diskwitness-resize.journal", restart: false },
     tape_drives: ["\\\\.\\Tape0"],
     tape_read: { files: 3, bytes: 73400320, problems: 1, saved: 3, stopped: false, error: null, notes: ["Set 1 of 1, written by Example Backup"], items: [
       { path: "Office/Accounts/2019.xls", kind: "file", size: 2097152, modified: 1560000000, link: null, format: "MTF", older: null, problem: null, saved: "E:\\x" },

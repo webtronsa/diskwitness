@@ -12,12 +12,19 @@
 //!    them back to verify.
 //! 4. **Undo** ([`undo`]) restores the original sectors from the journal, but
 //!    only where the disk still holds exactly what the repair wrote.
+//!
+//! Changes to partitions ([`partition`]) take the same steps, but can copy whole
+//! partitions, so they have a journal of their own ([`change`]) that also lets
+//! an interrupted change be finished.
 
 pub mod boot;
 pub mod capacity;
+pub mod change;
 pub mod gpt;
 pub mod lost;
+pub mod partition;
 mod target;
+pub mod volume;
 pub use target::on_same_drive;
 
 use anyhow::{bail, Context, Result};

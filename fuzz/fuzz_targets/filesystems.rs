@@ -42,4 +42,16 @@ fuzz_target!(|data: &[u8]| {
         let _ = recover(&src, e, &mut std::io::sink());
     }
     let _ = rx_partition::volumes(&src);
+    let _ = rx_repair::volume::check(&src, 0, rx_media::BlockSource::size(&src));
+    use rx_repair::partition::{plan, Op, Size};
+    for op in [
+        Op::ToGpt,
+        Op::ToMbr,
+        Op::Resize {
+            index: 1,
+            size: Size::Min,
+        },
+    ] {
+        let _ = plan(&src, &op);
+    }
 });

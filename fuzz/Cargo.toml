@@ -18,6 +18,7 @@ rx-carve = { path = "../crates/rx-carve" }
 rx-crypt = { path = "../crates/rx-crypt" }
 rx-ai = { path = "../crates/rx-ai" }
 rx-tape = { path = "../crates/rx-tape" }
+rx-repair = { path = "../crates/rx-repair" }
 
 # Not part of the main workspace: this needs a nightly compiler.
 [workspace]

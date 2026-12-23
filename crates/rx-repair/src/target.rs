@@ -26,6 +26,17 @@ impl Target {
     /// Open for writing. `ranges` are the (offset, len) pairs that will be
     /// written, used to lock exactly the volumes involved.
     pub fn open(path: &str, ranges: &[(u64, u64)]) -> Result<Self> {
+        Self::open_as(path, ranges, false)
+    }
+
+    /// Open a whole disk or image for changing its layout. Refused while
+    /// anything on it is in use; nothing on it can be mounted until this is
+    /// dropped.
+    pub fn open_exclusive(path: &str) -> Result<Self> {
+        Self::open_as(path, &[(0, u64::MAX / 2)], true)
+    }
+
+    fn open_as(path: &str, ranges: &[(u64, u64)], whole: bool) -> Result<Self> {
         // Offsets in an E01 refer to the disk inside it, and evidence must not change.
         if rx_media::ewf::is_ewf(std::path::Path::new(path)) {
             bail!("{path} is an E01 evidence image and is never written to; repair a raw copy instead");
@@ -36,25 +47,37 @@ impl Target {
         if rx_media::vdisk::is_virtual(std::path::Path::new(path)) {
             bail!("{path} is a virtual machine disk, which is read-only here; save it as a plain image and repair that instead");
         }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .with_context(|| {
-                format!(
-                    "opening {path} for writing (administrator/root rights are needed for drives)"
-                )
-            })?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        if whole {
+            whole_disk(path, &mut options)?;
+        }
+        let mut file = options.open(path).with_context(|| {
+            format!("opening {path} for writing (administrator/root rights are needed for drives)")
+        })?;
         let size = match file.metadata() {
             Ok(m) if m.is_file() => m.len(),
             _ => {
-                let end = file.seek(SeekFrom::End(0))?;
+                // Windows drives do not know their end; they are asked below.
+                let end = match file.seek(SeekFrom::End(0)) {
+                    Err(_) if cfg!(windows) => 0,
+                    end => end?,
+                };
                 file.seek(SeekFrom::Start(0))?;
                 end
             }
         };
+        if whole {
+            let is_file = file.metadata().is_ok_and(|m| m.is_file());
+            if is_file && file.try_lock().is_err() {
+                bail!("{path} is being used by another program");
+            }
+            if !is_file && sector_size(&file) != Some(512) {
+                bail!("this drive does not use 512-byte sectors; changing its partitions is not supported yet");
+            }
+        }
         #[cfg(windows)]
-        let locks = win::prepare(path, &file, ranges)?;
+        let locks = win::prepare(path, &file, ranges, whole)?;
         #[cfg(not(windows))]
         let _ = ranges;
         let size = if size == 0 {
@@ -110,6 +133,105 @@ impl Target {
         let _ = f.sync_all();
         Ok(())
     }
+}
+
+impl Target {
+    /// Wait until everything written so far is safely on the drive. Unlike
+    /// [`Self::flush`], a drive that cannot promise that is an error.
+    pub fn sync(&self) -> Result<()> {
+        self.file
+            .lock()
+            .unwrap()
+            .sync_all()
+            .context("the drive did not confirm that the data was saved")
+    }
+
+    /// Tell the system that the partition table changed. False if it still
+    /// uses the old one.
+    pub fn reread_table(&self) -> bool {
+        let f = self.file.lock().unwrap();
+        let image = f.metadata().is_ok_and(|m| m.is_file());
+        #[cfg(windows)]
+        {
+            image || win::reread_table(&f)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            const BLKRRPART: u32 = 0x125F;
+            image || unsafe { libc::ioctl(f.as_raw_fd(), BLKRRPART as _) == 0 }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            image
+        }
+    }
+}
+
+/// Check that `path` is a whole disk or an image that nothing uses.
+#[cfg(target_os = "linux")]
+fn whole_disk(path: &str, options: &mut OpenOptions) -> Result<()> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    let m = std::fs::metadata(path).with_context(|| format!("opening {path}"))?;
+    if m.is_file() {
+        // An image can be in use as a loop device.
+        let real = std::fs::canonicalize(path)?;
+        for d in std::fs::read_dir("/sys/block").into_iter().flatten() {
+            let f = d?.path().join("loop/backing_file");
+            if std::fs::read_to_string(f).is_ok_and(|b| Path::new(b.trim_end()) == real) {
+                bail!("{path} is attached as a loop device; detach it first");
+            }
+        }
+        return Ok(());
+    }
+    if !m.file_type().is_block_device() {
+        bail!("{path} is not a disk or an image");
+    }
+    let (major, minor) = (libc::major(m.rdev()), libc::minor(m.rdev()));
+    if Path::new(&format!("/sys/dev/block/{major}:{minor}/partition")).exists() {
+        bail!("{path} is one partition; name the whole disk instead");
+    }
+    // Linux refuses this while any partition is mounted, used for swap, or
+    // part of an array or an encrypted volume, and refuses those meanwhile.
+    options.custom_flags(libc::O_EXCL);
+    if options
+        .open(path)
+        .is_err_and(|e| e.raw_os_error() == Some(libc::EBUSY))
+    {
+        bail!("{path} is in use. Unmount every volume on it, and turn off any swap, array or encrypted volume that uses it, then try again");
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn whole_disk(path: &str, _: &mut OpenOptions) -> Result<()> {
+    if std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return Ok(());
+    }
+    if cfg!(windows) && path.to_ascii_uppercase().starts_with(r"\\.\PHYSICALDRIVE") {
+        return Ok(());
+    }
+    if cfg!(windows) {
+        bail!(r"{path} is not a whole disk; name one like \\.\PhysicalDrive1");
+    }
+    bail!("changing the partitions of real drives is only supported on Windows and Linux; on this system, image files only")
+}
+
+#[cfg(target_os = "linux")]
+fn sector_size(f: &File) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    const BLKSSZGET: u32 = 0x1268;
+    let mut n: libc::c_int = 0;
+    let ok = unsafe { libc::ioctl(f.as_raw_fd(), BLKSSZGET as _, &mut n) } == 0;
+    ok.then_some(n as u32)
+}
+#[cfg(windows)]
+fn sector_size(f: &File) -> Option<u32> {
+    win::sector_size(f)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+fn sector_size(_: &File) -> Option<u32> {
+    None
 }
 
 /// Would files saved at `out` land on the drive `source`? True only when that
@@ -339,7 +461,37 @@ mod win {
         Some(i64::from_le_bytes(b[0..8].try_into().ok()?) as u64)
     }
 
-    pub fn prepare(path: &str, f: &File, ranges: &[(u64, u64)]) -> Result<Vec<Locked>> {
+    pub fn sector_size(f: &File) -> Option<u32> {
+        /// CTL_CODE(IOCTL_DISK_BASE, 0, METHOD_BUFFERED, FILE_ANY_ACCESS)
+        const IOCTL_DISK_GET_DRIVE_GEOMETRY: u32 = 0x0007_0000;
+        // Cylinders (8 bytes), media type, tracks, sectors, bytes per sector.
+        let mut b = [0u8; 24];
+        ioctl(
+            f.as_raw_handle() as HANDLE,
+            IOCTL_DISK_GET_DRIVE_GEOMETRY,
+            &mut b,
+        )?;
+        Some(u32::from_le_bytes(b[20..24].try_into().ok()?))
+    }
+
+    pub fn reread_table(f: &File) -> bool {
+        /// CTL_CODE(IOCTL_DISK_BASE, 0x50, METHOD_BUFFERED, FILE_ANY_ACCESS)
+        const IOCTL_DISK_UPDATE_PROPERTIES: u32 = 0x0007_0140;
+        ioctl(
+            f.as_raw_handle() as HANDLE,
+            IOCTL_DISK_UPDATE_PROPERTIES,
+            &mut [],
+        )
+        .is_some()
+    }
+
+    /// With `strict`, a volume on this disk that cannot be opened is an error.
+    pub fn prepare(
+        path: &str,
+        f: &File,
+        ranges: &[(u64, u64)],
+        strict: bool,
+    ) -> Result<Vec<Locked>> {
         let up = path.to_ascii_uppercase();
         // A volume target: lock it through our own handle.
         if up.starts_with(r"\\.\") && up.ends_with(':') && up.len() == 6 {
@@ -404,6 +556,9 @@ mod win {
                 } else {
                     unsafe { CloseHandle(h) };
                 }
+            } else if strict && disks_of(&vol).contains(&disk) {
+                unsafe { FindVolumeClose(find) };
+                bail!("could not open volume {vol}; close programs using that drive and try again");
             }
             if unsafe { FindNextVolumeW(find, name.as_mut_ptr(), name.len() as u32) } == 0 {
                 break;

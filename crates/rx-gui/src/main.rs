@@ -1842,6 +1842,8 @@ async fn partitions_restore(
 
 #[derive(Serialize)]
 struct JournalInfo {
+    /// A change to partitions, which can also be finished if it was interrupted.
+    change: bool,
     title: String,
     target: String,
     state: String,
@@ -1852,8 +1854,21 @@ struct JournalInfo {
 #[tauri::command]
 async fn repair_journal(path: String) -> CmdResult<JournalInfo> {
     blocking(move || {
-        let j = rx_repair::load_journal(Path::new(&path)).map_err(err)?;
+        let file = Path::new(&path);
+        if rx_repair::change::is_journal(file) {
+            let j = rx_repair::change::Log::open(file).map_err(|e| format!("{e:#}"))?;
+            return Ok(JournalInfo {
+                change: true,
+                title: j.head.change.title.clone(),
+                target: j.head.target.clone(),
+                state: j.state().into(),
+                created_unix: j.head.created_unix,
+                ranges: 0,
+            });
+        }
+        let j = rx_repair::load_journal(file).map_err(err)?;
         Ok(JournalInfo {
+            change: false,
             title: j.title,
             target: j.target,
             state: j.state,
@@ -1867,6 +1882,171 @@ async fn repair_journal(path: String) -> CmdResult<JournalInfo> {
 #[tauri::command]
 async fn repair_undo(path: String) -> CmdResult<rx_repair::UndoReport> {
     blocking(move || rx_repair::undo(Path::new(&path), None).map_err(err)).await
+}
+
+// ------------------------------------------------------------ change partitions
+
+/// The change last shown to the user. Only that one can be carried out.
+#[derive(Default)]
+struct ShownChange(Arc<std::sync::Mutex<Option<PlannedChange>>>);
+
+struct PlannedChange {
+    source: String,
+    op: rx_repair::partition::Op,
+    change: rx_repair::change::Change,
+}
+
+#[derive(Serialize)]
+struct ChangeView {
+    title: String,
+    steps: Vec<String>,
+    warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ChangeDone {
+    journal: String,
+    /// The system still uses the old partition table.
+    restart: bool,
+}
+
+impl From<rx_repair::change::Outcome> for ChangeDone {
+    fn from(o: rx_repair::change::Outcome) -> Self {
+        ChangeDone {
+            journal: o.journal.display().to_string(),
+            restart: o.restart,
+        }
+    }
+}
+
+fn change_progress(app: &AppHandle) -> impl FnMut(u64, u64) + '_ {
+    let mut th = Throttle::new();
+    move |pos, total| {
+        if th.ready() || pos == total {
+            emit(
+                app,
+                Progress {
+                    task: "change",
+                    pos,
+                    total,
+                    found: 0,
+                    message: "Copying the partition and checking each piece".into(),
+                },
+            );
+        }
+    }
+}
+
+/// Work out a change to a drive's partitions. Nothing is written.
+#[tauri::command]
+async fn change_preview(
+    shown: State<'_, ShownChange>,
+    source: String,
+    kind: String,
+    partition: usize,
+    value: String,
+) -> CmdResult<ChangeView> {
+    use rx_repair::partition::{parse_size, preview, Op, Size};
+    let shown = shown.0.clone();
+    blocking(move || {
+        *shown.lock().unwrap() = None;
+        let op = match kind.as_str() {
+            "gpt" => Op::ToGpt,
+            "mbr" => Op::ToMbr,
+            "resize" => Op::Resize {
+                index: partition,
+                size: match value.trim() {
+                    "max" => Size::Max,
+                    "min" => Size::Min,
+                    v => Size::Bytes(parse_size(v).map_err(err)?),
+                },
+            },
+            "move" => Op::Move {
+                index: partition,
+                to: parse_size(&value).map_err(err)?,
+            },
+            _ => return Err("unknown change".into()),
+        };
+        let change = preview(&source, &op).map_err(|e| format!("{e:#}"))?;
+        let view = ChangeView {
+            title: change.title.clone(),
+            steps: change.steps.clone(),
+            warnings: change.warnings.clone(),
+        };
+        *shown.lock().unwrap() = Some(PlannedChange { source, op, change });
+        Ok(view)
+    })
+    .await
+}
+
+/// Carry out the change that was shown.
+#[tauri::command]
+async fn change_apply(
+    app: AppHandle,
+    shown: State<'_, ShownChange>,
+    case: State<'_, CaseState>,
+    source: String,
+    journal_dir: String,
+) -> CmdResult<ChangeDone> {
+    let plan = shown.0.lock().unwrap().take();
+    let case = case.0.clone();
+    blocking(move || {
+        let p = plan
+            .filter(|p| p.source == source)
+            .ok_or("Look at the change again before it is made.")?;
+        let dir = PathBuf::from(&journal_dir);
+        guard_output(&source, &dir)?;
+        let what = format!("{} on {source}", p.change.title);
+        logged(
+            &case,
+            "partition change",
+            &what,
+            || {
+                let mut say = change_progress(&app);
+                rx_repair::partition::apply(&source, &p.op, &p.change, &dir, &mut say)
+                    .map(ChangeDone::from)
+                    .map_err(|e| format!("{e:#}"))
+            },
+            |d| format!("done; undo journal {}", d.journal),
+        )
+    })
+    .await
+}
+
+/// Finish an interrupted change, or take one back.
+#[tauri::command]
+async fn change_continue(
+    app: AppHandle,
+    case: State<'_, CaseState>,
+    path: String,
+    undo: bool,
+) -> CmdResult<ChangeDone> {
+    use rx_repair::change::{resume, undo as take_back};
+    let case = case.0.clone();
+    blocking(move || {
+        let action = if undo {
+            "undo of a partition change"
+        } else {
+            "finishing a partition change"
+        };
+        logged(
+            &case,
+            action,
+            &path,
+            || {
+                let mut say = change_progress(&app);
+                let journal = Path::new(&path);
+                let r = if undo {
+                    take_back(journal, None, &mut say)
+                } else {
+                    resume(journal, None, &mut say)
+                };
+                r.map(ChangeDone::from).map_err(|e| format!("{e:#}"))
+            },
+            |_| "done".into(),
+        )
+    })
+    .await
 }
 
 // ------------------------------------------------------------ evidence tools
@@ -2604,6 +2784,7 @@ fn main() {
         .manage(Cancel::default())
         .manage(FsState::default())
         .manage(CaseState::default())
+        .manage(ShownChange::default())
         .manage(AiState::default())
         .invoke_handler(tauri::generate_handler![
             system_info,
@@ -2649,6 +2830,9 @@ fn main() {
             partitions_restore,
             repair_journal,
             repair_undo,
+            change_preview,
+            change_apply,
+            change_continue,
             case_new,
             case_open,
             case_close,

@@ -12,12 +12,12 @@ The automated check fails when a result gets worse than the one recorded. A pass
 
 | Filesystem | Deleted | Still whole | Returned exactly | Rated good, but wrong | Returned damaged, and said so |
 |---|---|---|---|---|---|
-| FAT | 3,768 | 1,989 | 1,722 | 131 | 232 |
-| exFAT | 1,255 | 662 | 661 | 13 | 19 |
-| NTFS | 1,273 | 666 | 669 | 12 | 23 |
-| ext2/3/4 | 3,737 | 2,103 | 418 | 26 | 423 |
+| FAT | 3,768 | 1,989 | 1,722 | 23 | 340 |
+| exFAT | 1,255 | 662 | 661 | 0 | 32 |
+| NTFS | 1,273 | 666 | 669 | 1 | 34 |
+| ext2/3/4 | 3,737 | 2,103 | 418 | 13 | 436 |
 | HFS+ | 52 | 52 | 26 | 0 | 0 |
-| **All** | **10,085** | **5,472** | **3,496** | **182** | **697** |
+| **All** | **10,085** | **5,472** | **3,496** | **37** | **842** |
 
 - "Rated good, but wrong" is the most serious column: the app showed a file as in good or excellent condition and its contents were not right. Open important files before you rely on them.
 - On ext2/3/4 most files cannot be returned: Linux wipes the block list when it deletes a file, and only what is left in the journal helps.
