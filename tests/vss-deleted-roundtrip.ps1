@@ -55,8 +55,8 @@ public static class Place {
     }
     return found.FindAll(x => found.IndexOf(x) % 3 == 0).ToArray();
   }
-  public sealed class Fate { public List<string> Whole = new(), Hurt = new(), Gone = new(), Missed = new(); public int Right; public string Note = ""; }
-  sealed class Lay { public Dictionary<long, (long at, bool moved)> Base = new(); public Dictionary<long, List<(long at, uint parts)>> Own = new(); public HashSet<long> Bad = new(); public long Head; }
+  public sealed class Fate { public List<string> Whole = new(), Hurt = new(), Gone = new(), Missed = new(); public int Right; public bool NoList; public string Note = ""; }
+  sealed class Lay { public Dictionary<long, (long at, bool moved)> Base = new(); public Dictionary<long, List<(long at, uint parts)>> Own = new(); public HashSet<long> Bad = new(); public long Head; public bool Gone = true; }
   sealed class Rec { public byte[] Raw, Data, Inside; public string Name; public long Parent, Size; public bool Dir; public List<(long at, long len)> Runs = new(); }
   static byte[] At(FileStream f, long at, int n) { var b = new byte[n]; f.Position = at; f.ReadExactly(b, 0, n); return b; }
   // The lists of all copies in an image, and with a second image which of
@@ -68,7 +68,7 @@ public static class Place {
       if (BitConverter.ToUInt64(b, 0) != 0x4E48C1763808876B || BitConverter.ToUInt32(b, 20) != 3 || BitConverter.ToInt64(b, 32) != p || BitConverter.ToInt64(b, 24) != 16384) continue;
       var l = new Lay { Head = p }; var back = new Dictionary<long, long>();
       for (long at = p; at != 0;) {
-        var x = At(f, start + at, 16384); bool bad = now != null && !x.AsSpan().SequenceEqual(At(now, start + at, 16384));
+        var x = At(f, start + at, 16384); bool bad = now != null && !x.AsSpan().SequenceEqual(At(now, start + at, 16384)); l.Gone &= bad;
         for (int i = 128; i + 32 <= 16384; i += 32) {
           long home = BitConverter.ToInt64(x, i), other = BitConverter.ToInt64(x, i + 8), to = BitConverter.ToInt64(x, i + 16); uint kind = BitConverter.ToUInt32(x, i + 24), parts = BitConverter.ToUInt32(x, i + 28);
           if ((home | other | to) == 0 || (kind & 4) != 0) continue;
@@ -146,7 +146,7 @@ public static class Place {
     var none = new List<Lay>(); Fate best = null; HashSet<string> seen = null;
     if (old.Count != 2) throw new Exception($"{old.Count} lists");
     foreach (var pair in new[] { new List<Lay> { old[0], old[1] }, new List<Lay> { old[1], old[0] } }) {
-      var chain = copy == 0 ? pair : new List<Lay> { pair[1] }; var fate = new Fate(); bool x = false;
+      var chain = copy == 0 ? pair : new List<Lay> { pair[1] }; var fate = new Fate { NoList = chain[0].Gone }; bool x = false;
       var boot = See(f, start, chain, none, 0, 512, ref x); var recs = new Dictionary<long, (Rec r, bool same)>(); long no = 0;
       var self = Parse(See(f, start, chain, none, BitConverter.ToInt64(boot, 48) * 4096, 1024, ref x)); if (self == null) continue;
       foreach (var (at, len) in self.Runs) for (long p = 0; p < len; p += 1024, no++) {
@@ -236,10 +236,20 @@ Test-That 'image unchanged' ((Get-FileHash $v).Hash -eq $before)
 # What still can come back is worked out apart from the program, from the image
 # before the damage. Those files must come out right, the damaged ones must be
 # named, and what has lost its file record must at least be spoken of.
+function Get-Fate($k) { [Place]::Judge("$work\before.vhd", $v, 65536, $k, $states[$k]) }
 function Test-Damaged($what, $k, $list) {
   $n = Get-Number $list $script:ids[$k]; $want = $states[$k]
-  $fate = [Place]::Judge("$work\before.vhd", $v, 65536, $k, $want); "$what copy $($k + 1): $($fate.Note)"
+  $fate = Get-Fate $k; "$what copy $($k + 1): $($fate.Note)"
   Test-That "$what copy $($k + 1): this check reads all $($want.Count) files before the damage" ($fate.Right -eq $want.Count)
+  if ($fate.NoList) {
+    # Without its list nothing tells where a kept block belongs, or to which
+    # copy. File records may still lie around in such blocks, but there is no
+    # telling when they were true, so they do not count as missed. The copy
+    # must not be shown, and the program must say that there may be more.
+    Test-That "$what copy $($k + 1): its list is gone, so it is not shown" ($n -eq 0)
+    Test-That "$what copy $($k + 1): the list says there may have been more" (($list -join ' ') -match 'cannot be found, so there may have been more')
+    return
+  }
   $r = Get-Copy $n $want "$work\$what$k"; $named = $r.failed + $r.unsure
   "good $($r.good), right $($r.right.Count), not certain $($r.unsure.Count), failed $($r.failed.Count), absent $($r.absent)"
   Test-That "$what copy $($k + 1): nothing wrong passed off as good" ($r.wrong.Count -eq 0); $r.wrong | Select-Object -First 6
@@ -280,9 +290,11 @@ New-Shadow
 Remove-Item V:\filler.bin; Invoke-Encryption (Get-ChildItem V:\Docs\Work -File | Select-Object -First 20)
 Dismount-Test
 $list = & $bin snapshots $v 2>$null; $list
-Test-That 'live copy first, then the deleted ones' (($list -join ' ') -match '3 shadow copies, 2 of them deleted' -and $list[0] -notmatch 'DELETED')
+# New files land where Windows likes, and may take the whole list of a copy.
+$found = @(0, 1 | Where-Object { -not (Get-Fate $_).NoList }).Count; "$found of 2 deleted copies still have a list"
+Test-That 'live copy first, then the deleted ones' (($list -join ' ') -match "$($found + 1) shadow copies, $found of them deleted" -and $list[0] -notmatch 'DELETED')
 $left = [regex]::Matches(($list -join ' '), 'DELETED, (\d+)% left') | ForEach-Object { [int]$_.Groups[1].Value }
-Test-That 'the damage is reported' ($left.Count -eq 2 -and ($left | Measure-Object -Maximum).Maximum -lt 99 -and ($list -join ' ') -match 'was overwritten')
+Test-That 'the damage is reported' ($found -eq 0 -or @($left).Count -eq $found -and ($left | Measure-Object -Maximum).Maximum -lt 99 -and ($list -join ' ') -match 'was overwritten')
 $want = $states[2]; $r = Get-Copy 1 $want "$work\b1"
 Test-That "live copy: all $($want.Count) files as they were" ($r.good -eq $want.Count)
 foreach ($k in 0, 1) { Test-Damaged 'heavy' $k $list }

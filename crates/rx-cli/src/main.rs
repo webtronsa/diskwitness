@@ -953,6 +953,9 @@ fn run_cmd(cmd: Cmd) -> Result<()> {
             }
             let deleted = all.iter().filter(|s| s.deleted).count();
             println!("{} shadow copies, {deleted} of them deleted", all.len());
+            if !quick {
+                println!("A deleted copy whose own list was overwritten cannot be found, so there may have been more.");
+            }
             if !all.is_empty() {
                 println!("To get files back as they were: diskwitness --snapshot <number> undelete {} --all --out <folder on another drive>", source.display());
             }
