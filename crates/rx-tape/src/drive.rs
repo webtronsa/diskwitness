@@ -57,6 +57,8 @@ mod reading {
         End,
         /// The block does not fit in the buffer.
         Larger,
+        /// The system cannot read this much at once; the tape did not move.
+        TooMuch,
         Unreadable,
     }
 
@@ -64,6 +66,8 @@ mod reading {
         name: String,
         file: File,
         buf: Vec<u8>,
+        /// The most the system reads at once, as far as is known.
+        most: usize,
         /// Size of every block, if the drive has it fixed.
         fixed: Option<usize>,
         partition: u32,
@@ -89,6 +93,7 @@ mod reading {
                 name,
                 file,
                 buf: vec![0; fixed.unwrap_or(1 << 20).clamp(1, MAX_BLOCK)],
+                most: MAX_BLOCK,
                 fixed,
                 partition: u32::MAX,
                 partitions,
@@ -189,7 +194,13 @@ mod reading {
                         return Ok(Object::Data(self.buf[..n].to_vec()));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => system::meaning(&e),
+                    Err(e) => {
+                        let t = system::meaning(&e);
+                        if matches!(t, Trouble::Unreadable) && self.failed == 0 {
+                            self.notes.push(format!("block {}: {e}", self.block));
+                        }
+                        t
+                    }
                 };
                 match trouble {
                     Trouble::Mark => {
@@ -198,9 +209,13 @@ mod reading {
                         return Ok(Object::Mark);
                     }
                     Trouble::End => return Ok(Object::End),
-                    Trouble::Larger if self.fixed.is_none() && self.buf.len() < MAX_BLOCK => {
-                        self.buf = vec![0; MAX_BLOCK];
+                    Trouble::Larger if self.fixed.is_none() && self.buf.len() < self.most => {
+                        self.buf = vec![0; (self.buf.len() * 2).min(self.most)];
                         system::seek(&self.file, None, self.block)?;
+                    }
+                    Trouble::TooMuch if self.fixed.is_none() && self.buf.len() > 4096 => {
+                        self.most = self.buf.len() / 2;
+                        self.buf = vec![0; self.most];
                     }
                     _ => {
                         if !self.pass() {
@@ -335,7 +350,8 @@ mod linux {
 
     pub fn meaning(e: &Error) -> Trouble {
         match e.raw_os_error() {
-            Some(libc::ENOMEM | libc::EOVERFLOW) => Trouble::Larger,
+            Some(libc::ENOMEM) => Trouble::Larger,
+            Some(libc::EOVERFLOW | libc::EBUSY | libc::EINVAL) => Trouble::TooMuch,
             Some(libc::ENOSPC | libc::ENXIO | libc::ENODEV | libc::ENOMEDIUM) => Trouble::End,
             _ => Trouble::Unreadable,
         }
@@ -444,6 +460,8 @@ mod win {
             // End of the tape, no more data, no tape, changed tape.
             Some(1100 | 1104 | 1110 | 1112) => Trouble::End,
             Some(234) => Trouble::Larger,
+            // Invalid parameter, not enough resources.
+            Some(87 | 1450) => Trouble::TooMuch,
             _ => Trouble::Unreadable,
         }
     }

@@ -465,6 +465,35 @@ fn mtf_files_and_damage() {
 }
 
 #[test]
+fn mtf_blocks_without_streams() {
+    // Some programs give no offset for the first stream if there is none.
+    let bare = |id: &[u8; 4], at: usize, name: &str| {
+        let mut b = mtf_block(id, false, at, name, 0);
+        b[8..10].fill(0);
+        if id == b"TAPE" {
+            b[84..86].copy_from_slice(&256u16.to_le_bytes());
+        }
+        mtf_sum(&mut b, 50);
+        b.resize(256, 0);
+        b
+    };
+    let t = [
+        bare(b"TAPE", 0, ""),
+        bare(b"SSET", 0, ""),
+        bare(b"VOLB", 56, "C:"),
+        bare(b"DIRB", 80, "a\0"),
+        mtf_whole(
+            mtf_block(b"FILE", false, 84, "f", 1),
+            &[mtf_stream(b"STAN", 0, 2, b"hi")],
+        ),
+    ]
+    .concat();
+    let (files, said) = extract(&[&t], false);
+    assert_eq!(files["set 1/C/a/f"], b"hi", "{said}");
+    assert!(!said.contains("damage"), "{said}");
+}
+
+#[test]
 fn unknown_data_is_kept_and_copies_are_exact() {
     let d = tap(&[Some(b"mystery"), Some(b" data"), None, Some(b"more"), None]);
     let (files, _) = extract(&[&d], false);

@@ -156,9 +156,14 @@ add('../../../evil-up'); add('/tmp/evil-absolute'); add('x', tarfile.SYMTYPE, '/
 add('h', tarfile.LNKTYPE, '/etc/passwd'); add('a/../../evil-in'); add('..')
 P
   mkdir -p in/side/out; ln -s /tmp in/side/out/tmp
+  around() { find . -path ./in/side/out -prune -o -type f ! -name log -exec sha256sum {} +; find . -path ./in/side/out -prune -o -print; }
+  : > log; around | sort > "$W.before"
   "$BIN" tape extract evil.tar --out in/side/out > log 2>&1 || true
+  around | sort > "$W.after"
+  diff "$W.before" "$W.after" && ok "nothing around the folder changed" || bad "nothing around the folder changed"
+  rm -f "$W.before" "$W.after"
   outside=$(sudo find / -xdev -name 'evil-*' -not -path '*/in/side/out/*' 2>/dev/null | wc -l)
-  [ "$outside" = 0 ] && [ "$(grep -rl evil in/side/out | wc -l)" = 5 ] && ok "nothing outside the folder" || bad "nothing outside the folder"
+  [ "$outside" = 0 ] && [ "$(grep -rlx evil in/side/out | wc -l)" = 5 ] && ok "nothing outside the folder" || bad "nothing outside the folder"
 
   # Copy of an image, with what could not be read.
   "$BIN" tape image lost.tap copy.tap > log; cmp <(head -c -4 copy.tap) lost.tap && grep -q "unreadable: block $at" log && ok "image keeps unreadable blocks" || bad "image keeps unreadable blocks"
@@ -311,7 +316,7 @@ mount_file() { sudo ltfs -o tape_backend=file -o devname="$W/cart" mnt > mount.l
 
 test_ltfs() {
   mkdir cart; sudo mkltfs -e file -d "$W/cart" -s DWTAPE -n "Test tape" > mk.log 2>&1 || { tail -30 mk.log; bad "making an LTFS tape"; return 0; }
-  ltfs_fill mount_file; sudo chown -R "$(id -u)" cart; python3 tap.py ltfs cart l; ls -l l.*
+  ltfs_fill mount_file; sudo chown -R "$(id -u)" cart; chmod -R u+rwX cart; python3 tap.py ltfs cart l; ls -l l.*
   ltfs_check "LTFS" l.tap
   mv l.p1.tap other.tap; get other.tap l.tap && same now out "LTFS, partitions in the other order" || bad "LTFS, partitions in the other order"
   get l.tap || true; grep -q "partition that is missing\|LTFS" log && ok "LTFS with one partition ends well" || bad "LTFS with one partition"

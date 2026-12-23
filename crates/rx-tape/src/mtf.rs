@@ -179,7 +179,9 @@ impl Reader {
             lost = false;
             let first = le16(b, 8) as usize;
             let start = s.at;
-            let b = s.peek(first.max(HEADER))?.to_vec();
+            // Without streams there may be no offset; then all of it counts.
+            let size = if first < HEADER { 512 } else { first };
+            let b = s.peek(size)?.to_vec();
             self.block(&b, start, s, sink)?;
             s.skip((first as u64).saturating_sub(s.at - start))?;
             if first >= HEADER {
