@@ -10,8 +10,10 @@ W=$(mktemp -d); trap 'sudo umount "$W/mnt" 2>/dev/null || true; rm -rf "$W"' EXI
 mkdir "$W/in" "$W/mnt"; cd "$W/in"
 IM=$(command -v magick || command -v convert)
 n=0
-for p in $(find /usr/share/backgrounds -name '*.jpg' -size +300k | sort | head -30); do
+# Each photograph gives two pictures, its left half and its right half.
+for side in West East; do for p in $(find /usr/share/backgrounds -name '*.jpg' -size +300k | sort | head -16); do
   n=$((n + 1)); i=$(printf %02d $n)
+  $IM "$p" -gravity $side -crop 50%x100%+0+0 +repage half.ppm; p=half.ppm
   case $((n % 5)) in
     # The same code tables in every file, as cameras do it.
     0|1) $IM "$p" -strip -resize 1600x -interlace none -define jpeg:optimize-coding=off -quality 88 "j$i.jpg" ;;
@@ -19,7 +21,7 @@ for p in $(find /usr/share/backgrounds -name '*.jpg' -size +300k | sort | head -
     3) $IM "$p" -strip -resize 1500x -interlace none -define jpeg:optimize-coding=off -quality 85 t.jpg; jpegtran -restart 1 t.jpg > "j$i.jpg"; rm t.jpg ;;
     4) $IM "$p" -strip -resize 600x "p$i.png" ;;
   esac
-done
+done; done; rm half.ppm
 [ $n -ge 20 ] || { echo "FAIL only $n photographs to work with"; exit 1; }
 for i in 1 2 3 4 5 6; do
   { echo "Report $i"; seq $((i * 1000)) 7 $((i * 90000)) | sed "s/\$/ is number $i in a line of text/"; } > d$i.txt

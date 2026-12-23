@@ -684,10 +684,7 @@ pub(crate) fn splits(
             let mut b = Bits::new(&buf[..a], from.pos, from.bit, Some((buf, s)));
             let mut i = i0 as u32 - 1;
             let mut group = None;
-            loop {
-                let Some((pos, second, bit)) = b.place() else {
-                    break;
-                };
+            while let Some((pos, second, bit)) = b.place() {
                 if second && group.is_none() {
                     group = Some(i);
                 }
