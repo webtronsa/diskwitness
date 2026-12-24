@@ -49,7 +49,8 @@ Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet
 - [x] Hash lists: flag known files, leave out known-good ones
 - [x] Create E01 images
 - [x] Photo details: camera, time and location (EXIF)
-- [x] Windows activity: registry, event logs, USB history, recent files
+- [x] Windows activity: registry, USB history, programs run, recent files
+- [ ] Reading Windows event logs (a deep scan finds the files, but the app does not read what is in them)
 - [x] Browser history and downloads
 - [x] Search inside documents and archives
 - [x] Results checked against public NIST test images: [the numbers](VALIDATION.md) (a test, not a certificate)

@@ -199,6 +199,23 @@ main > .coverage { padding-block: 0 20px; }
 .format-chips { margin-top: 8px; }
 .board-footer { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
 
+/* ---------- all features ---------- */
+.feature-groups { columns: 2; column-gap: 16px; }
+.feature-group, .feature-formats { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; }
+.feature-group { break-inside: avoid; margin-bottom: 16px; }
+.feature-group h3 { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; font-size: 16px; line-height: 1.35; }
+.feature-group ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 11px; }
+.feature-group li { position: relative; padding-left: 24px; font-size: 14px; line-height: 1.5; }
+.feature-group li::before { content: "✓"; position: absolute; left: 2px; color: var(--ok); font-weight: 700; }
+.feature-group li b { font-weight: 600; }
+.feature-group li > span { display: block; font-size: 13px; color: var(--text-2); }
+.feature-group li em { display: inline-block; margin-left: 5px; padding: 1px 8px; border-radius: 99px; background: var(--raised); color: var(--text-2); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.feature-group:last-child { margin-bottom: 0; }
+.feature-formats { margin-top: 16px; }
+.feature-formats .format-group:first-child { margin-top: 0; }
+.feature-formats h3 { margin: 0; font-size: 14px; }
+.is-missing .format-chips span { border-style: dashed; color: var(--muted); }
+
 /* ---------- comparison ---------- */
 .cmp-wrap { position: relative; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); scrollbar-color: #283040 transparent; }
 .cmp { width: 100%; min-width: 860px; border-collapse: separate; border-spacing: 0; font-size: 13.5px; line-height: 1.4; }
@@ -348,6 +365,7 @@ main > .knowledgebase { display: grid; gap: 16px; padding-block: 12px; }
   .capability-layout { grid-template-columns: 1fr; }
 }
 @media (max-width: 960px) {
+  .feature-groups { columns: 1; }
   html { scroll-padding-top: 80px; }
   main, .site-footer { margin-left: 0; }
   .site-footer { padding-inline: 34px; }
