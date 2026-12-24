@@ -923,5 +923,5 @@ pub(crate) fn seamless(d: &[u8], group: u32) -> Option<f64> {
         tried += 1;
         passed += (score(differ(p, j - across, add)) <= most) as u32;
     }
-    (tried >= 500).then(|| (passed + 1) as f64 / tried as f64)
+    (tried >= 500).then_some((passed + 1) as f64 / tried as f64)
 }

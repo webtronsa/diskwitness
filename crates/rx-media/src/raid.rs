@@ -457,7 +457,7 @@ impl RaidSource {
                 }
             } as u64;
         }
-        (seen > 0).then(|| good as f64 / seen as f64)
+        (seen > 0).then_some(good as f64 / seen as f64)
     }
 }
 
