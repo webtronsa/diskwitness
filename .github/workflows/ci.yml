@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/more-file-types]
   pull_request:
 
 permissions:
@@ -225,6 +225,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg imagemagick p7zip-full rar libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui sqlite3 qemu-utils
       - run: cargo build -p diskwitness
       - run: tests/carve-roundtrip.sh
+
+  carve-more:
+    name: deep scan round-trip (sound, video, books, design, mail, archives)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg imagemagick libopenjp2-tools libjxl-tools graphviz poppler-utils ghostscript djvulibre-bin pandoc calibre fonts-dejavu-core fonts-urw-base35 fontconfig python3-fonttools python3-brotli openscad blender python3-numpy gpsbabel gcab wimtools zstd lz4 rpm
+          pip install --break-system-packages pykeepass
+      - run: cargo build -p diskwitness
+      - run: tests/file-types-roundtrip.sh
 
   refs:
     # Only Windows can make these.
