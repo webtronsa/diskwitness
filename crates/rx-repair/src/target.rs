@@ -159,7 +159,21 @@ impl Target {
         {
             use std::os::fd::AsRawFd;
             const BLKRRPART: u32 = 0x125F;
-            image || unsafe { libc::ioctl(f.as_raw_fd(), BLKRRPART as _) == 0 }
+            // The system looks at every partition for a moment after a change,
+            // and says that it is busy meanwhile.
+            let mut tries = 0;
+            image
+                || loop {
+                    if unsafe { libc::ioctl(f.as_raw_fd(), BLKRRPART as _) == 0 } {
+                        break true;
+                    }
+                    let busy = std::io::Error::last_os_error().raw_os_error() == Some(libc::EBUSY);
+                    tries += 1;
+                    if !busy || tries > 50 {
+                        break false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         {
