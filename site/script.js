@@ -77,7 +77,7 @@ if (slides.length > 1 && carousel) {
   pauseButton?.addEventListener('click', () => {
     paused = !paused;
     pauseButton.setAttribute('aria-pressed', String(paused));
-    pauseButton.textContent = paused ? 'PLAY' : 'PAUSE';
+    pauseButton.textContent = paused ? 'Play' : 'Pause';
     if (paused) stopTimer(); else startTimer();
   });
   carousel.addEventListener('pointerenter', stopTimer);
@@ -89,32 +89,19 @@ if (slides.length > 1 && carousel) {
   startTimer();
 }
 
-const heroArt = document.querySelector('.hero-art');
-if (heroArt && !reducedMotion && window.matchMedia('(pointer: fine)').matches) {
-  heroArt.addEventListener('pointermove', event => {
-    const box = heroArt.getBoundingClientRect();
-    const x = (event.clientX - box.left) / box.width - 0.5;
-    const y = (event.clientY - box.top) / box.height - 0.5;
-    heroArt.style.setProperty('--tilt-y', `${(x * 7).toFixed(2)}deg`);
-    heroArt.style.setProperty('--tilt-x', `${(-y * 6).toFixed(2)}deg`);
-  });
-  heroArt.addEventListener('pointerleave', () => {
-    heroArt.style.setProperty('--tilt-x', '0deg');
-    heroArt.style.setProperty('--tilt-y', '0deg');
-  });
-}
-
-if (!reducedMotion && 'IntersectionObserver' in window) {
-  const animated = document.querySelectorAll('.principle-card, .capability-list article, .format-board, .roadmap-step, .about-copy, .values-list article, .name-note, .license-main, .credit-card, .license-foot');
-  animated.forEach(item => item.classList.add('reveal-item'));
-  document.body.classList.add('motion-ready');
-  const observer = new IntersectionObserver(entries => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) {
-        entry.target.classList.add('is-revealed');
-        observer.unobserve(entry.target);
-      }
+// Marks the menu entry of the section being read, as the app does for its pages.
+const sections = [...document.querySelectorAll('.nav-item[href^="#"]')]
+  .map(link => [link, document.querySelector(link.getAttribute('href'))]).filter(([, section]) => section)
+  .sort((a, b) => a[1].offsetTop - b[1].offsetTop);
+if (sections.length) {
+  const mark = () => {
+    const at = window.innerHeight * 0.35;
+    const now = sections.filter(([, section]) => section.getBoundingClientRect().top <= at).pop();
+    sections.forEach(entry => {
+      entry[0].classList.toggle('active', entry === now);
+      if (entry === now) entry[0].setAttribute('aria-current', 'true'); else entry[0].removeAttribute('aria-current');
     });
-  }, { threshold: 0.14, rootMargin: '0px 0px -30px 0px' });
-  animated.forEach(item => observer.observe(item));
+  };
+  window.addEventListener('scroll', mark, { passive: true });
+  mark();
 }
