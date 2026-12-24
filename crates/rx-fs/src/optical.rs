@@ -515,6 +515,10 @@ impl<'a> Udf<'a> {
         while maps.len() >= 6 && maps[1] >= 6 && maps[1] as usize <= maps.len() {
             let (m, rest) = maps.split_at(maps[1] as usize);
             maps = rest;
+            // Every kind but the plain one takes 64 bytes.
+            if m[0] != 1 && m.len() < 64 {
+                return None;
+            }
             let number = le16(m, if m[0] == 1 { 4 } else { 38 });
             let area = areas.iter().find(|a| a.0 == number)?;
             let mut p = Part {
@@ -522,7 +526,7 @@ impl<'a> Udf<'a> {
                 len: area.2,
                 map: Map::Plain,
             };
-            if m[0] == 2 && m.len() >= 64 {
+            if m[0] == 2 {
                 p.map = match &m[5..28] {
                     b"*UDF Metadata Partition" => Map::Metadata(u.metadata(&p, m)?),
                     k if k.starts_with(b"*UDF Virtual Partition") => {
@@ -1006,5 +1010,22 @@ mod tests {
             };
             assert!(scan(&m, &Options::default(), &mut |_, _, _| {}).is_err());
         }
+    }
+
+    #[test]
+    fn short_partition_map_is_refused() {
+        let mut data = vec![0u8; 2048];
+        data[0] = 6;
+        data[212..216].copy_from_slice(&2048u32.to_le_bytes());
+        data[264] = 6;
+        data[440] = 2;
+        data[441] = 6;
+        data[4] = data[..16].iter().fold(0u8, |s, b| s.wrapping_add(*b));
+        assert!(tagged(&data, 6));
+        let m = MemSource {
+            name: "m".into(),
+            data,
+        };
+        assert!(Udf::volume(&m, 2048, 0, 2048).is_none());
     }
 }

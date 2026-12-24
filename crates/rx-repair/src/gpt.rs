@@ -99,7 +99,7 @@ pub(crate) fn read_copy(src: &dyn BlockSource, lba: u64) -> Option<Copy> {
     }
     let array = src
         .read_full(
-            header.entries_lba * SECTOR,
+            header.entries_lba.checked_mul(SECTOR)?,
             (header.array_sectors() * SECTOR) as usize,
         )
         .ok()?;

@@ -195,9 +195,13 @@ fn ext(src: &dyn BlockSource, off: u64, b: &[u8]) -> Option<Volume> {
         return None;
     }
     let isize = if le32(s, 76) == 0 { 128 } else { le16(s, 88) } as u64;
+    if !isize.is_power_of_two() || !(128..=bs).contains(&isize) {
+        return None;
+    }
     let root = off + table * bs + isize;
     let sec = read(src, root / SECTOR * SECTOR, 512)?;
-    if le16(&sec, (root % SECTOR) as usize) & 0xF000 != 0x4000 {
+    let at = (root % SECTOR) as usize;
+    if le16(sec.get(at..at + 2)?, 0) & 0xF000 != 0x4000 {
         return None;
     }
     let name = match (le32(s, 92) & 4 != 0, le32(s, 96) & 0x40 != 0) {
@@ -927,5 +931,24 @@ mod tests {
         let mut d = vec![0u8; 80 << 20];
         put(&mut d, A, &fat32(V)[..512]);
         assert!(find(&mem(&d), |_| {}).is_empty());
+    }
+
+    #[test]
+    fn ext_with_an_impossible_record_size_is_refused() {
+        let mut d = vec![0u8; 1 << 20];
+        let s = 1024;
+        d[s + 4..s + 8].copy_from_slice(&1024u32.to_le_bytes()); // blocks
+        d[s + 20] = 1; // first block
+        d[s + 56..s + 58].copy_from_slice(&0xEF53u16.to_le_bytes());
+        d[s + 76] = 1; // record size is given
+        d[2048 + 8] = 5; // file table of the first group
+        let root = |size: usize| 5 * 1024 + size;
+        for (size, good) in [(256u16, true), (511, false), (0, false), (0xFFFF, false)] {
+            let mut d = d.clone();
+            d[s + 88..s + 90].copy_from_slice(&size.to_le_bytes());
+            d[root(size as usize) + 1] = 0x41;
+            let v = ext(&mem(&d), 0, &d[..4096]);
+            assert_eq!(v.is_some(), good, "record size {size}");
+        }
     }
 }

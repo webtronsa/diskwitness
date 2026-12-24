@@ -185,7 +185,7 @@ impl EwfImage {
             let body = at + SECTION as u64;
             // Some writers leave the size of `next`/`done` at zero.
             let stop = if size >= SECTION as u64 {
-                at + size
+                at.saturating_add(size)
             } else {
                 next
             }
@@ -268,6 +268,9 @@ impl EwfImage {
         }
         let n = u32_at(v, 0) as usize;
         let base = u64_at(v, 8);
+        if base > i64::MAX as u64 {
+            return false;
+        }
         let Some(entries) = v.get(24..24 + n * 4) else {
             return false;
         };
@@ -558,5 +561,25 @@ mod tests {
             [n(2), n(99), n(100), n(126), n(776)],
             ["a.E02", "a.E99", "a.EAA", "a.EBA", "a.FAA"]
         );
+    }
+
+    #[test]
+    fn impossible_sizes_are_refused() {
+        let data = vec![7u8; 1536];
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.E01");
+        // The size of a section, and the place where a table starts counting.
+        let raw = sample(&data);
+        let table = raw.windows(5).position(|w| w == b"table").unwrap();
+        for (from, len, at) in [(13, 72, 24), (table, 72, 24), (table + SECTION, 20, 8)] {
+            let mut raw = raw.clone();
+            raw[from + at..from + at + 8].fill(0xFF);
+            let sum = adler32(&raw[from..from + len]);
+            raw[from + len..from + len + 4].copy_from_slice(&sum.to_le_bytes());
+            std::fs::write(&p, &raw).unwrap();
+            if let Ok(s) = crate::FileSource::open(&p) {
+                let _ = s.read_vec(0, 1536);
+            }
+        }
     }
 }

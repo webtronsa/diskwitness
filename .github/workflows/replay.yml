@@ -1,4 +1,4 @@
-# Temporary: shows where the inputs found by a long run crash.
+# Temporary: runs the inputs that crashed 0.7.0 on the fixed code.
 name: Replay
 on:
   push:
@@ -15,12 +15,19 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RUN: "51401009406"
     steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo fuzz build
       - run: |
           gh run download $RUN -R $GITHUB_REPOSITORY -n start & 
           for a in containers-1 filesystems-1 filesystems-2; do gh run download $RUN -R $GITHUB_REPOSITORY -n found-$a -D f/$a & done; wait
           tar xzf start.tgz; export SEED_IMAGES=$PWD/seeds/volumes RUST_BACKTRACE=1 ASAN_OPTIONS=detect_odr_violation=0; ls seeds/volumes
-          for f in f/containers-1/found/crash-* f/filesystems-2/found/crash-5ea* f/filesystems-2/found/crash-7c8*; do t=$(echo $f | cut -d/ -f2); echo "=== $t $(basename $f) volume $(od -An -tu1 -N1 $f)"
-            ./${t%-*} -timeout=60 $f > out 2>&1 || true
-            grep -A2 -m1 'panicked at' out || grep -m3 -E 'ERROR|SUMMARY' out || tail -5 out
-            sed -n '/stack backtrace/,/^note/p' out | head -45
+          B=fuzz/target/x86_64-unknown-linux-gnu/release; bad=0; n=0
+          for f in f/*/found/crash-*; do t=$(echo $f | cut -d/ -f2); n=$((n + 1))
+            if $B/${t%-*} -timeout=60 $f > out 2>&1; then echo "ok $f"; else echo "STILL FAILS $f"; grep -A2 -m1 'panicked at' out || tail -5 out; bad=1; fi
           done
+          echo "$n inputs"; [ $n = 14 ] && exit $bad
