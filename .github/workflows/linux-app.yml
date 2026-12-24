@@ -75,6 +75,8 @@ jobs:
             echo "APP=/usr/bin/DiskWitness-App" >> $GITHUB_ENV
           else
             sudo apt-get install -y libfuse2 || sudo apt-get install -y libfuse2t64
+            # Desktops have this; the .deb asks for it itself.
+            command -v pkexec || sudo apt-get install -y pkexec
             chmod +x out/*.AppImage
             echo "APP=$(realpath out/*.AppImage)" >> $GITHUB_ENV
           fi

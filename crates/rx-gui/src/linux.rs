@@ -108,7 +108,7 @@ pub fn relaunch() -> Result<(), String> {
     let (Some(pkexec), Some(setpriv), Some(env)) = (find("pkexec"), find("setpriv"), find("env"))
     else {
         return Err(by_hand(
-            "This system has no pkexec to ask for the password with.",
+            "To ask for your password, DiskWitness needs the system package pkexec (on some systems called polkit). Install it and try again.",
         ));
     };
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };

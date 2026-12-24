@@ -146,15 +146,6 @@ if mode == "relaunch":
             break
     if not new:
         print("the app says:", call("relaunch_admin"))
-        cmd = ["pkexec", "setpriv", f"--reuid={os.getuid()}", f"--regid={os.getgid()}", "--init-groups",
-               "--inh-caps=+sys_admin", "--ambient-caps=+sys_admin", "--", "env"]
-        for what in [["id"], [app, "--appimage-version"], [app]]:
-            try:
-                r = subprocess.run(cmd + [f"HOME={os.environ['HOME']}", f"DISPLAY={os.environ['DISPLAY']}"] + what,
-                                   capture_output=True, text=True, timeout=15, env={"PATH": "/usr/bin:/bin"})
-                print(what, r.returncode, r.stdout[-600:], r.stderr[-1500:])
-            except subprocess.TimeoutExpired as e:
-                print(what, "still runs after 15 s", (e.stderr or b"")[-600:])
         print(subprocess.run(["ps", "-eo", "pid,ppid,stat,comm,wchan:20,args", "--forest"], capture_output=True, text=True).stdout[-5000:])
     check(new, "a new copy started")
     check(not old & set(running("DiskWitness")), "the old copy closed")
