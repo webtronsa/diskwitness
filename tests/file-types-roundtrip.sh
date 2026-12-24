@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The kinds of file that carve-roundtrip.sh does not make: more sound, video,
 # pictures, books, design, fonts, mail and archives. Each is made by an
-# ordinary program and must come back with its exact bytes and extension, also
-# when the end of it is missing the scan must not fail.
+# ordinary program and must come back with its exact bytes and extension. When
+# their ends are missing the scan must not fail.
 set -euo pipefail
 BIN=$(realpath "${BIN:-./target/debug/diskwitness}")
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT; mkdir "$W/in" "$W/tmp"; cd "$W/tmp"
@@ -116,7 +116,6 @@ kinds=$(ls in | sed 's/.*\.//' | sort -u | wc -l)
 echo "$(ls in | wc -l) files of $kinds kinds, $(wc -l < found) found"
 [ "$kinds" -ge "${KINDS:-55}" ] || bad "too few kinds made"
 [ "$(wc -l < found)" -le $(($(ls in | wc -l) + 2)) ] || { bad "too many false finds"; ls -la out | head -90; }
-grep -q '"complete"' out/diskwitness-report*.json 2>/dev/null || true
 # With every end missing nothing may crash, and no broken file may be called complete.
 lay cut.img 3000
 if "$BIN" carve cut.img out2 > log2 2>&1; then ok "files without their ends"; else bad "files without their ends"; tail -5 log2; fi
