@@ -4,4 +4,4 @@ Please report vulnerabilities privately through GitHub's **Report a vulnerabilit
 
 In scope: crashes or hangs on crafted disk images, any code path that writes to a source device, path traversal in recovered file names, and anything that sends data off the machine without opt-in.
 
-Releases are not signed yet. The download page lists the SHA-256 of each file, so you can check that your download is complete and unchanged.
+Releases are not signed yet. They are built by GitHub Actions from the public source. The SHA-256 of each file is on the download page and on the GitHub release page, so you can check that your download is complete and unchanged.
