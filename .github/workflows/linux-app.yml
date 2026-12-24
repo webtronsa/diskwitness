@@ -145,7 +145,8 @@ jobs:
           docker run --rm --shm-size=1g -v $PWD:/w -w /w ${{ matrix.image }} bash go.sh
       - name: Name for the picture
         if: always()
-        run: echo "N=$(echo '${{ matrix.image }}' | tr : -)" >> $GITHUB_ENV
+        run: |
+          echo "N=$(echo '${{ matrix.image }}' | tr : -)" >> $GITHUB_ENV
       - uses: actions/upload-artifact@v4
         if: always()
         with:
