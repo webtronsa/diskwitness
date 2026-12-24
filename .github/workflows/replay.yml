@@ -1,0 +1,26 @@
+# Temporary: shows where the inputs found by a long run crash.
+name: Replay
+on:
+  push:
+    branches: [fix/damaged-data]
+    paths: [".github/workflows/replay.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: "51401009406"
+    steps:
+      - run: |
+          gh run download $RUN -R $GITHUB_REPOSITORY -n start & 
+          for a in containers-1 filesystems-1 filesystems-2; do gh run download $RUN -R $GITHUB_REPOSITORY -n found-$a -D f/$a & done; wait
+          tar xzf start.tgz; export SEED_IMAGES=$PWD/seeds/volumes RUST_BACKTRACE=1 ASAN_OPTIONS=detect_odr_violation=0; ls seeds/volumes
+          for f in f/*/found/crash-*; do t=$(echo $f | cut -d/ -f2); echo "=== $t $(basename $f) volume $(od -An -tu1 -N1 $f)"
+            ./${t%-*} -timeout=60 $f > out 2>&1 || true
+            grep -A2 -m1 'panicked at' out || grep -m3 -E 'ERROR|SUMMARY' out || tail -5 out
+            grep -E -A1 '^ +[0-9]+: .*rx_' out | head -14 || true
+          done
