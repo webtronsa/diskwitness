@@ -708,17 +708,17 @@ PAGES.carve = {
   render(root) {
     const out = folderField("Save recovered files to", "Choose a folder on a different drive");
     const groups = [
-      ["Photos", ["jpg", "png", "tif", "raf", "psd", "gif", "bmp"]],
-      ["Documents", ["zip", "ole", "pdf", "rtf", "pst", "vcf"]],
-      ["Video & audio", ["mp4", "mp3", "riff", "mkv", "wmv", "ogg"]],
-      ["Other", ["rar", "7z", "sqlite", "exe", "evtx", "hive", "vmdk"]],
+      ["Photos & pictures", { jpg: "JPEG", png: "PNG", tif: "Camera RAW / TIFF", raf: "Fujifilm RAW", psd: "Photoshop", gif: "GIF", bmp: "BMP", jp2: "JPEG 2000", jxl: "JPEG XL", svg: "SVG / maps / XML books", ps: "EPS / PostScript" }],
+      ["Documents & mail", { zip: "Office / ZIP", ole: "Office 97-2003 / MSG", pdf: "PDF", rtf: "Rich text", one: "OneNote", html: "Web pages", mobi: "Kindle books", djvu: "DjVu", chm: "Windows help", pst: "Outlook mailbox", eml: "E-mail messages", mbox: "Thunderbird mail", vcf: "Contacts / calendar" }],
+      ["Video & audio", { mp4: "MP4 / MOV / HEIC", riff: "WAV / AVI / WEBP", mkv: "MKV / WebM", wmv: "Windows Media", m2ts: "AVCHD / Blu-ray", ts: "MPEG-TS", mpg: "MPEG / DVD", flv: "Flash video", rm: "RealMedia", mxf: "Broadcast (MXF)", mp3: "MP3", flac: "FLAC", aac: "AAC", ogg: "OGG", wav: "Long WAV", aif: "AIFF", caf: "CAF", ape: "Monkey's Audio", wv: "WavPack", amr: "Voice (AMR)", mid: "MIDI" }],
+      ["Design, archives & other", { indd: "InDesign", dxf: "DXF drawings", step: "STEP", stl: "STL (text)", blend: "Blender", fbx: "FBX", glb: "glTF", ttf: "Fonts", rar: "RAR", "7z": "7-Zip", gz: "GZ / TGZ", bz2: "BZ2", xz: "XZ", zst: "Zstandard", lz4: "LZ4", tar: "TAR / OVA", cab: "CAB", wim: "WIM", deb: "DEB", rpm: "RPM", sqlite: "SQLite", kdbx: "KeePass", fit: "FIT activities", exe: "EXE / DLL", evtx: "Event logs", hive: "Registry", vmdk: "Virtual machine disks" }],
     ];
-    const label = { jpg: "JPEG", png: "PNG", gif: "GIF", bmp: "BMP", zip: "Office / ZIP", pdf: "PDF", sqlite: "SQLite", mp4: "MP4 / MOV / HEIC", riff: "WAV / AVI / WEBP", "7z": "7-Zip", exe: "EXE / DLL", tif: "Camera RAW / TIFF", raf: "Fujifilm RAW", psd: "Photoshop", ole: "Office 97-2003 / MSG", rtf: "Rich text", pst: "Outlook mailbox", vcf: "Contacts / calendar", mp3: "MP3", mkv: "MKV / WebM", wmv: "Windows Media", ogg: "OGG", rar: "RAR", evtx: "Event logs", hive: "Registry", vmdk: "Virtual machine disks" };
+    const label = Object.assign({}, ...groups.map(([, kinds]) => kinds));
     const on = new Set(Object.keys(label));
     root.innerHTML = `
       <div class="card card-pad"><div class="card-title"><span class="step-num">1</span>Where were the files?</div><p class="card-sub">Choose the drive, partition or disk image to scan.</p><div data-src></div></div>
       <div class="card card-pad"><div class="card-title"><span class="step-num">2</span>What to look for</div><p class="card-sub">Fewer types scan faster and produce less noise.</p>
-        <div class="grid-4">${groups.map(([g, exts]) => `<div><div class="label" style="margin-bottom:8px">${g}</div><div class="chips">${exts.map((e) => `<button class="chip on" data-ext="${e}"><span class="check"></span>${label[e]}</button>`).join("")}</div></div>`).join("")}</div>
+        <div class="grid-4">${groups.map(([g, kinds], i) => `<div data-group="${i}"><div class="label" style="margin-bottom:8px">${g} · <a data-flip-all>None</a></div><div class="chips">${Object.keys(kinds).map((e) => `<button class="chip on" data-ext="${e}"><span class="check"></span>${label[e]}</button>`).join("")}</div></div>`).join("")}</div>
         <div class="grid-2 mt">${out.html}
           <div class="field"><label class="label">Scan depth</label><div class="segmented" data-align><button class="on" data-v="512">Fast · sector aligned</button><button data-v="1">Thorough · every byte</button></div></div></div>
         <label class="row small mt" style="gap:8px"><input type="checkbox" data-pieces> Also put JPEG, PNG, ZIP and Office files back together when they lie in two pieces. Slower, and many photos cannot be joined.</label>
@@ -734,7 +734,13 @@ PAGES.carve = {
       hint.textContent = !src ? "Select a source to begin." : !o ? "Choose where to save recovered files." : on.size === 0 ? "Select at least one file type." : `Ready to scan ${src.title}${src.size ? " (" + bytes(src.size) + ")" : ""}.`;
     };
     drivePicker($("[data-src]", root), { onPick: (s) => { src = s; validate(); } });
-    $$("[data-ext]", root).forEach((c) => (c.onclick = () => { c.classList.toggle("on"); c.classList.contains("on") ? on.add(c.dataset.ext) : on.delete(c.dataset.ext); validate(); }));
+    const chip = (c, yes) => { c.classList.toggle("on", yes); yes ? on.add(c.dataset.ext) : on.delete(c.dataset.ext); };
+    $$("[data-group]", root).forEach((g) => {
+      const chips = $$("[data-ext]", g), flip = $("[data-flip-all]", g);
+      const say = () => (flip.textContent = chips.some((c) => c.classList.contains("on")) ? "None" : "All");
+      chips.forEach((c) => (c.onclick = () => { chip(c, !c.classList.contains("on")); say(); validate(); }));
+      flip.onclick = () => { const yes = flip.textContent === "All"; chips.forEach((c) => chip(c, yes)); say(); validate(); };
+    });
     $$("[data-align] button", root).forEach((b) => (b.onclick = () => { $$("[data-align] button", root).forEach((x) => x.classList.remove("on")); b.classList.add("on"); align = +b.dataset.v; }));
     root.addEventListener("input", validate);
     start.onclick = () => runTask(async () => {
@@ -776,9 +782,9 @@ function resultsTable(container, outDir) {
   let filter = "all";
   const color = {};
   for (const [c, exts] of [
-    ["blue", "jpg png gif bmp tif cr2 cr3 nef arw dng orf rw2 pef raf psd psb heic avif webp docx doc odt rtf"],
-    ["green", "mp4 mov m4a 3gp mkv webm wmv wma avi wav mp3 ogg opus ogv xlsx xls ods"],
-    ["red", "pdf"], ["amber", "sqlite pst ost msg pptx ppt odp vcf ics"], ["violet", "zip rar 7z jar apk epub"],
+    ["blue", "jpg png gif bmp tif cr2 cr3 nef arw dng orf rw2 pef raf psd psb heic avif webp srw 3fr rwl iiq dcr erf mef jp2 j2k jxl svg ps eps docx docm doc odt rtf one pub html mobi azw3 djvu chm fb2 epub enex indd idml odg cdr ora kra"],
+    ["green", "mp4 mov m4a 3gp mkv webm wmv wma avi wav mp3 ogg opus ogv m4v f4v ts m2ts mpg vob flv rm mxf flac aac aif caf ape wv amr awb mid xlsx xlsm xlsb xls ods mpp"],
+    ["red", "pdf"], ["amber", "sqlite pst ost msg pptx pptm ppt odp vcf ics eml mbox kdbx gpx kml kmz tcx fit"], ["violet", "zip rar 7z jar apk ipa gz tgz bz2 xz zst lz4 tar ova cab wim deb rpm"],
   ]) for (const e of exts.split(" ")) color[e] = c;
   const rowHtml = (f) => `<tr><td><span class="pill ${color[f.ext] || ""}">${esc(f.ext.toUpperCase())}</span></td><td><span class="primary-cell">${esc(f.name)}</span><div class="muted small">${esc(f.format)}</div></td><td>${{ complete: '<span class="pill green">Complete</span>', damaged: '<span class="pill red">Damaged</span>' }[f.verdict] || '<span class="pill">Cannot tell</span>'}${f.pieces > 1 ? ' <span class="pill blue">Joined</span>' : ""}<div class="muted small">${esc(f.reason || "")}</div></td><td class="num">${bytes(f.len)}</td><td class="num mono">${hex(f.offset)}</td><td class="mono muted ellipsis" style="max-width:220px" title="${f.sha256}">${f.sha256.slice(0, 16)}…</td></tr>`;
   const body = $("[data-body]", el);

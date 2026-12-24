@@ -52,6 +52,14 @@ else echo "SKIP vss:"; cat log; fi
 { head -c 8192 "$O/files/z.zip"; head -c 4096 /dev/zero; tail -c +8193 "$O/files/z.zip"; } > "$O/files/split.zip"
 printf '%%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\nxref\n0 1\ntrailer<<>>\nstartxref\n9\n%%%%EOF\n' > "$O/files/p.pdf"
 printf 'BEGIN:VCARD\r\nFN:A\r\nEND:VCARD\r\n' > "$O/files/c.vcf"
+# One small file of many kinds.
+tar -C src -cf "$O/files/t.tar" Docs/deep; gzip -c "$O/files/t.tar" > "$O/files/t.tgz"
+for p in bzip2 xz zstd; do if command -v $p >/dev/null; then echo hello | $p -c > "$O/files/hello.$p"; fi; done
+printf '<?xml version="1.0"?><svg a="b"><svg/><g/></svg>\n' > "$O/files/s.svg"
+printf 'From: a@b.c\nSubject: x\nContent-Type: multipart/mixed; boundary=q\n\n--q\n\nx\n--q--\n' > "$O/files/m.eml"
+printf '%%!PS-Adobe-3.0\n%%%%BeginDocument: a\n%%%%EOF\n%%%%EndDocument\n%%%%EOF\n' > "$O/files/p.ps"
+printf 'MThd\0\0\0\x06\0\0\0\1\0\x60MTrk\0\0\0\4\0\xff\x2f\0' > "$O/files/m.mid"
+printf 'fLaC\x80\0\0\x22\x10\0\x10\0\0\0\0\0\0\0\x0a\xc4\x40\xf0\0\0\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\xff\xf8\xc9\x08\0' > "$O/files/f.flac"
 # Small tapes: tar in every format, and tiny LTFS and MTF ones.
 for f in v7 gnu pax ustar; do tar --format=$f -b 4 -C src/Docs/deep -cf "$O/tapes/$f" .; done
 truncate -s 1M src/sparse; echo end >> src/sparse; tar -S --format=gnu -b 4 -C src -cf "$O/tapes/s1" sparse; tar -S --format=pax -b 4 -C src -cf "$O/tapes/s2" sparse; rm src/sparse
