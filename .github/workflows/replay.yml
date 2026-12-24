@@ -19,8 +19,8 @@ jobs:
           gh run download $RUN -R $GITHUB_REPOSITORY -n start & 
           for a in containers-1 filesystems-1 filesystems-2; do gh run download $RUN -R $GITHUB_REPOSITORY -n found-$a -D f/$a & done; wait
           tar xzf start.tgz; export SEED_IMAGES=$PWD/seeds/volumes RUST_BACKTRACE=1 ASAN_OPTIONS=detect_odr_violation=0; ls seeds/volumes
-          for f in f/*/found/crash-*; do t=$(echo $f | cut -d/ -f2); echo "=== $t $(basename $f) volume $(od -An -tu1 -N1 $f)"
+          for f in f/containers-1/found/crash-* f/filesystems-2/found/crash-5ea* f/filesystems-2/found/crash-7c8*; do t=$(echo $f | cut -d/ -f2); echo "=== $t $(basename $f) volume $(od -An -tu1 -N1 $f)"
             ./${t%-*} -timeout=60 $f > out 2>&1 || true
             grep -A2 -m1 'panicked at' out || grep -m3 -E 'ERROR|SUMMARY' out || tail -5 out
-            grep -E -A1 '^ +[0-9]+: .*rx_' out | head -14 || true
+            sed -n '/stack backtrace/,/^note/p' out | head -45
           done
