@@ -39,6 +39,27 @@
     "macOS": {
       "signingIdentity": "-",
       "minimumSystemVersion": "11.0"
+    },
+    "longDescription": "Gets back deleted files, formatted and damaged drives, RAID arrays, locked drives and files hit by ransomware. Recovery never writes to the source drive.",
+    "license": "GPL-3.0-or-later",
+    "homepage": "https://diskwitness.openresilience.co.za",
+    "linux": {
+      "deb": {
+        "section": "utils",
+        "recommends": [
+          "pkexec | policykit-1",
+          "smartmontools"
+        ]
+      },
+      "rpm": {
+        "recommends": [
+          "polkit",
+          "smartmontools"
+        ]
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
     }
   }
 }

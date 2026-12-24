@@ -784,6 +784,7 @@ name = "diskwitness-gui"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "libc",
  "rx-ai",
  "rx-carve",
  "rx-crypt",

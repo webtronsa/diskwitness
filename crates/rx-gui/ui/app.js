@@ -125,14 +125,17 @@ function sourceIcon(s) {
   if (/\busb\b/i.test(s.detail) || /\busb\b|flash|\bsd card\b/i.test(s.title)) return "usb";
   return "disk";
 }
+/** This copy cannot read drives, and can start one that can. */
+const canElevate = () => !S.sys.is_admin && ["windows", "linux"].includes(S.sys.os);
+
 /** Renders a selectable grid of drives + "open image". Calls onPick(source). */
 function drivePicker(container, { onPick, kinds = ["disk", "volume", "image"], allowImage = true, elevateNotice = true, only = () => true, none = "", preselect = true }) {
   container.innerHTML = `<div class="drives">${'<div class="skeleton"></div>'.repeat(4)}</div>`;
   const render = (list) => {
     const items = [...list.filter((s) => kinds.includes(s.kind)), ...S.extraSources.filter((s) => kinds.includes(s.kind))].filter(only);
-    const needAdmin = elevateNotice && !S.sys.is_admin && S.sys.os === "windows";
+    const needAdmin = elevateNotice && canElevate();
     container.innerHTML = `
-      ${needAdmin ? `<div class="callout warn" style="margin-bottom:12px">${ico("lock")}<div><b>Run as administrator to read drives directly.</b> Windows only allows raw disk access to elevated programs. Disk images work without it. <a data-elev>Restart as administrator</a></div></div>` : ""}
+      ${needAdmin ? `<div class="callout warn" style="margin-bottom:12px">${ico("lock")}<div><b>Reading drives needs administrator rights.</b> Disk images work without them. <a data-elev>Restart as administrator</a></div></div>` : ""}
       <div class="drives">
         ${items.map((s, i) => `
           <button class="drive ${S.selected?.path === s.path ? "on" : ""}" data-i="${i}" title="${esc(s.path)}">
@@ -240,7 +243,7 @@ function renderAdmin() {
   $("#admin-box").innerHTML = `<div class="admin ${a ? "ok" : ""}">
     <b><span class="dot"></span>${a ? "Administrator" : "Standard user"}</b>
     ${a ? "Physical drives and volumes are available." : "Drive access needs elevation. Images and folders work now."}
-    ${a || S.sys.os !== "windows" ? "" : `<button class="btn sm" id="elev">${ico("bolt")} Restart as administrator</button>`}
+    ${!canElevate() ? "" : `<button class="btn sm" id="elev">${ico("bolt")} Restart as administrator</button>`}
   </div>`;
   const e = $("#elev");
   if (e) e.onclick = () => call("relaunch_admin");
@@ -354,7 +357,7 @@ PAGES.home = {
       const rest = ways.filter(([id]) => !r.fit.some((f) => f.id === id));
       root.innerHTML = `${steps(3)}
         <div class="card card-pad mt"><div class="row"><div class="tile blue">${ico(sourceIcon(src))}</div><div class="grow"><b>${esc(src.title)}</b><div class="muted small">${esc([src.detail, src.size ? bytes(src.size) : ""].filter(Boolean).join(" · "))}</div></div><button class="btn sm" data-back>Choose another drive</button></div>
-          ${r.error ? `<div class="callout bad mt">${ico("lock")}<div><b>This drive could not be opened.</b> ${esc(r.error)} ${!S.sys.is_admin && S.sys.os === "windows" ? `Windows needs administrator rights for this. <a data-elev>Restart as administrator</a>` : ""}</div></div>` : ""}
+          ${r.error ? `<div class="callout bad mt">${ico("lock")}<div><b>This drive could not be opened.</b> ${esc(r.error)} ${canElevate() ? `Reading drives needs administrator rights. <a data-elev>Restart as administrator</a>` : ""}</div></div>` : ""}
           ${r.notes.length ? `<div class="wizard-notes mt">${r.notes.map((n) => `<div class="${n.c}">${ico(n.icon)}<span>${esc(n.text)}</span></div>`).join("")}</div>` : ""}</div>
         ${best.length ? `<div class="section-title"><h2>Suggested for this drive</h2></div><div class="grid-3">${best.map(([f, w]) => card(w, f.why)).join("")}</div>` : ""}
         <div class="section-title"><h2>${best.length ? "Or choose what happened" : "What happened?"}</h2></div>
@@ -499,7 +502,7 @@ PAGES.health = {
   title: "Drive health",
   sub: "SMART and reliability counters for every drive, with a plain verdict. A failing drive should be imaged before anything else.",
   render(root) {
-    root.innerHTML = `<div class="row"><div class="muted small grow">${S.sys.os === "windows" && !S.sys.is_admin ? "Run as administrator to read wear, temperature and error counters." : ""}</div><button class="btn sm" data-r>${ico("refresh")} Refresh</button></div><div data-out class="mt"></div>`;
+    root.innerHTML = `<div class="row"><div class="muted small grow">${canElevate() ? "Restart as administrator to read wear, temperature and error counters." : ""}</div><button class="btn sm" data-r>${ico("refresh")} Refresh</button></div><div data-out class="mt"></div>`;
     const load = async () => {
       const o = $("[data-out]", root);
       o.innerHTML = `<div class="card card-pad row"><div class="spinner"></div> Asking the drives…</div>`;
@@ -1002,9 +1005,9 @@ function ransomKeystream(root) {
 // ============================================================ RECYCLE BIN
 PAGES.recycle = {
   title: "Recycle Bin",
-  sub: "Lists everything Windows recorded in the Recycle Bin, with original names, folders and deletion times.",
+  sub: "Lists everything Windows recorded in a drive’s Recycle Bin, with original names, folders and deletion times.",
   render(root) {
-    const dir = folderField("Recycle Bin folder", "C:\\$Recycle.Bin", "C:\\$Recycle.Bin");
+    const dir = folderField("Recycle Bin folder", "The $Recycle.Bin folder of a Windows drive", S.sys.os === "windows" ? "C:\\$Recycle.Bin" : "");
     const dest = folderField("Restore to", "Folder on another drive");
     root.innerHTML = `
       <div class="card card-pad"><div class="row" style="align-items:flex-end"><div class="grow">${dir.html}</div><button class="btn primary lg" data-scan>${ico("radar")} Scan</button></div>
@@ -1012,7 +1015,7 @@ PAGES.recycle = {
       <div data-out class="mt"></div>`;
     const getDir = dir.bind(root);
     loadSources().then((l) => {
-      $("[data-quick]", root).innerHTML = l.filter((s) => s.mount).map((s) => `<button class="chip" data-q="${esc(s.mount)}$Recycle.Bin">${ico("trash")} ${esc(s.title)}</button>`).join("");
+      $("[data-quick]", root).innerHTML = l.filter((s) => s.mount).map((s) => `<button class="chip" data-q="${esc(s.mount.replace(/([^\\/])$/, "$1/"))}$Recycle.Bin">${ico("trash")} ${esc(s.title)}</button>`).join("");
       $$("[data-q]", root).forEach((c) => (c.onclick = () => ($("input", root).value = c.dataset.q)));
     });
     $("[data-scan]", root).onclick = async () => {

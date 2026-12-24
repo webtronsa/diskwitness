@@ -1,0 +1,153 @@
+name: Linux app
+
+# Builds the .deb, .rpm and AppImage, installs them on several systems and
+# drives the app there. Release builds run this too.
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "crates/rx-gui/**"
+      - "tests/linux-app.py"
+      - ".github/workflows/linux-app.yml"
+      - "Cargo.lock"
+  push:
+    branches: [feature/linux-app]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # The oldest system it should run on: newer ones can run what this builds.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libfuse2 rpm patchelf xdg-utils
+      - name: Unit tests of the app
+        run: cargo test -p diskwitness-gui
+      - name: Install the Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+      - name: Build the packages
+        working-directory: crates/rx-gui
+        run: tauri build --bundles deb,rpm,appimage
+      - name: Collect and show them
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp target/release/bundle/{deb/*.deb,rpm/*.rpm,appimage/*.AppImage} out/
+          ls -l out
+          dpkg-deb -I out/*.deb; dpkg-deb -c out/*.deb
+          rpm -qip out/*.rpm; rpm -qp --requires out/*.rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diskwitness-linux
+          path: out/*
+          if-no-files-found: error
+
+  desktop:
+    name: use it (${{ matrix.os }}, ${{ matrix.kind }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        kind: [deb, AppImage]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: diskwitness-linux, path: out }
+      - name: Install
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y webkit2gtk-driver xvfb dbus-x11 imagemagick smartmontools dosfstools
+          if [ ${{ matrix.kind }} = deb ]; then
+            sudo apt-get install -y ./out/*.deb
+            echo "APP=/usr/bin/DiskWitness-App" >> $GITHUB_ENV
+          else
+            sudo apt-get install -y libfuse2 || sudo apt-get install -y libfuse2t64
+            chmod +x out/*.AppImage
+            echo "APP=$(realpath out/*.AppImage)" >> $GITHUB_ENV
+          fi
+          # A password cannot be typed here, so let this user pass.
+          echo 'polkit.addRule(function(a, s) { if (a.id == "org.freedesktop.policykit.exec" && s.user == "'$USER'") return polkit.Result.YES; });' | sudo tee /etc/polkit-1/rules.d/00-test.rules || true
+          sudo mkdir -p /etc/polkit-1/localauthority/50-local.d
+          printf '[test]\nIdentity=unix-user:%s\nAction=*\nResultAny=yes\nResultInactive=yes\nResultActive=yes\n' $USER | sudo tee /etc/polkit-1/localauthority/50-local.d/test.pkla
+          sudo systemctl restart polkit
+      - name: A disk only root may read
+        run: |
+          set -euxo pipefail
+          truncate -s 64M disk.img && mkfs.vfat -F 32 disk.img
+          D=$(sudo losetup -f --show disk.img)
+          sudo chown root:root $D && sudo chmod 600 $D
+          echo "D=$D" >> $GITHUB_ENV
+      - name: As an ordinary user
+        run: xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session python3 tests/linux-app.py user "$APP" shots
+      - name: Restart as administrator
+        if: always()
+        run: xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session python3 tests/linux-app.py relaunch "$APP" shots
+      - name: With the right to read drives
+        if: always()
+        run: |
+          R=+dac_override,+sys_admin,+sys_rawio
+          sudo setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups --inh-caps=$R --ambient-caps=$R -- \
+            env HOME="$HOME" USER="$USER" PATH="$PATH" xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session \
+            python3 tests/linux-app.py rights "$APP" shots $D
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-shots-${{ matrix.os }}-${{ matrix.kind }}
+          path: shots
+
+  install:
+    name: install it (${{ matrix.image }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:12", get: "apt-get update && apt-get install -y ./out/*.deb xvfb xauth dbus-x11 imagemagick procps" }
+          - { image: "debian:13", get: "apt-get update && apt-get install -y ./out/*.deb xvfb xauth dbus-x11 imagemagick procps" }
+          - { image: "ubuntu:26.04", get: "apt-get update && apt-get install -y ./out/*.deb xvfb xauth dbus-x11 imagemagick procps" }
+          - { image: "fedora:latest", get: "dnf install -y ./out/*.rpm xorg-x11-server-Xvfb xauth dbus-daemon ImageMagick procps-ng" }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: diskwitness-linux, path: out }
+      - name: Install, start and take a picture
+        run: |
+          cat > go.sh <<'X'
+          set -euxo pipefail
+          ${{ matrix.get }}
+          useradd -m tester; mkdir -p shots; chmod 777 shots
+          cat > /home/tester/run.sh <<'Y'
+          export LIBGL_ALWAYS_SOFTWARE=1
+          DiskWitness-App & app=$!
+          sleep 15
+          import -window root /w/shots/start.png
+          kill -0 $app && pgrep -af WebKitWebProcess
+          # A blank window has only a few colours.
+          n=$(identify -format %k /w/shots/start.png); echo "$n colours"; [ "$n" -gt 200 ]
+          kill $app
+          Y
+          su tester -c 'xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session bash -e /home/tester/run.sh'
+          X
+          docker run --rm --shm-size=1g -v $PWD:/w -w /w ${{ matrix.image }} bash go.sh
+      - name: Name for the picture
+        if: always()
+        run: echo "N=$(echo '${{ matrix.image }}' | tr : -)" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-shots-${{ env.N }}
+          path: shots

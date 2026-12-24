@@ -141,6 +141,25 @@ fn run(cmd: &str, args: &[&str]) -> Option<Vec<u8>> {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    // The Linux app holds the right to ask drives for their health, but does
+    // not give it to the programs it starts. This one needs it.
+    #[cfg(target_os = "linux")]
+    if cmd.ends_with("smartctl") {
+        use std::os::unix::process::CommandExt;
+        const DAC_OVERRIDE: libc::c_ulong = 1;
+        const SYS_RAWIO: libc::c_ulong = 17;
+        const SYS_ADMIN: libc::c_ulong = 21;
+        unsafe {
+            c.pre_exec(|| {
+                for right in [DAC_OVERRIDE, SYS_RAWIO, SYS_ADMIN] {
+                    // Fails without harm when the app does not hold it.
+                    let raise = libc::PR_CAP_AMBIENT_RAISE as libc::c_ulong;
+                    libc::prctl(libc::PR_CAP_AMBIENT, raise, right, 0, 0);
+                }
+                Ok(())
+            });
+        }
+    }
     c.output().ok().map(|o| o.stdout)
 }
 
@@ -222,8 +241,25 @@ $r = foreach ($d in Get-PhysicalDisk) {
         .collect()
 }
 
+/// Where smartctl is. Its folder is often missing from the search path of
+/// desktop programs.
+fn smartctl_path() -> String {
+    [
+        "/usr/sbin",
+        "/usr/local/sbin",
+        "/opt/homebrew/sbin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ]
+    .iter()
+    .map(|d| format!("{d}/smartctl"))
+    .find(|p| std::path::Path::new(p).is_file())
+    .unwrap_or("smartctl".into())
+}
+
 fn smartctl() -> Vec<DiskHealth> {
-    let Some(scan) = run("smartctl", &["--scan-open", "-j"]) else {
+    let cmd = smartctl_path();
+    let Some(scan) = run(&cmd, &["--scan-open", "-j"]) else {
         return vec![];
     };
     let scan: Value = serde_json::from_slice(&scan).unwrap_or(Value::Null);
@@ -232,7 +268,7 @@ fn smartctl() -> Vec<DiskHealth> {
         let Some(name) = dev["name"].as_str() else {
             continue;
         };
-        let Some(raw) = run("smartctl", &["-j", "-a", name]) else {
+        let Some(raw) = run(&cmd, &["-j", "-a", name]) else {
             continue;
         };
         let j: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);

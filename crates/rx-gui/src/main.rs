@@ -13,6 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 type CmdResult<T> = Result<T, String>;
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -75,11 +78,12 @@ struct SystemInfo {
 }
 
 fn is_admin() -> bool {
-    if cfg!(windows) {
-        FileSource::open(r"\\.\PhysicalDrive0").is_ok()
-    } else {
-        std::env::var("USER").map(|u| u == "root").unwrap_or(false)
-    }
+    #[cfg(target_os = "linux")]
+    return linux::is_admin();
+    #[cfg(windows)]
+    return FileSource::open(r"\\.\PhysicalDrive0").is_ok();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    std::env::var("USER").is_ok_and(|u| u == "root")
 }
 
 #[tauri::command]
@@ -125,6 +129,9 @@ fn wmi_json(query: &str) -> Vec<serde_json::Value> {
 #[tauri::command]
 async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
     blocking(|| {
+        #[cfg(target_os = "linux")]
+        let v = linux::drives();
+        #[cfg(not(target_os = "linux"))]
         let mut v = Vec::new();
         #[cfg(windows)]
         {
@@ -164,9 +171,9 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                 });
             }
         }
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         {
-            // Whole disks: /dev/disk0 (macOS) or /dev/sda, /dev/nvme0n1 (Linux).
+            // Whole disks, such as /dev/disk0.
             if let Ok(rd) = std::fs::read_dir("/dev") {
                 let mut names: Vec<String> = rd
                     .filter_map(Result::ok)
@@ -175,11 +182,7 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                     .collect();
                 names.sort();
                 for name in names {
-                    let raw = if cfg!(target_os = "macos") {
-                        format!("/dev/r{name}")
-                    } else {
-                        format!("/dev/{name}")
-                    };
+                    let raw = format!("/dev/r{name}");
                     let size = FileSource::open(&raw).map(|s| s.size()).unwrap_or(0);
                     v.push(SourceEntry {
                         path: raw,
@@ -193,8 +196,7 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
                 }
             }
             // Mounted volumes, for the file-level tools.
-            let vols = if cfg!(target_os = "macos") { "/Volumes" } else { "/media" };
-            if let Ok(rd) = std::fs::read_dir(vols) {
+            if let Ok(rd) = std::fs::read_dir("/Volumes") {
                 for e in rd.filter_map(Result::ok) {
                     let p = e.path();
                     v.push(SourceEntry {
@@ -214,20 +216,10 @@ async fn list_sources() -> CmdResult<Vec<SourceEntry>> {
     .await
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn is_whole_disk(n: &str) -> bool {
-    let digits_after = |p: &str| {
-        n.strip_prefix(p)
-            .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
-    };
-    if cfg!(target_os = "macos") {
-        digits_after("disk")
-    } else {
-        (n.len() == 3 && (n.starts_with("sd") || n.starts_with("vd")))
-            || digits_after("mmcblk")
-            || n.strip_prefix("nvme")
-                .is_some_and(|r| r.contains('n') && !r.contains('p'))
-    }
+    n.strip_prefix("disk")
+        .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[cfg(target_os = "macos")]
@@ -242,13 +234,6 @@ fn is_removable(name: &str) -> bool {
                     || (l.starts_with("Removable Media:") && l.ends_with("Removable"))
             })
         })
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn is_removable(name: &str) -> bool {
-    let sys = format!("/sys/block/{name}");
-    std::fs::read_to_string(format!("{sys}/removable")).is_ok_and(|s| s.trim() == "1")
-        || std::fs::canonicalize(&sys).is_ok_and(|p| p.to_string_lossy().contains("/usb"))
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -295,7 +280,7 @@ fn open_url(url: String) -> CmdResult<()> {
 }
 
 #[tauri::command]
-fn relaunch_admin(app: AppHandle) -> CmdResult<()> {
+async fn relaunch_admin(app: AppHandle) -> CmdResult<()> {
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().map_err(err)?;
@@ -313,7 +298,14 @@ fn relaunch_admin(app: AppHandle) -> CmdResult<()> {
         }
         Err("Elevation was cancelled".into())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        // Asking for the password can take a while; the window stays alive.
+        blocking(linux::relaunch).await?;
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = app;
         Err("Restart DiskWitness with sudo to read raw devices".into())
@@ -2902,6 +2894,8 @@ async fn evidence_activity(
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    linux::keep_rights_here();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Cancel::default())
