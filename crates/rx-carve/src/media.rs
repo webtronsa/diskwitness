@@ -170,6 +170,7 @@ pub(crate) fn all() -> Vec<Box<dyn Carver>> {
                         o,
                         &[
                             b"jP  ", b"ftyp", b"jp2h", b"jp2c", b"jp2i", b"uuid", b"xml ", b"uinf",
+                            b"rreq",
                         ],
                         b"jp2c",
                     )

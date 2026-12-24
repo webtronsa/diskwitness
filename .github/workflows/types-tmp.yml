@@ -53,6 +53,7 @@ jobs:
           mkdir s; find tika -path '*test-documents/*' -type f -size +0 -size -30M | grep -iE '\.(one|chm|pub|mpp|vsd|vsdx|xlsb|docm|xlsm|pptm|mobi|azw3|djvu|indd|idml|dxf|step|stp|stl|fbx|blend|eml|mbox|html|svg|kml|gpx|fb2|epub|enex|flac|aac|amr|mid|aif|aiff|ape|wv|caf|flv|ts|mpg|vob|rm|mxf|jp2|j2k|jxl|ps|eps|gz|tgz|bz2|xz|zst|lz4|tar|cab|wim|deb|rpm|ttf|otf|ttc|woff|woff2|kdbx|fit|cdr|srw|3fr|iiq|dcr|erf)$' > list
           find dwg/test -iname '*.dxf' -size -20M | head -40 >> list
           find assimp kp -type f -size +0 -size -30M | grep -iE '\.(fbx|dae|glb|blend|dxf|stl|step|3mf|kdbx)$' >> list
+          tail -c 400 assimp/test/models/FBX/transparentTest.fbx | xxd; xxd -l 40 assimp/test/models/FBX/transparentTest.fbx
           python3 - <<'P'
           import struct, glob
           for f in glob.glob('tika/**/testJPEG.jp2', recursive=True)[:1]:

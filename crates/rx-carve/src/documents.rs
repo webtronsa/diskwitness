@@ -187,7 +187,7 @@ pub(crate) fn all() -> Vec<Box<dyn Carver>> {
             ext: "stl",
             max: 4 * GB,
             skip: 0,
-            heads: &[b"solid "],
+            heads: &[b"solid ", b"solid\t"],
             find: |s, o| {
                 memmem::find(Reader::new(s, o).peek(0, 1024), b"facet")?;
                 closing_line(s, o, b"endsolid")
@@ -208,8 +208,16 @@ pub(crate) fn all() -> Vec<Box<dyn Carver>> {
             ext: "fbx",
             max: 16 * GB,
             skip: 0,
-            heads: &[b"Kaydara FBX Binary  \0\x1A\0"],
-            find: fbx,
+            heads: &[b"Kaydara FBX Binary  \0\x1A\0", b"; FBX "],
+            find: |s, o| {
+                if get(s, o, 1)?[0] == b'K' {
+                    return fbx(s, o);
+                }
+                // The older form is text.
+                let mut r = Reader::new(s, o);
+                memmem::find(r.peek(0, 4096), b"FBXHeaderExtension:")?;
+                Some(r.text_end(0, 4 * GB))
+            },
             kind: None,
         },
         Kind {
@@ -217,10 +225,10 @@ pub(crate) fn all() -> Vec<Box<dyn Carver>> {
             ext: "glb",
             max: 4 * GB,
             skip: 0,
-            heads: &[b"glTF\x02\0\0\0"],
+            heads: &[b"glTF\x02\0\0\0", b"glTF\x01\0\0\0"],
             find: |s, o| {
                 let h = get(s, o, 20)?;
-                (&h[16..20] == b"JSON").then(|| le32(&h, 8))
+                (&h[16..20] == b"JSON" || h[4] == 1 && h[16..20] == [0; 4]).then(|| le32(&h, 8))
             },
             kind: None,
         },
@@ -741,6 +749,7 @@ mod tests {
         part.extend([5; 10]);
         part.extend([6; 32]);
         d.extend(part);
+        d.resize(4 * 4096, 0);
         check(&d, "indd");
     }
 

@@ -140,7 +140,7 @@ pub(crate) fn all() -> Vec<Box<dyn Carver>> {
             ext: "rpm",
             max: 4 * GB,
             skip: 0,
-            heads: &[b"\xED\xAB\xEE\xDB\x03"],
+            heads: &[b"\xED\xAB\xEE\xDB\x03", b"\xED\xAB\xEE\xDB\x04"],
             find: rpm,
             kind: None,
         },
@@ -535,13 +535,50 @@ fn rpm(src: &dyn BlockSource, off: u64) -> Option<u64> {
     len.map(|n| files + n)
 }
 
+/// Where encrypted data in pieces of 16 bytes ends. It says so nowhere, but it
+/// uses all bytes about equally, and what comes after it seldom does.
+fn scrambled_end(r: &mut Reader, start: u64) -> Option<u64> {
+    let mut p = start;
+    while p < start + 64 * MB {
+        let n = (512 - p % 512) as usize;
+        let b = r.peek(p, n);
+        let mut seen = [false; 256];
+        b.iter().for_each(|b| seen[*b as usize] = true);
+        let kinds = seen.iter().filter(|s| **s).count();
+        match memchr::memmem::find(b, &[0; 12]) {
+            // Zeros fill the rest of its last sector.
+            Some(z) if z > 0 => {
+                let end = start + (p + z as u64 - start).next_multiple_of(16);
+                return (end <= r.left).then_some(end);
+            }
+            // Of 512 random bytes, about 220 are different.
+            None if b.len() == n && (n < 512 || kinds >= 180) => p += n as u64,
+            _ => return Some(p - (p - start) % 16),
+        }
+    }
+    None
+}
+
 fn keepass(src: &dyn BlockSource, off: u64) -> Option<u64> {
     let mut r = Reader::new(src, off);
-    // Version 3 has no length that shows without the password.
-    if le16(r.full(8, 4)?, 2) != 4 {
+    let version = le16(r.full(8, 4)?, 2);
+    if !(2..=4).contains(&version) {
         return None;
     }
     let mut p = 12;
+    if version < 4 {
+        loop {
+            let h = r.full(p, 3)?;
+            let (id, n) = (h[0], le16(h, 1));
+            if id > 10 {
+                return None;
+            }
+            p += 3 + n;
+            if id == 0 {
+                return scrambled_end(&mut r, p).filter(|e| *e > p);
+            }
+        }
+    }
     loop {
         let h = r.full(p, 5)?;
         let (id, n) = (h[0], le32(h, 1));
@@ -640,6 +677,16 @@ mod tests {
         k.extend([4; 32]);
         k.extend([0; 4]);
         check(&k, "kdbx");
+        // Before version 4 nothing says how long it is.
+        for pieces in [3, 61, 96, 200] {
+            let mut k =
+                b"\x03\xD9\xA2\x9A\x67\xFB\x4B\xB5\x01\0\x03\0\x02\x04\0abcd\0\x04\0\r\n\r\n"
+                    .to_vec();
+            k.extend(
+                (0..pieces * 4u32).flat_map(|i| crc32fast::hash(&i.to_le_bytes()).to_le_bytes()),
+            );
+            check(&k, "kdbx");
+        }
         let mut f = b"\x0E\x20\x54\x08\x64\0\0\0.FIT\x01\x02".to_vec();
         f.resize(116, 6);
         check(&f, "fit");
