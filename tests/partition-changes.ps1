@@ -42,10 +42,11 @@ function Test-Drive($what, $style) {
   "PASS $what"
 }
 # Other programs (a virus scanner, say) may hold a new volume for a moment.
+# Messages are taken as plain text: PowerShell would break their lines.
 function Invoke-Repair {
   foreach ($try in 1..10) {
     $ErrorActionPreference = 'Continue'
-    $out = & $bin repair @args 2>&1 | Out-String; $code = $LASTEXITCODE
+    $out = & $bin repair @args 2>&1 | ForEach-Object { "$_" } | Out-String -Width 4096; $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     if ($out -notmatch 'could not (lock|open) volume') { break }
     Start-Sleep 5
@@ -63,7 +64,7 @@ try {
   $open = [IO.File]::OpenRead("${letter}:\Documents\large.bin")
   $ErrorActionPreference = 'Continue'
   & $bin info $disk 2>&1 | Out-String | Write-Host
-  $out = & $bin repair convert $disk --to gpt --journal "$work\j" --yes 2>&1 | Out-String
+  $out = & $bin repair convert $disk --to gpt --journal "$work\j" --yes 2>&1 | ForEach-Object { "$_" } | Out-String -Width 4096
   $ErrorActionPreference = 'Stop'
   if ($out -notmatch 'could not lock') { throw "a drive with an open file: $out" }
   $open.Close()
