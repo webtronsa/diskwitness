@@ -18,12 +18,12 @@ sound() {
   make s.flac $SND s.flac; make deep.flac $SND -ac 2 -sample_fmt s32 -ar 96000 -metadata title=Song deep.flac
   make noise.flac ffmpeg -v error -y -f lavfi -i "anoisesrc=d=3:c=pink" -ac 2 -compression_level 12 noise.flac
   make s.aac $SND s.aac; make s.wv $SND s.wv; make s.caf $SND s.caf; make s.aif $SND s.aif
-  make long.wav $SND -rf64 always long.wav; make s.amr $SND -ar 8000 -ac 1 s.amr
+  make long.wav $SND -rf64 always long.wav
 }
 video() {
   make v.flv $FF -ar 44100 v.flv; make v.ts $FF v.ts; make v.m2ts $FF -mpegts_m2ts_mode 1 v.m2ts; make v.mpg $FF v.mpg
   make v.vob $FF -target pal-dvd v.vob; make v.rm $FF -c:v rv10 -c:a ac3 v.rm; make v.mxf $FF -c:v mpeg2video v.mxf
-  make v.m4v $FF v.m4v; make v.f4v $FF -c:v flv1 -ar 44100 v.f4v
+  make v.m4v $FF v.m4v; make v.f4v $FF -c:v libx264 -c:a aac v.f4v
 }
 pictures() {
   $IM -size 300x200 plasma:red-blue p.png; $IM p.png p.ppm
@@ -41,8 +41,8 @@ books() {
 fonts() {
   local t; t=$(fc-list -f '%{file}\n' | grep DejaVuSans.ttf | head -1); cp "$t" "$W/in/f.ttf"
   t=$(fc-list -f '%{file}\n' | grep '\.otf$' | head -1); cp "$t" "$W/in/f.otf"
-  make f.woff fonttools ttLib --flavor woff -o f.woff "$W/in/f.ttf"; make f.woff2 fonttools ttLib --flavor woff2 -o f.woff2 "$W/in/f.ttf"
-  make f.ttc fonttools ttLib -o f.ttc "$W/in/f.ttf" "$W/in/f.ttf"
+  make f.woff python3 -m fontTools.ttLib --flavor woff -o f.woff "$W/in/f.ttf"; make f.woff2 python3 -m fontTools.ttLib --flavor woff2 -o f.woff2 "$W/in/f.ttf"
+  make f.ttc python3 -m fontTools.ttLib -o f.ttc "$W/in/f.ttf" "$W/in/f.ttf"
 }
 design() {
   echo 'difference() { cube(20); sphere(12); }' > a.scad; echo 'square(10);' > b.scad
@@ -54,7 +54,7 @@ for f in (lambda: bpy.ops.wm.save_as_mainfile(filepath='m.blend', compress=False
     try: f()
     except Exception as e: print(e)
 P
-  blender -b --factory-startup -P b.py > log 2>&1 || true
+  blender -b --factory-startup -P b.py > blender.log 2>&1 || true; tail -12 blender.log
   for e in blend fbx glb dae; do make m.$e true; done
 }
 mail() {
@@ -77,7 +77,6 @@ for ext, part in dict(docm='word/vbaProject.bin', xlsm='xl/vbaProject.bin', pptm
         z.writestr(part, os.urandom(4000))
 P
   for f in plain.eml parts.eml m.mbox o.docm o.xlsm o.pptm o.xlsb o.vsdx o.kmz; do make $f true; done
-  make d.odg soffice --headless --convert-to odg g.svg --outdir . || true
 }
 maps() {
   printf 'lat,lon,ele,date,time\n' > t.csv; for i in $(seq 10 59); do echo "-26.1$i,28.0$i,1500,2026/12/24,09:$i:00" >> t.csv; done

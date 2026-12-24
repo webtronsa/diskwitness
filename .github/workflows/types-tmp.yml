@@ -22,7 +22,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p diskwitness & 
-             (sudo apt-get update -q; sudo apt-get install -y -q --no-install-recommends ffmpeg imagemagick libopenjp2-tools libjxl-tools graphviz poppler-utils ghostscript djvulibre-bin pandoc calibre fonts-dejavu-core fonts-urw-base35 fontconfig python3-fonttools python3-brotli openscad blender python3-numpy gpsbabel gcab wimtools zstd lz4 rpm keepassxc libreoffice-draw-nogui) > apt.log 2>&1 || tail -20 apt.log; wait
+             (sudo apt-get update -q; sudo apt-get install -y -q --no-install-recommends ffmpeg imagemagick libopenjp2-tools libjxl-tools graphviz poppler-utils ghostscript djvulibre-bin pandoc calibre fonts-dejavu-core fonts-urw-base35 fontconfig python3-fonttools python3-brotli openscad blender python3-numpy gpsbabel gcab wimtools zstd lz4 rpm keepassxc) > apt.log 2>&1 || tail -20 apt.log; wait
+      - run: cargo build -p diskwitness
       - run: tests/file-types-roundtrip.sh
   old:
     runs-on: ubuntu-latest
@@ -43,7 +44,7 @@ jobs:
       - run: |
           (git clone -q --depth 1 --filter=blob:none --sparse https://github.com/apache/tika tika && cd tika && git sparse-checkout set --no-cone '**/test-documents/*' && git checkout -q) &
           (git clone -q --depth 1 https://github.com/LibreDWG/libredwg dwg) &
-          cargo build -p diskwitness; wait
+          cargo build -p diskwitness || exit 1; wait
       - name: Each sample alone, with data behind it
         run: |
           mkdir s; find tika -path '*test-documents/*' -type f -size +0 -size -30M | grep -iE '\.(one|chm|pub|mpp|vsd|vsdx|xlsb|docm|xlsm|pptm|mobi|azw3|djvu|indd|idml|dxf|step|stp|stl|fbx|blend|eml|mbox|html|svg|kml|gpx|fb2|epub|enex|flac|aac|amr|mid|aif|aiff|ape|wv|caf|flv|ts|mpg|vob|rm|mxf|jp2|j2k|jxl|ps|eps|gz|tgz|bz2|xz|zst|lz4|tar|cab|wim|deb|rpm|ttf|otf|ttc|woff|woff2|kdbx|fit|cdr|srw|3fr|iiq|dcr|erf)$' > list

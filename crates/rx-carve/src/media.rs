@@ -617,7 +617,7 @@ fn mpeg(src: &dyn BlockSource, off: u64) -> Option<u64> {
     let mut r = Reader::new(src, off);
     let (mut p, mut packs) = (0, 0);
     loop {
-        let h = r.peek(p, 14);
+        let h = r.peek(p, 14).to_vec();
         if h.len() < 4 || h[..3] != [0, 0, 1] {
             break;
         }
@@ -626,7 +626,7 @@ fn mpeg(src: &dyn BlockSource, off: u64) -> Option<u64> {
             0xBA if h.len() < 14 => break,
             0xBA if h[4] >> 6 == 1 => p += 14 + (h[13] & 7) as u64,
             0xBA if h[4] >> 4 == 2 => p += 12,
-            0xBB..=0xFF if h.len() >= 6 && p + 6 + be16(h, 4) <= r.left => p += 6 + be16(h, 4),
+            0xBB..=0xFF if h.len() >= 6 && p + 6 + be16(&h, 4) <= r.left => p += 6 + be16(&h, 4),
             _ => break,
         }
         packs += 1;
