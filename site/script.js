@@ -34,62 +34,7 @@ document.querySelectorAll('[data-phase-bar]').forEach(bar => {
   if (label) label.textContent = `${passed} OF ${all.length} · ${percent}%`;
 });
 
-const slides = [...document.querySelectorAll('.hero-slide')];
-const dots = [...document.querySelectorAll('[data-carousel-to]')];
-const slideCount = document.querySelector('[data-slide-count]');
-const pauseButton = document.querySelector('[data-carousel-pause]');
-const carousel = document.querySelector('.hero-copy');
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-if (slides.length > 1 && carousel) {
-  let currentSlide = 0;
-  let timer = null;
-  let paused = reducedMotion;
-
-  const showSlide = index => {
-    currentSlide = (index + slides.length) % slides.length;
-    slides.forEach((slide, i) => {
-      const active = i === currentSlide;
-      slide.classList.toggle('is-active', active);
-      slide.setAttribute('aria-hidden', String(!active));
-      slide.inert = !active;
-    });
-    dots.forEach((dot, i) => {
-      const active = i === currentSlide;
-      dot.classList.toggle('is-active', active);
-      dot.setAttribute('aria-current', String(active));
-    });
-    if (slideCount) slideCount.textContent = String(currentSlide + 1).padStart(2, '0');
-  };
-
-  const stopTimer = () => {
-    window.clearInterval(timer);
-    timer = null;
-  };
-  const startTimer = () => {
-    stopTimer();
-    if (!paused && !document.hidden) timer = window.setInterval(() => showSlide(currentSlide + 1), 6500);
-  };
-
-  document.querySelector('[data-carousel-prev]')?.addEventListener('click', () => { showSlide(currentSlide - 1); startTimer(); });
-  document.querySelector('[data-carousel-next]')?.addEventListener('click', () => { showSlide(currentSlide + 1); startTimer(); });
-  dots.forEach(dot => dot.addEventListener('click', () => { showSlide(Number(dot.dataset.carouselTo)); startTimer(); }));
-  pauseButton?.addEventListener('click', () => {
-    paused = !paused;
-    pauseButton.setAttribute('aria-pressed', String(paused));
-    pauseButton.textContent = paused ? 'Play' : 'Pause';
-    if (paused) stopTimer(); else startTimer();
-  });
-  carousel.addEventListener('pointerenter', stopTimer);
-  carousel.addEventListener('pointerleave', startTimer);
-  carousel.addEventListener('focusin', stopTimer);
-  carousel.addEventListener('focusout', event => { if (!carousel.contains(event.relatedTarget)) startTimer(); });
-  document.addEventListener('visibilitychange', startTimer);
-  showSlide(0);
-  startTimer();
-}
-
-// Marks the menu entry of the section being read, as the app does for its pages.
+// Marks the menu entry of the section being read.
 const sections = [...document.querySelectorAll('.nav-item[href^="#"]')]
   .map(link => [link, document.querySelector(link.getAttribute('href'))]).filter(([, section]) => section)
   .sort((a, b) => a[1].offsetTop - b[1].offsetTop);
