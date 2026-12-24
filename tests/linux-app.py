@@ -144,6 +144,9 @@ if mode == "relaunch":
         new = {p: st for p, st in now.items() if p not in old}
         if new and not old & set(now):
             break
+    if not new:
+        print(js("return [...document.querySelectorAll('.toast')].map((t) => t.innerText)"))
+        print(subprocess.run(["ps", "-eo", "pid,ppid,stat,comm,wchan:20,args", "--forest"], capture_output=True, text=True).stdout[-5000:])
     check(new, "a new copy started")
     check(not old & set(running("DiskWitness")), "the old copy closed")
     time.sleep(3)
@@ -151,8 +154,11 @@ if mode == "relaunch":
     check(new, "the new copy keeps running")
     check(all(st["Uid"].split()[1] == str(os.getuid()) for st in new.values()), "it runs as the user, not as root")
     check(any(int(st["CapEff"], 16) >> 21 & 1 for st in new.values()), "it has the right to read drives")
-    check(all(int(st["CapAmb"], 16) == 0 for st in new.values() if int(st["CapEff"], 16)
-              and "AppRun" not in st["Name"]), "and passes it to nothing it starts")
+    # An AppImage also has a small program that only serves the files in it.
+    apps = [st for st in new.values() if st["Name"] == "DiskWitness-App"]
+    check(apps and all(int(st["CapAmb"], 16) == 0 for st in apps), "and passes it to nothing it starts")
+    web = [st for st in running("WebKitWebProces").values()]
+    check(web and all(int(st["CapEff"], 16) == 0 for st in web), "its web view has no extra rights")
     subprocess.run(["import", "-window", "root", str(shots / "relaunched.png")])
     for p in new:
         os.kill(p, 15)

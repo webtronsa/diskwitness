@@ -72,6 +72,12 @@ fn is_desktop_setting(name: &str) -> bool {
         || name.starts_with("XDG_")
 }
 
+/// A list of folders without those inside `own`.
+fn without_folder(list: &str, own: &str) -> String {
+    let keep = list.split(':').filter(|d| !d.starts_with(own));
+    keep.collect::<Vec<_>>().join(":")
+}
+
 /// Ask for the password, then start again with the right to read drives.
 /// Returns once the new window's program is running.
 pub fn relaunch() -> Result<(), String> {
@@ -116,8 +122,25 @@ pub fn relaunch() -> Result<(), String> {
         ])
         .arg("--")
         .arg(env);
+    // pkexec starts programs in root's folder.
+    if let Some(home) = std::env::var_os("HOME") {
+        let mut dir = std::ffi::OsString::from("--chdir=");
+        dir.push(home);
+        c.arg(dir);
+    }
+    // An AppImage points these at its own files, which the new copy brings
+    // itself, and which mean nothing to pkexec.
+    c.env_clear();
+    let own = std::env::var("APPDIR").unwrap_or_default();
     for (k, v) in std::env::vars_os() {
         if k.to_str().is_some_and(is_desktop_setting) {
+            let v = match v.to_str() {
+                Some(v) if !own.is_empty() => without_folder(v, &own).into(),
+                _ => v,
+            };
+            if v.is_empty() {
+                continue;
+            }
             let mut kv = k;
             kv.push("=");
             kv.push(v);
@@ -395,6 +418,18 @@ fn drives_in(block: &Path, udev: &Path, mounts: &str) -> Vec<SourceEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_copy_does_not_use_the_old_ones_files() {
+        let own = "/tmp/.mount_Disk12";
+        let path = "/tmp/.mount_Disk12/usr/bin:/usr/bin:/bin";
+        assert_eq!(without_folder(path, own), "/usr/bin:/bin");
+        assert_eq!(
+            without_folder("unix:path=/run/bus", own),
+            "unix:path=/run/bus"
+        );
+        assert_eq!(without_folder("/tmp/.mount_Disk12/x", own), "");
+    }
 
     #[test]
     fn rights_are_read_from_the_status() {

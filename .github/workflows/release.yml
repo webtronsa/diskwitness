@@ -11,6 +11,9 @@ on:
 
 permissions:
   contents: write
+  # For the signed record of where and from what each file was built.
+  id-token: write
+  attestations: write
 
 jobs:
   macos:
@@ -38,6 +41,11 @@ jobs:
           name: diskwitness-macos
           path: out/*.dmg
           if-no-files-found: error
+      - name: Signed record of this build
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: out/*
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
@@ -67,6 +75,11 @@ jobs:
           name: diskwitness-windows
           path: out/*
           if-no-files-found: error
+      - name: Signed record of this build
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: out/*
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
@@ -83,6 +96,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: diskwitness-linux, path: out }
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: out/*
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*

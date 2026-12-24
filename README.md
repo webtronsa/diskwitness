@@ -168,7 +168,7 @@ DiskWitness has not been independently validated or certified for court use. Use
 
 ## Build from source
 
-You need stable [Rust](https://rustup.rs), plus the MSVC build tools on Windows. On Linux the app also needs the GUI libraries listed in [ci.yml](.github/workflows/ci.yml).
+You need stable [Rust](https://rustup.rs), plus the MSVC build tools on Windows. On Linux the app also needs the GUI libraries listed in [linux-app.yml](.github/workflows/linux-app.yml).
 
 ```
 cargo build --release -p diskwitness
@@ -176,6 +176,10 @@ cargo test --workspace
 ```
 
 The first line builds the command only. The desktop app is in `crates/rx-gui`: with the [Tauri CLI](https://tauri.app) installed, run `cargo tauri build` from that folder.
+
+### Linux packages
+
+From the next version there are ready-made packages for 64-bit Intel and AMD computers: a `.deb` (Debian, Ubuntu, Mint), an `.rpm` (Fedora) and an AppImage. To read drives, choose **Restart as administrator**: the system asks for your password, and the app then keeps running as you, with only the extra right to read drives, so recovered files belong to you. That needs `pkexec` and `setpriv`, which most desktops have. Startup items and Windows boot repair are not in the Linux app.
 
 How the code is laid out, and the rules it follows: [docs/SOURCE.md](docs/SOURCE.md).
 

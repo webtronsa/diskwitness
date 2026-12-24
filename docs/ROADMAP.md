@@ -61,6 +61,7 @@ Modelled on what police and corporate examiners use (EnCase, FTK, X-Ways, Magnet
 - [x] BitLocker with the owner's password, recovery key or key file
 - [x] LUKS 1 and 2 with the owner's passphrase or key file
 - [x] Linux LVM volumes that lie in one piece on one disk
+- [ ] Linux app as .deb, .rpm and AppImage *(in the next version)*
 - [x] FileVault, with the owner's password or recovery key. Not the built-in drive of a Mac with a T2 or Apple chip, which only that Mac can open
 - [x] Resize, move and convert partitions, with a preview, an undo journal, and a way to finish after a power cut. Resizing moves the end of the partition; the volume inside is made bigger or smaller with its own system. Not for a drive you still want to recover files from
 - [x] Backup tapes and tape images: tar, LTFS, NTBackup and Backup Exec (MTF). Tested on images and a simulated drive, not yet on a physical one
