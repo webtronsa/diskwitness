@@ -24,6 +24,10 @@ echo AQAAKwDq | base64 -d > "$O/filesystems/ext3-inodes"
 # An ext4 volume with impossible group descriptors, and NTFS volumes with an impossible place and size of the file table.
 printf '\x02\0\0\xff\0\x40' > "$O/filesystems/ext4-descriptors"
 printf '\x07\0\0\x36\0\x37' > "$O/filesystems/ntfs-table-place"; printf '\x07\0\0\x40\0\x80' > "$O/filesystems/ntfs-record-size"
+# Found by the 24-hour run: an ext volume with an impossible record size, a UDF partition map that is too short, and an E01 section that claims to be enormous.
+echo AQAAAAAAAABYAP9Lkw== | base64 -d > "$O/filesystems/ext-record-size"
+echo RUMwMBUVFaHdAgD2ALhvFk5URVPNFcn/gsq7PhmlMHvyqwwsQGe8fgQrFluBPMsDc+xbVAfM0HaQRVhGQVQtQNPPpJWuXRQAAAAAAEVCRDBBMEEyLUI5RTUtNDQzMy04N0MwLTYUAAAAAAAAADhCNkI3MjY5OUM3AAAtEnl9LRIwBwAIAAkACgD//wwADQAOAA8AEAARABIAEwAUABUAFgAXxQH7jUh/ewAApKSEpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkfX19fX19fX19fX19fX0CAAAAfX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19pKSkpKSkpKSkpqSkpKSkpKSkABgAGQAaAAAEAEAAIQAAz/8AAAAABwb///+TAI7vMWN4eQ3sepjdNhptAP8AADYA/f8GAAcBAAAAAAAAAAAIAAkACgD//wwADQAOAA8ABQAAAAAAAAAAAAAAAAAAAAAAAAAAABoAGwDl5eXlHAAdABUAHwCpK078Kg== | base64 -d > "$O/filesystems/udf-map"
+echo RVZGCQ0K/wABAQAAAGhlYWRlcjIAAAAAAAAAAAD/AAAAAAAAAPIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI0Eyhl4nHWO4QqCQBCE56/3LslZUvYOvcSlUkJqpRc9ffW5WBQVPR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR3LzC17uzNzvy3k1CioVksXlGAALajAABqVcP/////cGTcggiMouXK87zWXR6oMznmXTDbmAAAAAAAAAAAAAAAEAAAAAAAAAH8Q2r4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP////////////////////////////////////////////////////////////////////////////8D////////////////////vUbaKv//AgAAAAAAAAAA | base64 -d > "$O/containers/ewf-section"
 truncate -s 1M small.raw; dd if=src/Docs/deep/a.bin of=small.raw conv=notrunc status=none
 qemu-img convert -O vmdk small.raw "$O/containers/a"; qemu-img convert -O vmdk -o subformat=streamOptimized small.raw "$O/containers/b"
 qemu-img convert -O qcow2 -o cluster_size=4096 small.raw "$O/containers/c"; qemu-img convert -c -O qcow2 -o cluster_size=4096 small.raw "$O/containers/d"
