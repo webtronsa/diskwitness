@@ -293,38 +293,149 @@ def partition(i):
 ICONS['partition'] = partition
 
 
-def hero():
+def camera(i):
+    i.base(YELLOW)
+    i.panel(-24, -4, 4, 48, 32, 14, SLATE, 5)
+    i.box(-9, -2, 36, 18, 10, 6, SLATE, 2)
+    i.face('y', -24, 10, 36, f'<rect x="3" y="4" width="9" height="5" rx="1.5" fill="{YELLOW}"/><circle cx="26" cy="17" r="12.5" fill="{WHITE}"/><circle cx="26" cy="17" r="10" fill="{BLUE}"/><circle cx="26" cy="17" r="6" fill="{CYAN}"/><circle cx="23" cy="14" r="2.4" fill="#fff"/>')
+    i.box(24, 18, 2, 7, 7, 7, PINK, 1)
+
+
+ICONS['camera'] = camera
+
+
+def bubble(i, x, y, z, col, art):
+    i.panel(x, y, z, 46, 30, 4, col, 7)
+    i.ext('y', [(x + 9, z + 1), (x + 19, z + 1), (x + 9, z - 7)], y, 4, col)
+    i.face('y', x, y + 4, z + 30, art)
+
+
+def picture(i):
+    i.panel(-25, 2, 2, 46, 36, 4, WHITE, 3)
+    i.face('y', -25, 6, 38, f'<rect x="4" y="4" width="38" height="28" rx="2" fill="#5cc8ff"/><circle cx="33" cy="11" r="4" fill="{YELLOW}"/><path d="M4 30V24l11-11 10 11 5-5 12 10v1a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" fill="{GREEN}"/>')
+
+
+def film(i):
+    i.panel(-26, -2, 0, 48, 34, 5, PINK, 5)
+    i.face('y', -26, 3, 34, '<path d="M19 9.5l15 7.5-15 8z" fill="#fff" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>')
+
+
+# Each scene of the slider is three pictures of the same size. The page stacks them at different depths.
+def layer(paint):
     i = Icon()
-    def group(cls, x, y, scale, draw):
-        i.raw(f'<g transform="translate({x} {y}) scale({scale})"><g class="{cls}">'); draw(); i.raw('</g></g>')
-    i.raw(f'<ellipse cx="0" cy="96" rx="150" ry="70" fill="{BLUE}" opacity=".35" filter="url(#glow)"/><ellipse cx="70" cy="70" rx="90" ry="60" fill="{VIOLET}" opacity=".35" filter="url(#glow)"/>')
-    i.raw('<g transform="translate(0 78) scale(3.1)">')
-    i.box(-46, -46, -8, 92, 92, 6, mix(DARK, BLUE, .35), 12); i.out.pop()
-    i.poly([i.p(a, b, -2) for a, b in rrect(-46, -46, 92, 92, 12)], i.grad('#2b4a9e', '#1b2350'))
-    i.face('z', -46, -46, -2, f'<rect x="4" y="4" width="84" height="84" rx="9" fill="{BLUE}" fill-opacity=".12" stroke="{CYAN}" stroke-width=".8"/><path d="M4 22H-12M4 66H-22M88 30h16M88 70h22M24 88v18M68 88v14" stroke="{CYAN}" stroke-width=".9" stroke-dasharray="3 2"/>')
-    hdd(i, -30, -30, 0, STEEL, 60, 60, 12)
-    i.raw('</g>')
-    a = 'M-30 40C-60-20-130-20-150-70M10 20C0-60-10-90-20-150M50 40c50-60 90-60 130-120M80 80c60-10 110-10 160-20M-80 90c-60 0-90 10-140 10'
-    i.raw(f'<path d="{a}" fill="none" stroke="{CYAN}" stroke-width="2" stroke-dasharray="4 7" stroke-linecap="round" opacity=".7" class="dash"/>')
-    group('f1', -165, -80, 2.0, lambda: folder(i, -20, -8, 0))
-    def pic():
-        i.panel(-25, 2, 2, 46, 36, 4, WHITE, 3)
-        i.face('y', -25, 6, 38, f'<rect x="4" y="4" width="38" height="28" rx="2" fill="#5cc8ff"/><circle cx="33" cy="11" r="4" fill="{YELLOW}"/><path d="M4 30V24l11-11 10 11 5-5 12 10v1a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" fill="{GREEN}"/>')
-    group('f2', 0, -150, 1.9, pic)
-    def vid():
-        i.panel(-26, -2, 0, 48, 34, 5, PINK, 5); i.face('y', -26, 3, 34, '<path d="M19 9.500l15 7.5-15 8z" fill="#fff" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>')
-    group('f3', 178, -76, 1.8, vid)
-    group('f2', 240, 70, 1.55, lambda: shield(i, -18, -2, 0, GREEN))
-    group('f3', -232, 96, 1.55, lambda: sheet(i, -15, 0, 0, WHITE, 30, 40, head=BLUE))
-    for cls, x, y, s, c in (('f1', 95, -178, 14, CYAN), ('f2', -95, -165, 11, PINK), ('f3', 268, -20, 12, YELLOW), ('f1', -262, 0, 12, VIOLET), ('f2', 120, -10, 9, ORANGE), ('f3', -100, 10, 9, GREEN)):
-        group(cls, x, y, 1, lambda: i.box(0, 0, 0, s, s, s, c, 2))
-    style = '<style>.f1,.f2,.f3{animation:f 6s ease-in-out infinite}.f2{animation-duration:7.5s;animation-delay:-2s}.f3{animation-duration:8.500s;animation-delay:-4s}.dash{animation:d 3s linear infinite}@keyframes f{50%{transform:translateY(-5px)}}@keyframes d{to{stroke-dashoffset:-22}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}</style><filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="42"/></filter>'
+
+    def at(x, y, scale, draw, cls=''):
+        i.raw(f'<g transform="translate({x} {y}) scale({scale})"><g class="{cls}">')
+        draw()
+        i.raw('</g></g>')
+    paint(i, at)
+    style = '<style>.f1,.f2,.f3{animation:f 6s ease-in-out infinite}.f2{animation-duration:7.5s;animation-delay:-2s}.f3{animation-duration:8.5s;animation-delay:-4s}.dash{animation:d 3s linear infinite}.blink{animation:b 1.6s ease-in-out infinite}@keyframes f{50%{transform:translateY(-5px)}}@keyframes d{to{stroke-dashoffset:-22}}@keyframes b{50%{opacity:.25}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}</style>'
     return i.svg('-300 -260 600 520', style)
 
 
+def ground(col, rim, a, b):
+    def paint(i, at):
+        i.raw(f'<ellipse cx="0" cy="96" rx="190" ry="86" fill="{col}" opacity=".5" filter="url(#wide)"/><filter id="wide" x="-50%" y="-60%" width="200%" height="220%"><feGaussianBlur stdDeviation="30"/></filter>')
+
+        def slab_():
+            i.box(-46, -46, -8, 92, 92, 6, mix(DARK, col, .35), 12)
+            i.out.pop()
+            i.poly([i.p(x, y, -2) for x, y in rrect(-46, -46, 92, 92, 12)], i.grad(a, b))
+            i.face('z', -46, -46, -2, f'<rect x="4" y="4" width="84" height="84" rx="9" fill="{col}" fill-opacity=".12" stroke="{rim}" stroke-width=".8"/><path class="dash" d="M4 22H-12M4 66H-22M88 30h16M88 70h22M24 88v18M68 88v14" stroke="{rim}" stroke-width=".9" stroke-dasharray="3 2"/>')
+        at(0, 78, 3.1, slab_)
+    return paint
+
+
+def wires(i, col, d):
+    i.raw(f'<path class="dash" d="{d}" fill="none" stroke="{col}" stroke-width="2" stroke-dasharray="4 7" stroke-linecap="round" opacity=".75"/>')
+
+
+def cubes(i, at, *items):
+    for k, (x, y, s, c) in enumerate(items):
+        at(x, y, 1, lambda: i.box(0, 0, 0, s, s, s, c, 2), f'f{k % 3 + 1}')
+
+
+def files_2(i, at):
+    at(0, 78, 3.1, lambda: hdd(i, -30, -30, 0, STEEL, 60, 60, 12))
+    wires(i, CYAN, 'M-30 40C-60-20-130-20-150-70M10 20C0-60-10-90-20-150M50 40c50-60 90-60 130-120M80 80c60-10 110-10 160-20M-80 90c-60 0-90 10-140 10')
+
+
+def files_3(i, at):
+    at(-165, -80, 2.0, lambda: folder(i, -20, -8, 0), 'f1')
+    at(0, -150, 1.9, lambda: picture(i), 'f2')
+    at(178, -76, 1.8, lambda: film(i), 'f3')
+    at(240, 70, 1.55, lambda: shield(i, -18, -2, 0, GREEN), 'f2')
+    at(-232, 96, 1.55, lambda: sheet(i, -15, 0, 0, WHITE, 30, 40, head=BLUE), 'f3')
+    cubes(i, at, (95, -178, 14, CYAN), (-95, -165, 11, PINK), (268, -20, 12, YELLOW), (-262, 0, 12, VIOLET))
+
+
+def ransom_2(i, at):
+    def paper():
+        sheet(i, -24, -20, 0, mix(WHITE, RED, .1), 38, 52, head=RED)
+        lock(i, -8, 8, 0, RED, 1.25)
+    at(10, 84, 3.5, paper)
+    wires(i, YELLOW, 'M-60 60c-60-10-90-40-120-90M80 70c50-10 80-40 110-90M-70 110c-60 10-90 10-130 0')
+
+
+def ransom_3(i, at):
+    at(-190, -70, 2.0, lambda: folder(i, -20, -8, 0, CYAN), 'f1')
+    at(205, -70, 2.1, lambda: shield(i, -18, -2, 0, GREEN), 'f2')
+    at(-225, 92, 1.5, lambda: sheet(i, -15, 0, 0, WHITE, 30, 40, head=GREEN), 'f3')
+    at(228, 86, 1.6, lambda: picture(i), 'f1')
+    cubes(i, at, (110, -185, 15, RED), (-70, -205, 12, ORANGE), (270, -5, 11, YELLOW), (-265, 0, 12, PINK), (-110, -140, 9, RED))
+
+
+def raid_2(i, at):
+    def stack():
+        for k, c in enumerate((SLATE, BLUE)):
+            slab(i, -30, -27, 1 + 15 * k, 60, 54, 12, c, YELLOW if k else '#b8ffe0')
+        i.face('z', -30, -27, 33, f'<rect class="blink" x="2" y="2" width="56" height="50" rx="4" fill="{GREEN}" fill-opacity=".18" stroke="{GREEN}" stroke-width="1.5" stroke-dasharray="4 3"/>')
+        slab(i, -30, -27, 52, 60, 54, 12, CYAN, '#b8ffe0')
+        slab(i, -30, -27, 67, 60, 54, 12, VIOLET, '#b8ffe0')
+    at(0, 92, 2.55, stack)
+    wires(i, GREEN, 'M90 10c50-6 70-30 100-60')
+
+
+def raid_3(i, at):
+    at(205, -40, 1.75, lambda: slab(i, -30, -27, 0, 60, 54, 12, GREEN, '#ffffff'), 'f1')
+    at(-215, -60, 1.9, lambda: folder(i, -20, -8, 0), 'f2')
+    at(-215, 100, 1.6, lambda: film(i), 'f3')
+    at(232, 104, 1.5, lambda: sheet(i, -15, 0, 0, WHITE, 30, 40, head=BLUE), 'f2')
+    cubes(i, at, (130, -165, 14, GREEN), (-125, -175, 12, CYAN), (268, 20, 11, YELLOW), (-268, 20, 12, VIOLET))
+
+
+def ai_2(i, at):
+    def core():
+        i.face('z', -44, -44, 0, ''.join(f'<path d="M{a} 5v78M5 {a}h78" stroke="#ffd36b" stroke-width="2.4" stroke-linecap="round"/>' for a in (29, 36.5, 44, 51.5, 59)))
+        i.box(-28, -28, 3, 56, 56, 13, VIOLET, 6)
+        i.box(-19, -19, 16, 38, 38, 4, mix(VIOLET, WHITE, .25), 5)
+        i.face('z', -19, -19, 20, '<path class="blink" d="M19 3l4.2 11.8L35 19l-11.8 4.2L19 35l-4.2-11.8L3 19l11.8-4.2z" fill="#fff"/>')
+    at(0, 78, 3.1, core)
+    wires(i, PINK, 'M0 10C0-50 0-90 0-120M-70 40c-50-20-80-50-110-90M70 40c50-20 80-50 110-90')
+
+
+def ai_3(i, at):
+    at(-185, -70, 2.0, lambda: bubble(i, -23, 0, 0, PINK, '<g fill="#fff"><circle cx="13" cy="15" r="3.4"/><circle cx="23" cy="15" r="3.4"/><circle cx="33" cy="15" r="3.4"/></g>'), 'f1')
+    at(5, -125, 2.0, lambda: bubble(i, -23, 0, 0, WHITE, f'<path d="M8 9h30M8 15h24M8 21h17" stroke="{VIOLET}" stroke-width="3" stroke-linecap="round"/>'), 'f2')
+    at(200, -60, 1.9, lambda: sheet(i, -15, 0, 0, WHITE, 30, 40, head=GREEN), 'f3')
+    at(215, 72, 1.5, lambda: lens(i, -18, 0, 36, CYAN), 'f1')
+    at(-222, 92, 1.5, lambda: picture(i), 'f2')
+    cubes(i, at, (110, -180, 14, YELLOW), (-105, -190, 12, CYAN), (270, 0, 12, PINK), (-268, 5, 11, ORANGE))
+
+
+SCENES = {
+    'files': (ground(BLUE, CYAN, '#2b4a9e', '#1b2350'), files_2, files_3),
+    'ransom': (ground(RED, ORANGE, '#8a2b4b', '#3a1a3f'), ransom_2, ransom_3),
+    'raid': (ground(GREEN, GREEN, '#1f7567', '#14323f'), raid_2, raid_3),
+    'ai': (ground(VIOLET, PINK, '#5a3bb0', '#271f5c'), ai_2, ai_3),
+}
+
 OUT.mkdir(exist_ok=True)
 for name, draw in ICONS.items():
-    icon = Icon(); draw(icon)
+    icon = Icon()
+    draw(icon)
     (OUT / f'{name}.svg').write_text(icon.svg('-62 -72 124 122'), 'utf-8', newline='\n')
-(OUT / 'hero.svg').write_text(hero(), 'utf-8', newline='\n')
-print(len(ICONS) + 1, 'drawings')
+for name, paints in SCENES.items():
+    for k, paint in enumerate(paints, 1):
+        (OUT / f'scene-{name}-{k}.svg').write_text(layer(paint), 'utf-8', newline='\n')
+print(len(ICONS), 'icons,', len(SCENES), 'scenes')
