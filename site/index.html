@@ -7,8 +7,8 @@
   <meta name="description" content="Free software that brings back deleted files and reads formatted or damaged drives on Windows and Mac. Recovery never writes to the source drive.">
   <title>DiskWitness — Free data recovery for Windows and Mac</title>
   <link rel="icon" href="mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261224e">
-  <script src="script.js?v=20261224e" defer></script>
+  <link rel="stylesheet" href="styles.css?v=20261224f">
+  <script src="script.js?v=20261224f" defer></script>
   <link rel="canonical" href="https://diskwitness.openresilience.co.za/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="DiskWitness">
@@ -90,7 +90,7 @@
       <div class="c-cyan"><b data-count="46">46</b><span>features in one app</span></div><div class="c-violet"><b data-count="8">8</b><span>kinds of drives, discs and tapes</span></div><div class="c-orange"><b data-count="19">19</b><span>ransomware families recognised</span></div><div class="c-green"><b>R0</b><span>with no paid version</span></div>
     </div></section>
 
-    <section class="stop-band"><div class="section-wrap stop-inner"><img class="iso" src="icons/failing.svg" alt="" width="92" height="92" loading="lazy"><div><h2>Lost a file? Stop using that drive now.</h2><p>Every new file can overwrite the one you want back, and so can ejecting the drive. Install DiskWitness on a different drive.</p></div></div></section>
+    <section class="stop-band"><div class="section-wrap stop-inner"><img class="iso" src="icons/failing.svg" alt="" width="92" height="92" loading="lazy"><div><h2>Lost a file? Stop using that drive now.</h2><p>Anything new written to it can overwrite the files you want back. Install DiskWitness on a different drive.</p></div></div></section>
 
     <section id="product-suite"><div class="section-wrap">
       <div class="section-heading"><p class="eyebrow">What it recovers</p><h2>What happened <em>to your files?</em></h2><p class="section-intro">Pick what fits. The app asks the same question when it starts, checks the drive and suggests a way to recover.</p></div>
@@ -212,7 +212,7 @@
             <a class="button button-dark download-button" href="downloads/DiskWitness_0.7.0_x64-setup.exe" download>Download for Windows <span>↓</span></a>
             <div class="download-meta"><span class="mono">SETUP.EXE · 4.1 MB</span><a class="mono" href="downloads/DiskWitness_0.7.0_x64_en-US.msi" download>MSI FOR IT DEPLOYMENT · 6.0 MB ↓</a></div>
             <details class="download-hash"><summary class="mono">SHA-256 CHECKSUMS</summary><code>7dbac57a866ea157492d6ccb29dca85d57cc52299311fa73b21de220cc09e5c9</code><small>setup.exe</small><code>fb0383dd1de2977c7c078391b3425e6fd5e171b2a7396330f32d761ce729c61d</code><small>.msi</small></details>
-            <p class="download-note">Not yet code-signed. If SmartScreen shows “Windows protected your PC”, choose <b>More info → Run anyway</b>.</p>
+            <p class="download-note">Not code-signed yet, so Windows may say “Windows protected your PC”. <a href="#check-download">Check the file</a> first. If it matches, choose <b>More info → Run anyway</b>.</p>
           </article>
           <article class="download-card">
             <div class="download-top"><img class="iso" src="icons/mac.svg" alt="" width="104" height="104" loading="lazy"><span class="phase-tag">UNIVERSAL · macOS 11+</span></div>
@@ -221,10 +221,18 @@
             <a class="button button-dark download-button" href="downloads/DiskWitness_0.7.0_universal.dmg" download>Download for Mac <span>↓</span></a>
             <div class="download-meta"><span class="mono">DMG · 10.7 MB</span></div>
             <details class="download-hash"><summary class="mono">SHA-256 CHECKSUM</summary><code>e4eb030b0f63320ecd4f703db2c5c8ee4aeafea5f25e5db74529c52baef3f7ed</code><small>.dmg</small></details>
-            <p class="download-note">Not yet notarised by Apple. On first launch, <b>right-click the app → Open</b>, then confirm.</p>
+            <p class="download-note">Not notarised by Apple yet, so macOS stops it the first time. <a href="#check-download">Check the file</a> first. If it matches, open the app once, then go to <b>System Settings → Privacy &amp; Security → Open Anyway</b>. On macOS 14 or older you can also right-click the app and choose <b>Open</b>.</p>
           </article>
         </div>
-      <p class="download-foot mono"><a href="https://github.com/webtronsa/diskwitness" rel="noopener">SOURCE CODE ON GITHUB ↗</a> · VERIFY A DOWNLOAD · WINDOWS: <code>Get-FileHash file</code> · MAC: <code>shasum -a 256 file</code></p>
+      <div class="download-check" id="check-download">
+        <h3>Check that your download is genuine</h3>
+        <p>The installers are made by GitHub from the public source code, not on someone’s own computer.</p>
+        <ol>
+          <li><b>Get the file’s fingerprint (SHA-256)</b><span>Windows, in PowerShell: <code>Get-FileHash .\DiskWitness_0.7.0_x64-setup.exe</code></span><span>Mac, in Terminal: <code>shasum -a 256 DiskWitness_0.7.0_universal.dmg</code></span></li>
+          <li><b>Compare it in two places</b><span>It must match the checksum above and the one on the <a href="https://github.com/webtronsa/diskwitness/releases/tag/v0.7.0" rel="noopener">GitHub release page</a>, which is separate from this website. If either differs, delete the file.</span></li>
+          <li><b>See how it was made</b><span>Read the <a href="https://github.com/webtronsa/diskwitness/actions/runs/51427207368" rel="noopener">public record of the build</a> and the <a href="https://github.com/webtronsa/diskwitness" rel="noopener">source code</a> it was made from.</span></li>
+        </ol>
+      </div>
     </div></section>
 
     <section id="principles"><div class="section-wrap">
