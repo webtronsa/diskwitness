@@ -496,14 +496,14 @@ mod tests {
                     "/dev/sdaa · Disk · 0 partition(s)",
                     None
                 ),
+                ("/dev/sda1", "sda1", "ext4 · /", Some("/")),
+                ("/dev/sda2", "My files", "NTFS · not mounted", None),
                 (
                     "/dev/mapper/vg-home",
                     "vg-home",
                     "Btrfs · /home/my data",
                     Some("/home/my data")
                 ),
-                ("/dev/sda1", "sda1", "ext4 · /", Some("/")),
-                ("/dev/sda2", "My files", "NTFS · not mounted", None),
                 ("/dev/sdaa", "sdaa", "FAT · not mounted", None),
             ]
         );
