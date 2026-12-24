@@ -10,7 +10,7 @@ Deleted files, formatted and damaged drives, RAID, locked drives and ransomware.
 </p>
 
 > [!WARNING]
-> **Lost a file? Stop using that drive now.** Even ejecting it can overwrite deleted data. Install DiskWitness on a *different* drive, and save recovered files to a different drive.
+> **Lost a file? Stop using that drive now.** Anything new written to it can overwrite deleted files. Install DiskWitness on a *different* drive, and save recovered files to a different drive.
 
 [![CI](https://github.com/webtronsa/diskwitness/actions/workflows/ci.yml/badge.svg)](https://github.com/webtronsa/diskwitness/actions/workflows/ci.yml)
 [![License: GPL v3 or later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
@@ -23,7 +23,7 @@ Recovery never writes to the source drive, and nothing about your drive or files
 
 ## Get your files back
 
-1. [Download DiskWitness](https://diskwitness.openresilience.co.za/#download) and install it on another drive. The builds are not code-signed yet, so Windows and macOS show a warning the first time. The download page has SHA-256 checksums and explains the warning.
+1. [Download DiskWitness](https://diskwitness.openresilience.co.za/#download) and install it on another drive. The builds are not code-signed yet, so Windows and macOS show a warning the first time. The download page explains the warning and [how to check that a file is genuine](https://diskwitness.openresilience.co.za/#check-download).
 2. If the drive is failing, copy it first and scan the copy.
 3. Open the app. It asks which drive to look at, checks it without writing to it, and suggests a way to recover.
 4. Scan for deleted files. If yours is not listed, run a deep scan: it finds files by their contents, usually without their names.
