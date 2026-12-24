@@ -29,25 +29,25 @@ pub fn all() -> Vec<Box<dyn Carver>> {
 }
 
 /// Bytes at `off`, only if all of them are there.
-fn get(src: &dyn BlockSource, off: u64, len: usize) -> Option<Vec<u8>> {
+pub(crate) fn get(src: &dyn BlockSource, off: u64, len: usize) -> Option<Vec<u8>> {
     src.read_vec(off, len).ok().filter(|b| b.len() == len)
 }
-fn le16(b: &[u8], o: usize) -> u64 {
+pub(crate) fn le16(b: &[u8], o: usize) -> u64 {
     b.get(o..o + 2)
         .map_or(0, |s| u16::from_le_bytes(s.try_into().unwrap()) as u64)
 }
-fn le32(b: &[u8], o: usize) -> u64 {
+pub(crate) fn le32(b: &[u8], o: usize) -> u64 {
     b.get(o..o + 4)
         .map_or(0, |s| u32::from_le_bytes(s.try_into().unwrap()) as u64)
 }
-fn le64(b: &[u8], o: usize) -> u64 {
+pub(crate) fn le64(b: &[u8], o: usize) -> u64 {
     b.get(o..o + 8)
         .map_or(0, |s| u64::from_le_bytes(s.try_into().unwrap()))
 }
-fn be32(b: &[u8], o: usize) -> u64 {
+pub(crate) fn be32(b: &[u8], o: usize) -> u64 {
     (le32(b, o) as u32).swap_bytes() as u64
 }
-fn be16(b: &[u8], o: usize) -> u64 {
+pub(crate) fn be16(b: &[u8], o: usize) -> u64 {
     (le16(b, o) as u16).swap_bytes() as u64
 }
 fn within(src: &dyn BlockSource, off: u64, len: u64, max: u64) -> Option<u64> {
@@ -87,7 +87,7 @@ macro_rules! carver {
 // ---------------------------------------------------------------- TIFF and camera RAW
 carver!(
     Tiff,
-    "TIFF and camera RAW (CR2/NEF/ARW/DNG/ORF/RW2/PEF)",
+    "TIFF and camera RAW (CR2/NEF/ARW/DNG/ORF/RW2/PEF/SRW/3FR/IIQ)",
     "tif",
     1024 * MB,
     [b"II*\0", b"MM\0*", b"IIU\0", b"IIRO", b"IIRS"]
@@ -98,6 +98,8 @@ struct TiffInfo {
     picture: bool,
     make: String,
     dng: bool,
+    /// The unprocessed values of a camera's sensor.
+    sensor: bool,
 }
 
 impl Tiff {
@@ -111,6 +113,7 @@ impl Tiff {
             picture: false,
             make: String::new(),
             dng: false,
+            sensor: false,
         };
         let mut todo = vec![n32(&h, 4)];
         let mut seen = std::collections::HashSet::new();
@@ -175,6 +178,7 @@ impl Tiff {
                         let b = get(src, off + n32(e, 8), n as usize)?;
                         info.make = String::from_utf8_lossy(&b).to_uppercase();
                     }
+                    0x106 => info.sensor |= values().first() == Some(&32803),
                     0xC612 => info.dng = true,
                     _ => {}
                 }
@@ -199,6 +203,7 @@ impl Tiff {
         let h = get(src, off, 12)?;
         let i = Self::walk(src, off)?;
         Some(match &h[2..4] {
+            b"U\0" if i.make.starts_with("LEICA") => "rwl",
             b"U\0" => "rw2",
             b"RO" | b"RS" => "orf",
             _ if &h[8..10] == b"CR" => "cr2",
@@ -207,6 +212,15 @@ impl Tiff {
             _ if i.make.starts_with("SONY") => "arw",
             _ if i.make.starts_with("PENTAX") => "pef",
             _ if i.make.starts_with("OLYMPUS") => "orf",
+            // These makers' pictures are often plain TIFF as well.
+            _ if !i.sensor => return None,
+            _ if i.make.starts_with("SAMSUNG") => "srw",
+            _ if i.make.starts_with("HASSELBLAD") => "3fr",
+            _ if i.make.starts_with("LEICA") => "rwl",
+            _ if i.make.starts_with("PHASE ONE") || i.make.starts_with("LEAF") => "iiq",
+            _ if i.make.starts_with("KODAK") || i.make.starts_with("EASTMAN KODAK") => "dcr",
+            _ if i.make.starts_with("SEIKO EPSON") => "erf",
+            _ if i.make.starts_with("MAMIYA") => "mef",
             _ => "tif",
         })
     }
@@ -287,7 +301,7 @@ impl Psd {
 // ---------------------------------------------------------------- older Office, Outlook messages, installers
 carver!(
     Ole,
-    "Office 97-2003 (DOC/XLS/PPT), MSG, MSI",
+    "Office 97-2003 (DOC/XLS/PPT/PUB/MPP), MSG, MSI",
     "ole",
     2048 * MB,
     [b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"]
@@ -334,7 +348,7 @@ impl Ole {
     fn kind(src: &dyn BlockSource, off: u64, _: u64) -> Option<&'static str> {
         let (sector, t) = Self::table(src, off)?;
         let mut s = le32(&get(src, off, 512)?, 48);
-        let mut names = Vec::new();
+        let (mut names, mut project) = (Vec::new(), false);
         for _ in 0..64 {
             if s >= 0xFFFF_FFFA {
                 break;
@@ -349,6 +363,7 @@ impl Ole {
                 if names.is_empty() && e[80..84] == [0x84, 0x10, 0x0C, 0] {
                     return Some("msi");
                 }
+                project |= names.is_empty() && e[80..84] == [0x3A, 0x8F, 0xB7, 0x74];
                 names.push(String::from_utf16_lossy(&u));
             }
             s = le32(&t, s as usize * 4);
@@ -364,6 +379,10 @@ impl Ole {
             "msg"
         } else if has("VisioDocument") {
             "vsd"
+        } else if has("Quill") {
+            "pub"
+        } else if project {
+            "mpp"
         } else {
             "ole"
         })
@@ -1164,13 +1183,13 @@ mod tests {
                 x as u8
             })
             .collect();
-        let heads: Vec<&[u8]> = crate::default_carvers()
+        let heads: Vec<(usize, &[u8])> = crate::default_carvers()
             .iter()
-            .flat_map(|c| c.headers())
-            .copied()
+            .flat_map(|c| c.headers().iter().map(|h| (c.skip(), *h)))
             .collect();
         for (i, at) in (0..d.len() - 512).step_by(512).enumerate() {
-            put(&mut d, at, heads[i % heads.len()]);
+            let (skip, head) = heads[i % heads.len()];
+            put(&mut d, at + skip, head);
         }
         scan_bytes(&d, 512);
     }
