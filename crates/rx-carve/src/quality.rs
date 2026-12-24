@@ -75,6 +75,31 @@ pub fn check(src: &dyn BlockSource, hit: &Hit) -> Quality {
     if kind == "ISO-BMFF" {
         return movie(src, hit.offset, hit.len);
     }
+    if kind == "FLAC" {
+        return match crate::media::flac(src, hit.offset) {
+            Some(f) if f.whole => complete(format!(
+                "all {} pieces of sound match their checksums",
+                f.frames
+            )),
+            Some(f) if f.frames > 0 => damaged(format!(
+                "the sound breaks off after {} good pieces",
+                f.frames
+            )),
+            _ => cannot_tell("it says nothing about its sound"),
+        };
+    }
+    if kind == "gzip" {
+        // Its length is only found by unpacking all of it.
+        return complete("what it holds unpacks and matches its checksum");
+    }
+    if kind == "TAR" {
+        let last = src.read_vec(hit.offset + hit.len.saturating_sub(512), 512);
+        return if last.is_ok_and(|b| b.iter().all(|b| *b == 0)) {
+            cannot_tell("it is whole in shape, but its files have no checksums")
+        } else {
+            damaged("it breaks off; the files before that point can be unpacked")
+        };
+    }
     if !matches!(
         kind,
         "JPEG" | "PNG" | "GIF" | "ZIP" | "PDF" | "7-Zip" | "Ogg"

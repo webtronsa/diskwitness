@@ -4,10 +4,14 @@
 //! carved files are not padded with trailing garbage.
 
 pub mod classify;
+mod documents;
 pub mod formats;
 pub mod join;
 mod jpeg;
+mod kind;
+mod media;
 mod more;
+mod packed;
 pub mod quality;
 mod unpack;
 
@@ -28,8 +32,18 @@ pub enum Parse {
 pub trait Carver: Send + Sync {
     fn name(&self) -> &'static str;
     fn ext(&self) -> &'static str;
-    /// Header patterns that must appear at the start of the file.
+    /// Header patterns, one of which must appear in the file, `skip` bytes
+    /// from its start.
     fn headers(&self) -> &'static [&'static [u8]];
+    /// Where in the file the header patterns stand.
+    fn skip(&self) -> usize {
+        0
+    }
+    /// Does this look like the start of such a file?
+    fn starts(&self, data: &[u8]) -> bool {
+        data.get(self.skip()..)
+            .is_some_and(|d| self.headers().iter().any(|h| d.starts_with(h)))
+    }
     /// Largest file this carver will accept.
     fn max_len(&self) -> u64;
     /// Find the file's length. The default grows an in-memory window and
@@ -95,7 +109,48 @@ impl Default for ScanOptions {
 pub fn default_carvers() -> Vec<Box<dyn Carver>> {
     let mut v = formats::all();
     v.extend(more::all());
+    v.extend(media::all());
+    v.extend(documents::all());
+    v.extend(packed::all());
     v
+}
+
+/// Finds the carvers that may know the data at a place, by one byte of it, so
+/// that a scan does not slow down with every format added.
+struct Index {
+    /// Place of the byte, and for each value of it the carvers, by number.
+    by_place: Vec<(usize, Vec<Vec<usize>>)>,
+}
+impl Index {
+    fn new(carvers: &[Box<dyn Carver>]) -> Self {
+        let mut by_place: Vec<(usize, Vec<Vec<usize>>)> = Vec::new();
+        for (n, c) in carvers.iter().enumerate() {
+            let at = match by_place.iter().position(|(p, _)| *p == c.skip()) {
+                Some(i) => i,
+                None => {
+                    by_place.push((c.skip(), vec![Vec::new(); 256]));
+                    by_place.len() - 1
+                }
+            };
+            for h in c.headers() {
+                let list = &mut by_place[at].1[h[0] as usize];
+                if list.last() != Some(&n) {
+                    list.push(n);
+                }
+            }
+        }
+        Self { by_place }
+    }
+    /// Carvers whose header is at the start of `data`, in their usual order.
+    fn find(&self, carvers: &[Box<dyn Carver>], data: &[u8], out: &mut Vec<usize>) {
+        out.clear();
+        for (place, table) in &self.by_place {
+            let Some(b) = data.get(*place) else { continue };
+            let list = table[*b as usize].iter();
+            out.extend(list.filter(|n| carvers[**n].starts(data)));
+        }
+        out.sort_unstable();
+    }
 }
 
 /// Scan a source for files. `on_hit` is called for each validated hit;
@@ -137,10 +192,11 @@ pub fn scan_all(
     const CHUNK: u64 = 4 << 20;
     let max_hdr = carvers
         .iter()
-        .flat_map(|c| c.headers())
-        .map(|h| h.len())
+        .flat_map(|c| c.headers().iter().map(|h| c.skip() + h.len()))
         .max()
         .unwrap_or(1) as u64;
+    let index = Index::new(carvers);
+    let mut known = Vec::new();
     let end = opts.end.unwrap_or(src.size()).min(src.size());
     let align = opts.align.max(1);
     let mut pos = opts.start.div_ceil(align) * align;
@@ -164,10 +220,8 @@ pub fn scan_all(
             let at = &buf[i as usize..];
             let mut advanced = None;
             let mut miss = None;
-            for c in carvers {
-                if !c.headers().iter().any(|h| at.starts_with(h)) {
-                    continue;
-                }
+            index.find(carvers, at, &mut known);
+            for c in known.iter().map(|n| &carvers[*n]) {
                 if let Some(len) = c.length(src, pos + i) {
                     let h = Hit {
                         offset: pos + i,

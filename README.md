@@ -33,7 +33,7 @@ Recovery never writes to the source drive, and nothing about your drive or files
 
 **Get files back**
 - Recovers deleted files with their names, folders and dates.
-- Finds files by content when the filesystem is gone, for example after a format: 26 file families, from photos and camera RAW to Office files, mailboxes and virtual machine disks. Each is marked complete, damaged or cannot tell, with the reason.
+- Finds files by content when the filesystem is gone, for example after a format: 72 file families, from photos, video and music to Office files, e-mail, books, drawings, password databases and virtual machine disks. Each is marked complete, damaged or cannot tell, with the reason.
 - Can join JPEG, PNG, ZIP and Office files that lie in two pieces, where the file itself proves the join is right. In our tests that worked for all PNG and ZIP-based files within reach and 40% of JPEG photos, with no wrong joins.
 - Reads Windows shadow copies from any drive or image, and shows the drive as it was on that day. It also looks for shadow copies that were deleted.
 - After [ransomware](#ransomware), recovers what does not need the attacker's key.

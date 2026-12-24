@@ -12,7 +12,7 @@ on:
       - ".github/workflows/linux-app.yml"
       - "Cargo.lock"
   push:
-    branches: [feature/linux-app]
+    branches: [feature/version-next]
 
 permissions:
   contents: read

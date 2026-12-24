@@ -133,16 +133,17 @@ pub fn verify(ext: &str, data: &[u8]) -> bool {
         magic::HeaderCheck::Matches => {}
         _ => return false,
     }
+    // Text may begin with anything, also like a web page or a mail.
+    if magic::is_text_ext(ext) {
+        return true;
+    }
     // If a structural carver knows this header, it must also accept the file.
     let src = rx_media::MemSource {
         name: "decrypted".into(),
         data: data.to_vec(),
     };
     let carvers = rx_carve::default_carvers();
-    let mut known = carvers
-        .iter()
-        .filter(|c| c.headers().iter().any(|h| data.starts_with(h)))
-        .peekable();
+    let mut known = carvers.iter().filter(|c| c.starts(data)).peekable();
     if known.peek().is_none() {
         return true;
     }

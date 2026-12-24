@@ -18,6 +18,8 @@ The website shows the same state, in the feature lists of `site/index.html`: cha
 - [x] FAT12/16/32 deleted entries with LFN rebuild
 - [x] exFAT deleted file sets
 - [x] 15 more carvers: TIFF and camera RAW, DOC/XLS/PPT/MSG (OLE2), PST/OST, RAR, MP3, OGG, MKV, VMDK/VHDX/QCOW2 and others
+- [x] 46 more carvers: FLAC, AAC, MPEG, AVCHD, FLV, MXF, JPEG 2000, JPEG XL, SVG, HTML, e-mail, Kindle, InDesign, DXF, STEP, Blender, fonts, TAR, GZ, XZ, ZSTD, CAB, KeePass and others *(in the next version)*
+- [ ] AutoCAD DWG, OneNote files saved by Microsoft 365, binary STL
 - [x] SMART / NVMe health
 - [x] Surface scan
 - [x] Tauri GUI: scan pages, hex view, reports

@@ -276,6 +276,10 @@ impl Carver for Zip {
                 (b"opendocument.spreadsheet", "ods"),
                 (b"opendocument.presentation", "odp"),
                 (b"epub+zip", "epub"),
+                (b"opendocument.graphics", "odg"),
+                (b"image/openraster", "ora"),
+                (b"application/x-krita", "kra"),
+                (b"indesign-idml-package", "idml"),
             ] {
                 if memmem::find(&head, kind).is_some() {
                     return ext;
@@ -286,11 +290,21 @@ impl Carver for Zip {
         let n = len.min(4 * MB);
         let list = src.read_vec(off + len - n, n as usize).unwrap_or_default();
         for (name, ext) in [
-            (&b"word/document"[..], "docx"),
+            // With macros first: the rest of the list is the same.
+            (&b"word/vbaProject.bin"[..], "docm"),
+            (b"xl/workbook.bin", "xlsb"),
+            (b"xl/vbaProject.bin", "xlsm"),
+            (b"ppt/vbaProject.bin", "pptm"),
+            (b"word/document", "docx"),
             (b"xl/workbook", "xlsx"),
             (b"ppt/presentation", "pptx"),
             (b"AndroidManifest.xml", "apk"),
             (b"META-INF/MANIFEST.MF", "jar"),
+            (b"visio/document.xml", "vsdx"),
+            (b"3D/3dmodel.model", "3mf"),
+            (b"content/riffData.cdr", "cdr"),
+            (b"doc.kml", "kmz"),
+            (b".app/Info.plist", "ipa"),
         ] {
             if memmem::find(&list, name).is_some() {
                 return ext;
@@ -564,6 +578,8 @@ impl Carver for Mp4 {
             b"avif" => "avif",
             b"crx " => "cr3",
             b"M4A " | b"M4B " => "m4a",
+            b"M4V " | b"M4VH" | b"M4VP" => "m4v",
+            b"f4v " | b"F4V " => "f4v",
             b"3gp4" | b"3gp5" | b"3gp6" | b"3g2a" => "3gp",
             _ => "mp4",
         }
@@ -574,7 +590,7 @@ impl Carver for Mp4 {
 pub struct Riff;
 impl Carver for Riff {
     fn name(&self) -> &'static str {
-        "RIFF (WAV/AVI/WEBP)"
+        "RIFF (WAV/AVI/WEBP/CDR)"
     }
     fn ext(&self) -> &'static str {
         "riff"
@@ -590,7 +606,8 @@ impl Carver for Riff {
         if h.len() < 12 {
             return None;
         }
-        if !matches!(&h[8..12], b"WAVE" | b"AVI " | b"WEBP" | b"RMID" | b"ACON") {
+        let draw = h[8..11].eq_ignore_ascii_case(b"CDR");
+        if !draw && !matches!(&h[8..12], b"WAVE" | b"AVI " | b"WEBP" | b"RMID" | b"ACON") {
             return None;
         }
         let len = le32(&h, 4) as u64 + 8;
@@ -602,6 +619,7 @@ impl Carver for Riff {
             b"AVI " => "avi",
             b"WEBP" => "webp",
             b"RMID" => "rmi",
+            t if t.get(..3).is_some_and(|t| t.eq_ignore_ascii_case(b"CDR")) => "cdr",
             _ => "ani",
         }
     }

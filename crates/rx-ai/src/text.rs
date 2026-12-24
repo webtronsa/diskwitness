@@ -12,10 +12,16 @@ pub fn kind_by_name(path: &Path) -> &'static str {
         .to_ascii_lowercase();
     match ext.as_str() {
         "jpg" | "jpeg" | "png" | "gif" | "bmp" | "heic" | "webp" | "tif" | "tiff" | "cr2"
-        | "nef" | "arw" | "dng" | "psd" | "svg" => "photo or picture",
-        "mp4" | "mov" | "avi" | "mkv" | "wmv" | "m4v" | "3gp" | "webm" => "video",
-        "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" => "sound",
-        "zip" | "rar" | "7z" | "gz" | "tar" | "cab" => "archive",
+        | "nef" | "arw" | "dng" | "psd" | "svg" | "cr3" | "raf" | "orf" | "rw2" | "pef" | "srw"
+        | "3fr" | "rwl" | "iiq" | "avif" | "jp2" | "j2k" | "jxl" | "eps" | "psb" => {
+            "photo or picture"
+        }
+        "mp4" | "mov" | "avi" | "mkv" | "wmv" | "m4v" | "3gp" | "webm" | "mpg" | "mpeg" | "vob"
+        | "m2ts" | "mts" | "flv" | "f4v" | "ogv" | "mxf" | "rm" => "video",
+        "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" | "opus" | "aif" | "aiff"
+        | "caf" | "ape" | "wv" | "amr" | "awb" | "mid" => "sound",
+        "zip" | "rar" | "7z" | "gz" | "tar" | "cab" | "tgz" | "bz2" | "xz" | "zst" | "lz4"
+        | "wim" | "ova" | "deb" | "rpm" => "archive",
         "exe" | "dll" | "sys" | "msi" | "so" | "dylib" | "bin" | "dat" => "program or system file",
         _ => "other",
     }
