@@ -54,15 +54,63 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    # The signing keys belong to this environment, which only version tags may
+    # use. Without them the installers are built unsigned.
+    environment: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || '' }}
+    env:
+      SIGN: ${{ startsWith(github.ref, 'refs/tags/') && secrets.SM_API_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install the Tauri CLI
         run: npm install -g @tauri-apps/cli@^2
+      - name: Certificate that proves to DigiCert who is asking
+        if: env.SIGN == 'true'
+        shell: bash
+        env:
+          FILE: ${{ secrets.SM_CLIENT_CERT_FILE_B64 }}
+        run: |
+          set -euo pipefail
+          printf %s "$FILE" | base64 --decode > "$RUNNER_TEMP/client.p12"
+          echo "SM_CLIENT_CERT_FILE=$(cygpath -w "$RUNNER_TEMP/client.p12")" >> "$GITHUB_ENV"
+      - name: DigiCert signing tool
+        if: env.SIGN == 'true'
+        uses: digicert/code-signing-software-trust-action@v1
+        with:
+          simple-signing-mode: true
+        env:
+          SM_HOST: ${{ vars.SM_HOST }}
+          SM_API_KEY: ${{ secrets.SM_API_KEY }}
+          SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
       - name: Build the installers
+        shell: bash
         working-directory: crates/rx-gui
-        run: tauri build --bundles "nsis,msi"
+        env:
+          SM_HOST: ${{ vars.SM_HOST }}
+          SM_API_KEY: ${{ secrets.SM_API_KEY }}
+          SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
+          SM_KEYPAIR_ALIAS: ${{ vars.SM_KEYPAIR_ALIAS }}
+        run: |
+          set -euo pipefail
+          echo '{}' > sign.json
+          if [ "$SIGN" = true ]; then
+            # Signs the app itself, its uninstaller and both installers.
+            jq -n --arg key "$SM_KEYPAIR_ALIAS" '{bundle: {windows: {signCommand: {cmd: "smctl",
+              args: ["sign", "--simple", "--keypair-alias", $key, "--input", "%1"]}}}}' > sign.json
+          fi
+          tauri build --bundles "nsis,msi" --config sign.json
+      - name: Check the signatures
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem target/release/bundle/nsis/*.exe, target/release/bundle/msi/*.msi, target/release/DiskWitness-App.exe
+          if ($files.Count -ne 3) { throw "expected three files, found $($files.Count)" }
+          foreach ($f in $files) {
+            $s = Get-AuthenticodeSignature $f
+            "$($f.Name): $($s.Status), $($s.SignerCertificate.Subject), time stamp: $($null -ne $s.TimeStamperCertificate)"
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notlike 'CN=Gole Cloud (PTY) LTD,*' -or -not $s.TimeStamperCertificate) { throw "$($f.Name) is not signed properly" }
+          }
       - name: Collect the installers
         shell: bash
         run: |
