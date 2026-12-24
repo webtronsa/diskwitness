@@ -23,8 +23,15 @@ pub(crate) fn all() -> Vec<Box<dyn Carver>> {
                 b"\xEF\xBB\xBF<!DOCTYPE html",
                 b"\xEF\xBB\xBF<!DOCTYPE HTML",
                 b"\xEF\xBB\xBF<html",
+                b"<!--",
             ],
-            find: |s, o| page(s, o, b"html"),
+            find: |s, o| {
+                // A remark can open other files too.
+                if get(s, o, 4)? == b"<!--" {
+                    xml_kind(s, o).filter(|k| k.0 == "html")?;
+                }
+                page(s, o, b"html")
+            },
             kind: None,
         },
         Kind {
@@ -61,6 +68,10 @@ pub(crate) fn all() -> Vec<Box<dyn Carver>> {
                 b"From: ",
                 b"Date: ",
                 b"Subject: ",
+                b"DKIM-Signature: ",
+                b"Mime-Version: ",
+                b"ARC-",
+                b"X-",
             ],
             find: |s, o| message(&mut Reader::new(s, o), 0),
             kind: None,
@@ -140,8 +151,12 @@ pub(crate) fn all() -> Vec<Box<dyn Carver>> {
                 b"  0\nSECTION\n",
                 b"0\nSECTION\n",
                 b"0\r\nSECTION\r\n",
+                b" 0\nSECTION\n",
+                b" 0\r\nSECTION\r\n",
                 b"999\n",
                 b"999\r\n",
+                b"  999\n",
+                b"  999\r\n",
             ],
             find: |s, o| {
                 let mut r = Reader::new(s, o);
@@ -482,7 +497,8 @@ fn indesign(src: &dyn BlockSource, off: u64) -> Option<u64> {
         }
         p += 64 + le32(h, 24);
     }
-    Some(p)
+    // It is written in whole pages.
+    Some(p.next_multiple_of(4096))
 }
 
 fn blender(src: &dyn BlockSource, off: u64) -> Option<u64> {
@@ -576,6 +592,8 @@ fn font(src: &dyn BlockSource, off: u64) -> Option<u64> {
             head |= matches!(&e[..4], b"head" | b"bhed");
             end = end.max(be32(e, 8) + be32(e, 12));
         }
+        // In a collection the last list of parts may come after them.
+        end = end.max(s + 12 + n * 16);
         if !head {
             return None;
         }

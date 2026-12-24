@@ -534,8 +534,7 @@ fn wavpack(src: &dyn BlockSource, off: u64) -> Option<u64> {
         let (size, version) = (le32(h, 4), le16(h, 8));
         if !h.starts_with(b"wvpk")
             || !(0x402..=0x410).contains(&version)
-            || size < 24
-            || size > 4 * MB
+            || !(24..=4 * MB).contains(&size)
         {
             break;
         }
@@ -753,16 +752,25 @@ fn postscript(src: &dyn BlockSource, off: u64) -> Option<u64> {
         let end = part(4).max(part(12)).max(part(20));
         return (le32(h, 4) >= 30).then_some(end);
     }
-    // Pictures inside bring their own start and end marks.
-    let (mut p, mut depth) = (0, 0u32);
+    // Pictures inside bring their own start and end marks, and the programs
+    // at the start may speak of the end mark.
+    let (mut p, mut depth, mut programs) = (0, 0u32, false);
     loop {
         p = r.search(p, b"%%", GB)?;
+        if p > 0 && !matches!(r.peek(p - 1, 1), [b'\r' | b'\n']) {
+            p += 2;
+            continue;
+        }
         let line = r.peek(p, 16);
-        if line.starts_with(b"%%BeginDocument") {
+        if line.starts_with(b"%%BeginProlog") {
+            programs = true;
+        } else if line.starts_with(b"%%EndProlog") || line.starts_with(b"%%Page:") {
+            programs = false;
+        } else if line.starts_with(b"%%BeginDocument") {
             depth += 1;
         } else if line.starts_with(b"%%EndDocument") {
             depth = depth.saturating_sub(1);
-        } else if line.starts_with(b"%%EOF") && depth == 0 {
+        } else if line.starts_with(b"%%EOF") && depth == 0 && !programs {
             let end = r.after_breaks(p + 5);
             // Printer files may close with this byte.
             return Some(end + (r.peek(end, 1) == [4]) as u64);

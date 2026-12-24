@@ -439,8 +439,7 @@ fn lz4(src: &dyn BlockSource, off: u64) -> Option<u64> {
 fn tar(src: &dyn BlockSource, off: u64) -> Option<u64> {
     let mut r = Reader::new(src, off);
     let (mut p, mut members) = (0u64, 0);
-    loop {
-        let Some(h) = r.full(p, 512) else { break };
+    while let Some(h) = r.full(p, 512) {
         if h.iter().all(|b| *b == 0) {
             // Two empty blocks close it, and most programs fill it up to
             // whole pieces of 20 blocks.
@@ -509,11 +508,31 @@ fn rpm(src: &dyn BlockSource, off: u64) -> Option<u64> {
         .as_chunks::<16>()
         .0
         .iter()
-        .find(|e| be32(*e, 0) == 1000)?;
+        .find(|e| be32(*e, 0) == 1000);
     let at = 112 + count * 16;
-    let rest = be32(r.full(at + be32(e, 8), 4)?, 0);
+    let rest = match e {
+        Some(e) => Some(be32(r.full(at + be32(e, 8), 4)?, 0)),
+        None => None,
+    };
     let head = (at + size).next_multiple_of(8);
-    (r.full(head, 4)? == b"\x8E\xAD\xE8\x01").then_some(head + rest)
+    let h = r.full(head, 16)?;
+    if !h.starts_with(b"\x8E\xAD\xE8\x01") {
+        return None;
+    }
+    if let Some(rest) = rest {
+        return Some(head + rest);
+    }
+    // Newer packages leave it out: then the packed files say where they end.
+    let files = head + 16 + be32(h, 8) * 16 + be32(h, 12);
+    let start = off + files;
+    let len = match r.full(files, 6)? {
+        [0x1F, 0x8B, ..] => gzip(src, start),
+        [0xFD, b'7', ..] => xz(src, start),
+        [0x28, 0xB5, 0x2F, 0xFD, ..] => zstandard(src, start),
+        [b'B', b'Z', b'h', ..] => bzip2(src, start),
+        _ => None,
+    };
+    len.map(|n| files + n)
 }
 
 fn keepass(src: &dyn BlockSource, off: u64) -> Option<u64> {
