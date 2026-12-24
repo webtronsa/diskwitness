@@ -11,8 +11,6 @@ on:
       - "tests/linux-app.py"
       - ".github/workflows/linux-app.yml"
       - "Cargo.lock"
-  push:
-    branches: [feature/version-next]
 
 permissions:
   contents: read
